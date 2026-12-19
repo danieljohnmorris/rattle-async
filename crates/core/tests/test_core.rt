@@ -1,0 +1,239 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Functional & drop-order test suite for `rattle_async_core`.
+//!
+//! Exercises:
+//!   - Proved lifecycle state machine transitions
+//!   - Proved ring buffer wraparound & bounds
+//!   - Proved timer wheel & deadline clamping
+//!   - Native-pin combinators: Stage, Either, Join, Race (cancellation drop check), Fuse, YieldNow
+//!   - Runtime-agnostic AsyncRead / AsyncWrite / Stream traits + read_exact / write_all
+
+use core::future::Future;
+use core::task::{Context, Poll, Waker};
+use rattle_async_core::combinators::{
+    Either, EitherOut, Fuse, Stage, fuse, join, race, yield_now,
+};
+use rattle_async_core::lifecycle::{
+    STATE_CANCELLED, STATE_COMPLETED, STATE_IDLE, STATE_NOTIFIED, STATE_POLLING, STATE_SCHEDULED,
+    on_begin_poll, on_cancel, on_poll_pending, on_poll_ready, on_wake,
+};
+use rattle_async_core::ring::{ring_available, ring_new, ring_pop, ring_push};
+use rattle_async_core::traits::{
+    SliceReader, Stream, VecWriter, next, read_exact, write_all,
+};
+use rattle_async_core::wheel::{clamp_poll_timeout, deadline_remaining, min_deadline, wheel_slot64};
+
+/// Minimal single-future poll driver for testing `rattle_async_core` with zero executor dependency.
+#[partial]
+fn poll_to_completion<F: Future + Drop>(mut future: F) -> F::Output {
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(output) = F::poll(&pin mut future, &mut context) {
+            return output;
+        }
+    }
+}
+
+/// Drops record their tag in a caller-owned log pointer to verify exact cancellation drop order.
+struct DropTag {
+    log: *mut u64,
+    tag: u64,
+}
+
+impl Drop for DropTag {
+    fn drop(&mut self) {
+        unsafe {
+            *self.log = *self.log * 10 + self.tag;
+        }
+    }
+}
+
+#[derive(Drop)]
+struct Countdown {
+    left: u32,
+    value: u32,
+}
+
+impl Future for Countdown {
+    type Output = u32;
+
+    fn poll(&pin mut self, _cx: &mut Context<'_>) -> Poll<u32> {
+        if self.left == 0 {
+            return Poll::Ready(self.value);
+        }
+        self.left -= 1;
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+#[derive(Drop)]
+struct CounterStream {
+    next_val: u32,
+    limit: u32,
+}
+
+impl Stream for CounterStream {
+    type Item = u32;
+
+    fn poll_next(&pin mut self, _cx: &mut Context<'_>) -> Poll<Option<u32>> {
+        if self.next_val >= self.limit {
+            return Poll::Ready(None);
+        }
+        let v = self.next_val;
+        self.next_val += 1;
+        Poll::Ready(Some(v))
+    }
+}
+
+#[partial]
+async fn delayed_tagged(polls: u32, value: u32, log: *mut u64, tag: u64) -> u32 {
+    let _guard = DropTag { log, tag };
+    let v = Countdown { left: polls, value }.await;
+    v
+}
+
+fn test_lifecycle() -> bool {
+    let t1 = on_wake(STATE_IDLE);
+    let t2 = on_begin_poll(t1.next);
+    let t3 = on_wake(t2.next);
+    let t4 = on_poll_pending(t3.next);
+    let t5 = on_begin_poll(t4.next);
+    let t6 = on_poll_ready(t5.next);
+    let t7 = on_cancel(t6.next);
+    let c0 = on_cancel(STATE_IDLE);
+    t1.next == STATE_SCHEDULED && t1.flag == 1
+        && t2.next == STATE_POLLING && t2.flag == 1
+        && t3.next == STATE_NOTIFIED && t3.flag == 0
+        && t4.next == STATE_SCHEDULED && t4.flag == 1
+        && t5.next == STATE_POLLING && t5.flag == 1
+        && t6.next == STATE_COMPLETED && t6.flag == 1
+        && t7.next == STATE_COMPLETED && t7.flag == 0
+        && c0.next == STATE_CANCELLED && c0.flag == 1
+}
+
+fn test_ring_and_wheel() -> bool {
+    let r = ring_new(3);
+    let p1 = ring_push(r);
+    let p2 = ring_push(p1.next);
+    let p3 = ring_push(p2.next);
+    let p4 = ring_push(p3.next);
+    let q1 = ring_pop(p4.next);
+    let p5 = ring_push(q1.next);
+    let avail = ring_available(p5.next);
+
+    let ring_ok = p1.ok == 1 && p1.slot == 0
+        && p2.ok == 1 && p2.slot == 1
+        && p3.ok == 1 && p3.slot == 2
+        && p4.ok == 0
+        && q1.ok == 1 && q1.slot == 0
+        && p5.ok == 1 && p5.slot == 0
+        && avail == 0;
+
+    let wheel_ok = deadline_remaining(500, 400) == 0
+        && deadline_remaining(500, 625) == 125
+        && clamp_poll_timeout(125) == 125
+        && clamp_poll_timeout(9_000_000_000) == 0x7fff_ffff
+        && wheel_slot64(131) == 3
+        && min_deadline(1, 300, 1, 150) == 150
+        && min_deadline(0, 300, 1, 200) == 200;
+
+    ring_ok && wheel_ok
+}
+
+#[partial]
+fn test_combinators() -> bool {
+    // 1. Stage native pin projection
+    let mut stage = Stage::new(Countdown { left: 2, value: 99 });
+    let mut cx = Context::from_waker(Waker::noop());
+    let s1 = Stage::poll_stage(&pin mut stage, &mut cx);
+    let s2 = Stage::poll_stage(&pin mut stage, &mut cx);
+    let s3 = Stage::poll_stage(&pin mut stage, &mut cx);
+    let out = Stage::take_output(&pin mut stage);
+    let stage_ok = !s1 && !s2 && s3 && out == Some(99);
+
+    // 2. Join concurrent heterogeneous futures
+    let (a, b) = poll_to_completion(join(
+        Countdown { left: 3, value: 10 },
+        Countdown { left: 1, value: 32 },
+    ));
+    let join_ok = a + b == 42;
+
+    // 3. Either
+    let e_left: Either<Countdown, Countdown> = Either::Left(Countdown { left: 1, value: 7 });
+    let e_right: Either<Countdown, Countdown> = Either::Right(Countdown { left: 2, value: 8 });
+    let either_ok = poll_to_completion(e_left) == 7 && poll_to_completion(e_right) == 8;
+
+    // 4. Race cancels slower future and drops its DropTag in place
+    let mut drop_log: u64 = 0;
+    let log_ptr = &raw mut drop_log;
+    let winner = poll_to_completion(race(
+        delayed_tagged(5, 100, log_ptr, 1),
+        delayed_tagged(1, 200, log_ptr, 2),
+    ));
+    let race_ok = matches!(winner, EitherOut::Second(200)) && drop_log == 21;
+
+    // 5. Fuse returns Pending after completion (never panics)
+    let mut fused: Fuse<Countdown> = fuse(Countdown { left: 0, value: 55 });
+    let f1 = Fuse::poll(&pin mut fused, &mut cx);
+    let f2 = Fuse::poll(&pin mut fused, &mut cx);
+    let fuse_ok = f1 == Poll::Ready(55) && f2 == Poll::Pending && fused.is_terminated();
+
+    // 6. YieldNow
+    poll_to_completion(yield_now());
+
+    stage_ok && join_ok && either_ok && race_ok && fuse_ok
+}
+
+#[partial]
+fn test_traits() -> bool {
+    let io_ok = poll_to_completion(async {
+        let mut reader = SliceReader::new(b"hello rattle");
+        let mut buf = [0u8; 12];
+        if read_exact(&pin mut reader, &mut buf).await.is_err() {
+            return false;
+        }
+        let mut writer = VecWriter::new();
+        if write_all(&pin mut writer, &buf).await.is_err() {
+            return false;
+        }
+        writer.data.as_slice() == b"hello rattle"
+    });
+
+    let stream_ok = poll_to_completion(async {
+        let mut s = CounterStream { next_val: 1, limit: 5 };
+        let mut sum: u32 = 0;
+        while let Some(v) = next(&pin mut s).await {
+            sum += v;
+        }
+        sum == 10
+    });
+
+    io_ok && stream_ok
+}
+
+#[partial]
+#[unconfined]
+fn main() -> u8 {
+    if !test_lifecycle() {
+        println!("FAIL: lifecycle");
+        return 1;
+    }
+    if !test_ring_and_wheel() {
+        println!("FAIL: ring_and_wheel");
+        return 2;
+    }
+    if !test_combinators() {
+        println!("FAIL: combinators");
+        return 3;
+    }
+    if !test_traits() {
+        println!("FAIL: traits");
+        return 4;
+    }
+    println!("PASS: rattle_async_core (lifecycle, ring, wheel, combinators, traits)");
+    0
+}

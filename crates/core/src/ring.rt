@@ -1,0 +1,138 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified bounded FIFO ring-buffer index arithmetic.
+//!
+//! Backs bounded `mpsc`, `oneshot`, and scheduler run queues with zero-overflow,
+//! in-bounds slot proofs (`0 < cap`, `head < cap`, `len <= cap`, `cap <= 0x3fff_ffff`).
+
+pub const MAX_RING_CAP: u32 = 0x3fff_ffff;
+
+/// Logical state of a bounded FIFO ring buffer of capacity `cap`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RingState {
+    pub head: u32,
+    pub len: u32,
+    pub cap: u32,
+}
+
+/// Outcome of pushing one item: updated state, write slot index, and `ok` (1 = pushed, 0 = full).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RingPush {
+    pub next: RingState,
+    pub slot: u32,
+    pub ok: u8,
+}
+
+/// Outcome of popping one item: updated state, read slot index, and `ok` (1 = popped, 0 = empty).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RingPop {
+    pub next: RingState,
+    pub slot: u32,
+    pub ok: u8,
+}
+
+#[total]
+pub fn ring_new(cap: u32) -> RingState
+    requires valid_cap { (0 < cap) × (cap ≤ 0x3fff_ffff) }
+    ensures init { (result.head ≡ 0) × (result.len ≡ 0) × (result.cap ≡ cap) }
+{
+    RingState { head: 0, len: 0, cap }
+}
+
+/// Compute the tail write slot and advance `len` if space is available.
+#[total]
+pub fn ring_push(state: RingState) -> RingPush
+    requires valid {
+        (0 < state.cap)
+        × (state.cap ≤ 0x3fff_ffff)
+        × (state.head < state.cap)
+        × (state.len ≤ state.cap)
+    }
+    ensures valid_next {
+        (result.next.cap ≡ state.cap)
+        × (result.next.head < state.cap)
+        × (result.next.len ≤ state.cap)
+        × (result.slot < state.cap)
+        × (result.ok ≤ 1)
+    }
+    ensures when_room {
+        state.len < state.cap → (result.ok ≡ 1)
+            × (result.next.len ≡ state.len + 1)
+            × (result.next.head ≡ state.head)
+            × (state.head + state.len < state.cap → result.slot ≡ state.head + state.len)
+            × (state.cap ≤ state.head + state.len → result.slot + state.cap ≡ state.head + state.len)
+    }
+    ensures when_full {
+        state.len ≡ state.cap → (result.ok ≡ 0) × (result.next.len ≡ state.len) × (result.next.head ≡ state.head)
+    }
+{
+    let RingState { head, len, cap } = state;
+    if len < cap {
+        let sum = head + len;
+        let slot = if sum >= cap { sum - cap } else { sum };
+        RingPush {
+            next: RingState { head, len: len + 1, cap },
+            slot,
+            ok: 1,
+        }
+    } else {
+        RingPush {
+            next: RingState { head, len, cap },
+            slot: head,
+            ok: 0,
+        }
+    }
+}
+
+/// Compute the head read slot and advance `head` (modulo `cap`) if non-empty.
+#[total]
+pub fn ring_pop(state: RingState) -> RingPop
+    requires valid {
+        (0 < state.cap)
+        × (state.cap ≤ 0x3fff_ffff)
+        × (state.head < state.cap)
+        × (state.len ≤ state.cap)
+    }
+    ensures valid_next {
+        (result.next.cap ≡ state.cap)
+        × (result.next.head < state.cap)
+        × (result.next.len ≤ state.cap)
+        × (result.slot < state.cap)
+        × (result.ok ≤ 1)
+    }
+    ensures when_nonempty {
+        0 < state.len → (result.ok ≡ 1)
+            × (result.slot ≡ state.head)
+            × (result.next.len + 1 ≡ state.len)
+            × (state.head + 1 < state.cap → result.next.head ≡ state.head + 1)
+            × (state.head + 1 ≡ state.cap → result.next.head ≡ 0)
+    }
+    ensures when_empty {
+        state.len ≡ 0 → (result.ok ≡ 0) × (result.next.len ≡ 0) × (result.next.head ≡ state.head)
+    }
+{
+    let RingState { head, len, cap } = state;
+    if len > 0 {
+        let next_head = if head + 1 == cap { 0 } else { head + 1 };
+        RingPop {
+            next: RingState { head: next_head, len: len - 1, cap },
+            slot: head,
+            ok: 1,
+        }
+    } else {
+        RingPop {
+            next: RingState { head, len, cap },
+            slot: head,
+            ok: 0,
+        }
+    }
+}
+
+#[total]
+pub fn ring_available(state: RingState) -> u32
+    requires valid { state.len ≤ state.cap }
+    ensures exact { result + state.len ≡ state.cap }
+{
+    state.cap - state.len
+}

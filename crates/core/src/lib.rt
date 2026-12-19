@@ -1,0 +1,28 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle_async_core` — Runtime-agnostic, AnTT-verifiable async foundation for Rattle.
+//!
+//! Zero OS dependencies, zero `unsafe` pinning, zero `Waker::from_raw`, plain `.rt` crate root.
+
+pub mod combinators;
+pub mod lifecycle;
+pub mod ring;
+pub mod traits;
+pub mod wheel;
+
+pub use combinators::{Either, EitherOut, Fuse, Join, Race, Stage, YieldNow, fuse, join, race, yield_now};
+pub use lifecycle::{
+    STATE_CANCELLED, STATE_COMPLETED, STATE_IDLE, STATE_NOTIFIED, STATE_POLLING, STATE_SCHEDULED,
+    Transition, on_begin_poll, on_cancel, on_poll_pending, on_poll_ready, on_wake,
+};
+pub use ring::{MAX_RING_CAP, RingPop, RingPush, RingState, ring_available, ring_new, ring_pop, ring_push};
+pub use traits::{
+    AsyncRead, AsyncWrite, BoxFuture, INTEREST_BOTH, INTEREST_READ, INTEREST_WRITE, Interest,
+    LocalBoxFuture, LocalSpawner, NextFuture, ReactorDriver, ReadFuture, SliceReader, Spawner,
+    Stream, TimerDriver, VecWriter, WriteFuture, next, read, read_exact, write, write_all,
+};
+pub use wheel::{
+    MAX_POLL_TIMEOUT_MS, WHEEL_SLOTS, clamp_poll_timeout, deadline_remaining, min_deadline,
+    wheel_slot64,
+};

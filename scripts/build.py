@@ -176,8 +176,32 @@ def build_fast_arm64(
     def artifact_dir(name: str) -> Path:
         return std_cache if name in STD_ORDER else work_dir
 
+    def crate_is_fresh(name: str, src_path: Path, deps: list[str]) -> bool:
+        outs = [work_dir / f"{name}.interface", work_dir / f"{name}.rtc", work_dir / f"{name}.mir"]
+        if not all(p.exists() for p in outs):
+            return False
+        out_mtime = min(p.stat().st_mtime_ns for p in outs)
+        src_dir = src_path.parent
+        # Check all .rt files under crate src dir (or just entry file for single-file tests).
+        if src_path.name == "lib.rt":
+            for rt in src_dir.rglob("*.rt"):
+                if rt.stat().st_mtime_ns > out_mtime:
+                    return False
+        else:
+            if src_path.stat().st_mtime_ns > out_mtime:
+                return False
+        for d in deps:
+            ad = artifact_dir(d)
+            for ext in ("interface", "rtc"):
+                dp = ad / f"{d}.{ext}"
+                if not dp.exists() or dp.stat().st_mtime_ns > out_mtime:
+                    return False
+        return True
+
     rattle_cwd = rattle_root / "rattle"
     for name, src_path, deps in targets:
+        if crate_is_fresh(name, src_path, deps):
+            continue
         dep_flags: list[str] = []
         for d in deps:
             ad = artifact_dir(d)

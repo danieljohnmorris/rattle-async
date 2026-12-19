@@ -1,0 +1,8 @@
+-- Copyright 2026 Daniel Morris
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use ⊤
+
+abbrev pub ValidState : ℕ → Type 0
+ValidState _ = ⊤

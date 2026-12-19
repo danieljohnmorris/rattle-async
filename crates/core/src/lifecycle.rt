@@ -1,0 +1,146 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified 6-state task lifecycle transition machine.
+//!
+//! States are encoded as `u8` (`0..=5`) so executors can store them in `AtomicU8`
+//! and drive CAS loops directly through these proved transitions:
+//!   0 = IDLE       (suspended, awaiting wake)
+//!   1 = SCHEDULED  (queued for execution by a worker)
+//!   2 = POLLING    (exclusively owned by a single polling worker)
+//!   3 = NOTIFIED   (woken while POLLING; must re-queue if poll returns Pending)
+//!   4 = COMPLETED  (terminal: future finished and output stored)
+//!   5 = CANCELLED  (terminal: future aborted or dropped before completion)
+
+pub const STATE_IDLE: u8 = 0;
+pub const STATE_SCHEDULED: u8 = 1;
+pub const STATE_POLLING: u8 = 2;
+pub const STATE_NOTIFIED: u8 = 3;
+pub const STATE_COMPLETED: u8 = 4;
+pub const STATE_CANCELLED: u8 = 5;
+
+/// Outcome of a lifecycle transition: the new state and a 0/1 action flag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Transition {
+    pub next: u8,
+    pub flag: u8,
+}
+
+/// Apply a `Waker::wake` signal.
+///
+/// Guarantees:
+/// - `IDLE -> SCHEDULED` with `flag == 1` (caller must enqueue the task).
+/// - `POLLING -> NOTIFIED` with `flag == 0` (no lost wakeup; poller will re-queue on Pending).
+/// - `SCHEDULED`, `NOTIFIED`, `COMPLETED`, `CANCELLED` stay unchanged with `flag == 0`.
+#[total]
+pub fn on_wake(state: u8) -> Transition
+    requires valid { state ≤ 5 }
+    ensures closed { (result.next ≤ 5) × (result.flag ≤ 1) }
+    ensures from_idle { state ≡ 0 → (result.next ≡ 1) × (result.flag ≡ 1) }
+    ensures from_scheduled { state ≡ 1 → (result.next ≡ 1) × (result.flag ≡ 0) }
+    ensures from_polling { state ≡ 2 → (result.next ≡ 3) × (result.flag ≡ 0) }
+    ensures from_notified { state ≡ 3 → (result.next ≡ 3) × (result.flag ≡ 0) }
+    ensures terminal_done { state ≡ 4 → (result.next ≡ 4) × (result.flag ≡ 0) }
+    ensures terminal_cancel { state ≡ 5 → (result.next ≡ 5) × (result.flag ≡ 0) }
+{
+    if state == STATE_IDLE {
+        Transition { next: STATE_SCHEDULED, flag: 1 }
+    } else if state == STATE_POLLING {
+        Transition { next: STATE_NOTIFIED, flag: 0 }
+    } else {
+        Transition { next: state, flag: 0 }
+    }
+}
+
+/// Attempt to acquire exclusive polling ownership of a queued task.
+///
+/// Guarantees single-poller exclusivity: `flag == 1` (may poll) iff `state == SCHEDULED`,
+/// transitioning atomically to `POLLING`. Terminal states never enter `POLLING`.
+#[total]
+pub fn on_begin_poll(state: u8) -> Transition
+    requires valid { state ≤ 5 }
+    ensures closed { (result.next ≤ 5) × (result.flag ≤ 1) }
+    ensures exclusive {
+        (state ≡ 1 → (result.next ≡ 2) × (result.flag ≡ 1))
+        × ((¬ (state ≡ 1)) → (result.next ≡ state) × (result.flag ≡ 0))
+    }
+{
+    if state == STATE_SCHEDULED {
+        Transition { next: STATE_POLLING, flag: 1 }
+    } else {
+        Transition { next: state, flag: 0 }
+    }
+}
+
+/// Complete a poll turn that returned `Poll::Pending`.
+///
+/// Guarantees no lost wakeups:
+/// - `POLLING -> IDLE` (`flag == 0`, no re-queue needed).
+/// - `NOTIFIED -> SCHEDULED` (`flag == 1`, caller MUST re-queue immediately).
+/// - `CANCELLED -> CANCELLED` (`flag == 0`, stays cancelled).
+#[total]
+pub fn on_poll_pending(state: u8) -> Transition
+    requires valid { state ≤ 5 }
+    ensures closed { (result.next ≤ 5) × (result.flag ≤ 1) }
+    ensures from_polling { state ≡ 2 → (result.next ≡ 0) × (result.flag ≡ 0) }
+    ensures from_notified { state ≡ 3 → (result.next ≡ 1) × (result.flag ≡ 1) }
+    ensures other {
+        ((¬ (state ≡ 2)) × (¬ (state ≡ 3))) → (result.next ≡ state) × (result.flag ≡ 0)
+    }
+{
+    if state == STATE_POLLING {
+        Transition { next: STATE_IDLE, flag: 0 }
+    } else if state == STATE_NOTIFIED {
+        Transition { next: STATE_SCHEDULED, flag: 1 }
+    } else {
+        Transition { next: state, flag: 0 }
+    }
+}
+
+/// Complete a poll turn that returned `Poll::Ready`.
+///
+/// Transitions `POLLING` or `NOTIFIED` into terminal `COMPLETED` with `flag == 1`
+/// (caller notifies any awaiting `JoinHandle`). Already-terminal states stay unchanged.
+#[total]
+pub fn on_poll_ready(state: u8) -> Transition
+    requires valid { state ≤ 5 }
+    ensures closed { (result.next ≤ 5) × (result.flag ≤ 1) }
+    ensures completes {
+        ((state ≡ 2 ⊎ state ≡ 3) → (result.next ≡ 4) × (result.flag ≡ 1))
+        × (((¬ (state ≡ 2)) × (¬ (state ≡ 3))) → (result.next ≡ state) × (result.flag ≡ 0))
+    }
+{
+    if state == STATE_POLLING || state == STATE_NOTIFIED {
+        Transition { next: STATE_COMPLETED, flag: 1 }
+    } else {
+        Transition { next: state, flag: 0 }
+    }
+}
+
+/// Request cancellation (`JoinHandle::abort` or early drop).
+///
+/// Guarantees:
+/// - `COMPLETED` stays `COMPLETED` (`flag == 0`; completed outputs are never lost).
+/// - `CANCELLED` is idempotent (`flag == 0`).
+/// - `IDLE` transitions to `CANCELLED` with `flag == 1` (safe to drop immediately).
+/// - `SCHEDULED`, `POLLING`, `NOTIFIED` transition to `CANCELLED` with `flag == 0`
+///   (deferred drop by the owning worker / queue drain).
+#[total]
+pub fn on_cancel(state: u8) -> Transition
+    requires valid { state ≤ 5 }
+    ensures closed { (result.next ≤ 5) × (result.flag ≤ 1) }
+    ensures keeps_completed { state ≡ 4 → (result.next ≡ 4) × (result.flag ≡ 0) }
+    ensures idempotent { state ≡ 5 → (result.next ≡ 5) × (result.flag ≡ 0) }
+    ensures immediate_from_idle { state ≡ 0 → (result.next ≡ 5) × (result.flag ≡ 1) }
+    ensures deferred_active {
+        ((state ≡ 1 ⊎ state ≡ 2 ⊎ state ≡ 3) → (result.next ≡ 5) × (result.flag ≡ 0))
+    }
+{
+    if state == STATE_COMPLETED || state == STATE_CANCELLED {
+        Transition { next: state, flag: 0 }
+    } else if state == STATE_IDLE {
+        Transition { next: STATE_CANCELLED, flag: 1 }
+    } else {
+        Transition { next: STATE_CANCELLED, flag: 0 }
+    }
+}
