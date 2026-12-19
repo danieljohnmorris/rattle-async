@@ -1,0 +1,320 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Gate 2 comprehensive test suite for `rattle_async_executor`.
+//!
+//! Tests:
+//!   1. 1-word `core::task::Task` wakers + exact `will_wake()` semantics
+//!   2. Sync primitives (`oneshot`, bounded `mpsc` backpressure, `Notify`, `Semaphore`)
+//!   3. `CurrentThreadRuntime` (`!Send` `Rc<RefCell<_>>`, `AbortHandle`, `run_on_threads`, `block_on`)
+//!   4. `MultiThreadRuntime` (4 workers, 32 tasks, cross-thread wakeups, `spawn_blocking`, abort)
+//!   5. `SimRuntime` (60s virtual timeout in <5ms, race/cancellation, seed determinism)
+
+use core::cell::RefCell;
+use core::mem::size_of;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use core::task::Waker;
+use rattle_async_core::combinators::{EitherOut, join, race, yield_now};
+use rattle_async_executor::{
+    CurrentThreadRuntime, JoinError, MultiThreadRuntime, ReadyQueue, SignalWake, SignalWaker,
+    TaskWake, TaskWaker, block_on, run_on_threads,
+};
+use rattle_async_sim::{SimElapsed, SimRuntime};
+use rattle_async_sync::{Notify, RecvError, Semaphore, mpsc_channel, oneshot};
+use std::rc::Rc;
+use std::sync::Arc;
+
+#[partial]
+fn test_waker_semantics() -> bool {
+    // 1-word invariant: TaskWaker and SignalWaker are exactly 1 pointer word (8 bytes on arm64/x86_64).
+    let size_ok = size_of::<TaskWaker>() == size_of::<usize>()
+        && size_of::<SignalWaker>() == size_of::<usize>();
+
+    let rq = ReadyQueue::new();
+    let t1 = TaskWake::new(101, 0, rq.clone());
+    let t2 = TaskWake::new(202, 0, rq.clone());
+    let w1a = Waker::new(TaskWaker(t1));
+    let w1b = w1a.clone();
+    let w2 = Waker::new(TaskWaker(t2));
+    let noop = Waker::noop();
+
+    let s1 = SignalWake::new(rq.clone());
+    let sw1a = Waker::new(SignalWaker(s1));
+    let sw1b = sw1a.clone();
+
+    size_ok
+        && w1a.will_wake(&w1b)
+        && !w1a.will_wake(&w2)
+        && !w1a.will_wake(noop)
+        && sw1a.will_wake(&sw1b)
+        && !sw1a.will_wake(&w1a)
+}
+
+#[partial]
+fn test_current_thread_and_sync() -> bool {
+    // 1. Top-level zero-TLS `block_on`
+    let sugar_ok = block_on(async {
+        let (a, b) = join(async { 20u32 }, async { 22u32 }).await;
+        a + b
+    }) == 42;
+
+    // 2. `!Send` local task with `Rc<RefCell<_>>`, `mpsc` backpressure, `Notify`, `Semaphore`, `AbortHandle`
+    let rt = CurrentThreadRuntime::new();
+    let local_ok = rt.block_on_with(|h| async move {
+        let counter = Rc::new(RefCell::new(0u32));
+        let c1 = counter.clone();
+        let c2 = counter.clone();
+
+        let j1 = h.spawn(async move {
+            yield_now().await;
+            *c1.borrow_mut() += 10;
+            10u32
+        });
+        let j2 = h.spawn(async move {
+            *c2.borrow_mut() += 32;
+            32u32
+        });
+        let r1 = j1.await;
+        let r2 = j2.await;
+        let rc_ok = r1 == Ok(10) && r2 == Ok(32) && *counter.borrow() == 42;
+
+        // AbortHandle cancels a forever-pending task cleanly.
+        let gate = Arc::new(Notify::new());
+        let gate_child = gate.clone();
+        let j_cancel = h.spawn(async move {
+            gate_child.notified().await;
+            99u32
+        });
+        j_cancel.abort();
+        let cancel_ok = j_cancel.await == Err(JoinError::Cancelled);
+
+        // Oneshot dropped sender yields RecvError.
+        let (otx, orx) = oneshot::<u32>();
+        drop(otx);
+        let oneshot_drop_ok = orx.await == Err(RecvError);
+
+        // Bounded MPSC (capacity = 2) with 30 items tests full-buffer backpressure & wraparound.
+        let (tx, mut rx) = mpsc_channel::<u32>(2);
+        let prod = h.spawn(async move {
+            let mut i: u32 = 1;
+            while i <= 30 {
+                if tx.send(i).await.is_err() {
+                    return false;
+                }
+                i += 1;
+            }
+            true
+        });
+        let mut sum: u32 = 0;
+        while let Some(v) = rx.recv().await {
+            sum += v;
+        }
+        let prod_ok = prod.await == Ok(true) && sum == 465;
+
+        // Notify broadcast wakes 4 tasks simultaneously.
+        let notify = Arc::new(Notify::new());
+        let woken = Arc::new(AtomicUsize::new(0));
+        let mut n_handles = Vec::new();
+        let mut k: usize = 0;
+        while k < 4 {
+            let n = notify.clone();
+            let w = woken.clone();
+            n_handles.push(h.spawn(async move {
+                n.notified().await;
+                w.fetch_add(1, Ordering::AcqRel);
+            }));
+            k += 1;
+        }
+        yield_now().await;
+        yield_now().await;
+        notify.notify_waiters();
+        for nh in n_handles {
+            let _ = nh.await;
+        }
+        let notify_ok = woken.load(Ordering::Acquire) == 4;
+
+        // Semaphore (2 permits across 6 tasks) enforces active <= 2.
+        let sem = Arc::new(Semaphore::new(2));
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut s_handles = Vec::new();
+        let mut j: usize = 0;
+        while j < 6 {
+            let s = sem.clone();
+            let a = active.clone();
+            let p = peak.clone();
+            s_handles.push(h.spawn(async move {
+                let _permit = s.acquire().await;
+                let cur = a.fetch_add(1, Ordering::AcqRel) + 1;
+                let prev_peak = p.load(Ordering::Acquire);
+                if cur > prev_peak {
+                    p.store(cur, Ordering::Release);
+                }
+                yield_now().await;
+                a.fetch_add(!0, Ordering::AcqRel);
+            }));
+            j += 1;
+        }
+        for sh in s_handles {
+            let _ = sh.await;
+        }
+        let sem_ok = peak.load(Ordering::Acquire) <= 2 && sem.available_permits() == 2;
+
+        rc_ok && cancel_ok && oneshot_drop_ok && prod_ok && notify_ok && sem_ok
+    });
+
+    // 3. Share-nothing `run_on_threads`
+    let thread_sum = Arc::new(AtomicUsize::new(0));
+    let ts = thread_sum.clone();
+    run_on_threads(2, move |wid, _h| {
+        ts.fetch_add(wid + 1, Ordering::AcqRel);
+    });
+    let threads_ok = thread_sum.load(Ordering::Acquire) == 3;
+
+    sugar_ok && local_ok && threads_ok
+}
+
+#[partial]
+fn test_multi_thread_runtime() -> bool {
+    let rt = MultiThreadRuntime::new(4);
+    let ok = rt.block_on_with(|h| async move {
+        // 1. Fan-out 32 concurrent `Send` tasks across 4 workers feeding a bounded MPSC channel.
+        let (tx, mut rx) = mpsc_channel::<u32>(4);
+        let mut i: u32 = 1;
+        while i <= 32 {
+            let tx_i = tx.clone();
+            let val = i;
+            let _ = h.spawn(async move {
+                yield_now().await;
+                let _ = tx_i.send(val).await;
+            });
+            i += 1;
+        }
+        drop(tx);
+        let mut sum: u32 = 0;
+        let mut count: u32 = 0;
+        while let Some(v) = rx.recv().await {
+            sum += v;
+            count += 1;
+        }
+        let fanout_ok = count == 32 && sum == 528;
+
+        // 2. `spawn_blocking` offloads work to OS thread and wakes async caller.
+        let blocking_res = h
+            .spawn_blocking(move || {
+                let mut acc: u64 = 0;
+                let mut n: u64 = 1;
+                while n <= 1000 {
+                    acc += n;
+                    n += 1;
+                }
+                acc
+            })
+            .await;
+        let blocking_ok = blocking_res == Ok(500500);
+
+        // 3. Abort a multi-thread task waiting on `Notify`.
+        let gate = Arc::new(Notify::new());
+        let g2 = gate.clone();
+        let j = h.spawn(async move {
+            g2.notified().await;
+            7u32
+        });
+        j.abort();
+        let abort_ok = j.await == Err(JoinError::Cancelled);
+
+        fanout_ok && blocking_ok && abort_ok
+    });
+    drop(rt);
+    ok
+}
+
+#[partial]
+fn run_sim_scenario(seed: u64) -> (Vec<u32>, u64, u64) {
+    let sim = SimRuntime::new(seed);
+    let order = sim.block_on_with(|h| async move {
+        let log = Rc::new(RefCell::new(Vec::<u32>::new()));
+        let (tx, mut rx) = mpsc_channel::<u32>(2);
+
+        // Spawn 4 delayed producers with staggered virtual deadlines (up to 60,000 ms!).
+        let delays: [u64; 4] = [30_000, 10_000, 60_000, 20_000];
+        let mut idx: usize = 0;
+        while idx < 4 {
+            let h_i = h.clone();
+            let tx_i = tx.clone();
+            let log_i = log.clone();
+            let delay = delays[idx];
+            let id = (idx + 1) as u32;
+            let _ = h.spawn(async move {
+                h_i.sleep_ms(delay).await;
+                log_i.borrow_mut().push(id);
+                let _ = tx_i.send(id).await;
+            });
+            idx += 1;
+        }
+        drop(tx);
+
+        // Test `timeout_ms`: 5s timeout against a 25s sleep must expire at t=5,000ms.
+        let timed_out = h.timeout_ms(5_000, h.sleep_ms(25_000)).await;
+        let fast_ok = h.timeout_ms(5_000, h.sleep_ms(1_000)).await;
+        if timed_out != Err(SimElapsed) || fast_ok != Ok(()) {
+            return Vec::new();
+        }
+
+        // Test `race` with virtual sleeps.
+        let raced = race(h.sleep_ms(500), h.sleep_ms(100)).await;
+        if !matches!(raced, EitherOut::Second(())) {
+            return Vec::new();
+        }
+
+        let mut received = Vec::new();
+        while let Some(id) = rx.recv().await {
+            received.push(id);
+        }
+        let logged = log.borrow().clone();
+        if received != logged {
+            return Vec::new();
+        }
+        received
+    });
+    (order, sim.now_ms(), sim.poll_steps())
+}
+
+#[partial]
+fn test_sim_runtime() -> bool {
+    let (ord1, now1, steps1) = run_sim_scenario(42);
+    let (ord2, now2, steps2) = run_sim_scenario(42);
+    // Exact order by virtual deadline: 10s(id=2), 20s(id=4), 30s(id=1), 60s(id=3)
+    ord1.len() == 4
+        && ord1[0] == 2
+        && ord1[1] == 4
+        && ord1[2] == 1
+        && ord1[3] == 3
+        && now1 == 60_000
+        && ord1 == ord2
+        && now1 == now2
+        && steps1 == steps2
+}
+
+#[partial]
+#[unconfined]
+fn main() -> u8 {
+    if !test_waker_semantics() {
+        println!("FAIL: waker_semantics");
+        return 1;
+    }
+    if !test_current_thread_and_sync() {
+        println!("FAIL: current_thread_and_sync");
+        return 2;
+    }
+    if !test_multi_thread_runtime() {
+        println!("FAIL: multi_thread_runtime");
+        return 3;
+    }
+    if !test_sim_runtime() {
+        println!("FAIL: sim_runtime");
+        return 4;
+    }
+    println!("PASS: rattle_async_executor (1-word waker, sync, CurrentThread, MultiThread, SimRuntime)");
+    0
+}

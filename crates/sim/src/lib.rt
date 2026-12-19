@@ -1,0 +1,438 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Deterministic virtual-clock async simulator (`SimRuntime`).
+//!
+//! Executes arbitrary async graphs (spawns, channels, races, joins, timeouts, cancellation)
+//! under a seeded PRNG schedule and a monotonic virtual clock — ZERO wall-clock sleeps!
+//! Identical seeds always produce identical poll orderings and virtual timestamps.
+
+use core::cell::RefCell;
+use core::future::Future;
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::task::{Context, Poll, Task, Waker};
+use rattle_async_core::combinators::{EitherOut, Race, race};
+use rattle_async_core::lifecycle::STATE_SCHEDULED;
+use rattle_async_core::traits::{LocalBoxFuture, LocalSpawner, TimerDriver};
+use rattle_async_core::wheel::deadline_remaining;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use rattle_async_executor::local::{AbortHandle, JoinHandle};
+use rattle_async_executor::waker::{ReadyQueue, TaskWake, TaskWaker, next_waker_id};
+use rattle_async_sync::oneshot;
+
+#[derive(Drop)]
+struct SimTimerEntry {
+    token: u64,
+    deadline_ms: u64,
+    waker: Waker,
+}
+
+#[derive(Drop)]
+struct SimSlot {
+    future: LocalBoxFuture,
+    wake: Arc<TaskWake>,
+}
+
+#[derive(Drop)]
+struct SimInner {
+    now_ms: u64,
+    rng: u64,
+    next_timer_token: u64,
+    poll_steps: u64,
+    slots: Vec<Option<SimSlot>>,
+    free_ids: Vec<usize>,
+    timers: Vec<SimTimerEntry>,
+    ready: Arc<ReadyQueue>,
+}
+
+impl SimInner {
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng;
+        if x == 0 {
+            x = 0x9e37_79b9_7f4a_7c15;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
+    }
+
+    #[partial]
+    fn alloc_task(&mut self, future: LocalBoxFuture) -> Arc<TaskWake> {
+        let id = if let Some(reused) = self.free_ids.pop() {
+            reused
+        } else {
+            let next = self.slots.len();
+            self.slots.push(None);
+            next
+        };
+        let wake = TaskWake::new(id, STATE_SCHEDULED, self.ready.clone());
+        self.slots[id] = Some(SimSlot {
+            future,
+            wake: wake.clone(),
+        });
+        self.ready.push(id);
+        wake
+    }
+}
+
+#[derive(Drop)]
+struct SimRootFlag {
+    id: usize,
+    ready: AtomicBool,
+}
+
+#[derive(Drop)]
+struct SimRootWaker(Arc<SimRootFlag>);
+
+impl Task for SimRootWaker {
+    fn wake_by_ref(&self) {
+        self.0.ready.store(true, Ordering::Release);
+    }
+
+    #[partial]
+    fn waker(&self) -> Waker {
+        Waker::new(SimRootWaker(self.0.clone()))
+    }
+
+    fn id(&self) -> usize {
+        self.0.id
+    }
+}
+
+/// Error returned when `SimHandle::timeout_ms` expires before the inner future resolves.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct SimElapsed;
+
+/// Virtual-clock sleep future backed by `SimRuntime`.
+pub struct SimSleep {
+    sim: Rc<RefCell<SimInner>>,
+    deadline_ms: u64,
+    token: u64,
+}
+
+impl Drop for SimSleep {
+    fn drop(&mut self) {
+        if self.token != 0 {
+            let mut inner = self.sim.borrow_mut();
+            let mut i: usize = 0;
+            while i < inner.timers.len() {
+                if inner.timers[i].token == self.token {
+                    inner.timers.remove(i);
+                    break;
+                }
+                i += 1;
+            }
+            self.token = 0;
+        }
+    }
+}
+
+impl Future for SimSleep {
+    type Output = ();
+
+    #[partial]
+    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<()> {
+        let mut inner = self.sim.borrow_mut();
+        if deadline_remaining(inner.now_ms, self.deadline_ms) == 0 {
+            self.token = 0;
+            return Poll::Ready(());
+        }
+        // Replace any previously registered timer for this sleep future.
+        if self.token != 0 {
+            let mut i: usize = 0;
+            while i < inner.timers.len() {
+                if inner.timers[i].token == self.token {
+                    inner.timers.remove(i);
+                    break;
+                }
+                i += 1;
+            }
+        }
+        inner.next_timer_token += 1;
+        let tok = inner.next_timer_token;
+        self.token = tok;
+        inner.timers.push(SimTimerEntry {
+            token: tok,
+            deadline_ms: self.deadline_ms,
+            waker: context.waker().clone(),
+        });
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+/// Virtual-clock timeout combinator using zero-`unsafe` `rattle_async_core::combinators::Race`.
+#[derive(Drop)]
+pub struct SimTimeout<F: Future + Drop> {
+    pin inner: Race<F, SimSleep>,
+}
+
+impl<F: Future + Drop> Future for SimTimeout<F> {
+    type Output = Result<F::Output, SimElapsed>;
+
+    #[partial]
+    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Result<F::Output, SimElapsed>> {
+        match Race::poll(&pin mut self.inner, context) {
+            Poll::Ready(EitherOut::First(val)) => Poll::Ready(Ok(val)),
+            Poll::Ready(EitherOut::Second(())) => Poll::Ready(Err(SimElapsed)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn finish(pin self) {}
+}
+
+/// Cloneable handle to a `SimRuntime` exposing spawning and virtual-clock timers.
+#[derive(Clone, Drop)]
+pub struct SimHandle {
+    inner: Rc<RefCell<SimInner>>,
+}
+
+impl SimHandle {
+    pub fn now_ms(&self) -> u64 {
+        self.inner.borrow().now_ms
+    }
+
+    pub fn poll_steps(&self) -> u64 {
+        self.inner.borrow().poll_steps
+    }
+
+    #[partial]
+    pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Drop + 'static,
+        F::Output: Drop + 'static,
+    {
+        let (tx, rx) = oneshot::<F::Output>();
+        let wrapped: LocalBoxFuture = Box::pin(async move {
+            let out = future.await;
+            let _ = tx.send(out);
+        });
+        let wake = self.inner.borrow_mut().alloc_task(wrapped);
+        JoinHandle::from_parts(rx, AbortHandle::from_wake(wake))
+    }
+
+    pub fn sleep_ms(&self, duration_ms: u64) -> SimSleep {
+        let now = self.inner.borrow().now_ms;
+        let deadline = now.saturating_add(duration_ms);
+        SimSleep {
+            sim: self.inner.clone(),
+            deadline_ms: deadline,
+            token: 0,
+        }
+    }
+
+    pub fn timeout_ms<F: Future + Drop>(&self, duration_ms: u64, future: F) -> SimTimeout<F> {
+        SimTimeout {
+            inner: race(future, self.sleep_ms(duration_ms)),
+        }
+    }
+}
+
+impl LocalSpawner for SimHandle {
+    #[partial]
+    fn spawn_local_boxed(&self, task: LocalBoxFuture) {
+        let _ = self.inner.borrow_mut().alloc_task(task);
+    }
+}
+
+impl TimerDriver for SimHandle {
+    fn now_ms(&self) -> u64 {
+        self.inner.borrow().now_ms
+    }
+
+    #[partial]
+    fn register_timer(&self, deadline_ms: u64, waker: Waker) -> u64 {
+        let mut inner = self.inner.borrow_mut();
+        inner.next_timer_token += 1;
+        let token = inner.next_timer_token;
+        inner.timers.push(SimTimerEntry {
+            token,
+            deadline_ms,
+            waker,
+        });
+        token
+    }
+
+    fn cancel_timer(&self, token: u64) {
+        let mut inner = self.inner.borrow_mut();
+        let mut i: usize = 0;
+        while i < inner.timers.len() {
+            if inner.timers[i].token == token {
+                inner.timers.remove(i);
+                break;
+            }
+            i += 1;
+        }
+    }
+}
+
+/// Deterministic virtual-clock simulator runtime.
+#[derive(Drop)]
+pub struct SimRuntime {
+    handle: SimHandle,
+}
+
+impl SimRuntime {
+    pub fn new(seed: u64) -> SimRuntime {
+        let ready = ReadyQueue::new();
+        let inner = Rc::new(RefCell::new(SimInner {
+            now_ms: 0,
+            rng: if seed == 0 { 0x51a7_cafe_babe_1337 } else { seed },
+            next_timer_token: 0,
+            poll_steps: 0,
+            slots: Vec::new(),
+            free_ids: Vec::new(),
+            timers: Vec::new(),
+            ready,
+        }));
+        SimRuntime {
+            handle: SimHandle { inner },
+        }
+    }
+
+    pub fn handle(&self) -> SimHandle {
+        self.handle.clone()
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        self.handle.now_ms()
+    }
+
+    pub fn poll_steps(&self) -> u64 {
+        self.handle.poll_steps()
+    }
+
+    /// Drive a root future under seeded deterministic scheduling with instant virtual-clock jumps.
+    #[partial]
+    pub fn block_on_with<F, Fut>(&self, make: F) -> Fut::Output
+    where
+        F: FnOnce(SimHandle) -> Fut,
+        Fut: Future + Drop,
+    {
+        let mut future = make(self.handle());
+        let root_flag = Arc::new(SimRootFlag {
+            id: next_waker_id(),
+            ready: AtomicBool::new(true),
+        });
+        let root_waker = Waker::new(SimRootWaker(root_flag.clone()));
+        let mut root_cx = Context::from_waker(&root_waker);
+
+        let mut runnable: Vec<usize> = Vec::new();
+        loop {
+            // Drain newly awakened task IDs into our deterministic runnable pool.
+            {
+                let ready_q = self.handle.inner.borrow().ready.clone();
+                while let Some(id) = ready_q.pop() {
+                    runnable.push(id);
+                }
+            }
+
+            // Poll root whenever woken (or on first step).
+            if root_flag.ready.swap(false, Ordering::AcqRel) {
+                self.handle.inner.borrow_mut().poll_steps += 1;
+                if let Poll::Ready(out) = Fut::poll(&pin mut future, &mut root_cx) {
+                    return out;
+                }
+                // Drain tasks spawned/woken by root before selecting next task.
+                let ready_q = self.handle.inner.borrow().ready.clone();
+                while let Some(id) = ready_q.pop() {
+                    runnable.push(id);
+                }
+            }
+
+            if !runnable.is_empty() {
+                let pick = (self.handle.inner.borrow_mut().next_rand() as usize) % runnable.len();
+                let id = runnable.swap_remove(pick);
+                let slot_opt = {
+                    let mut inner = self.handle.inner.borrow_mut();
+                    if id < inner.slots.len() {
+                        inner.slots[id].take()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(mut slot) = slot_opt {
+                    if slot.wake.aborted.load(Ordering::Acquire) {
+                        drop(slot);
+                        self.handle.inner.borrow_mut().free_ids.push(id);
+                    } else if slot.wake.try_begin_poll() {
+                        self.handle.inner.borrow_mut().poll_steps += 1;
+                        let waker = Waker::new(TaskWaker(slot.wake.clone()));
+                        let mut cx = Context::from_waker(&waker);
+                        match slot.future.as_mut().poll(&mut cx) {
+                            Poll::Ready(()) => {
+                                slot.wake.finish_poll_ready();
+                                drop(slot);
+                                self.handle.inner.borrow_mut().free_ids.push(id);
+                            }
+                            Poll::Pending => {
+                                if slot.wake.aborted.load(Ordering::Acquire) {
+                                    drop(slot);
+                                    self.handle.inner.borrow_mut().free_ids.push(id);
+                                } else {
+                                    slot.wake.finish_poll_pending();
+                                    self.handle.inner.borrow_mut().slots[id] = Some(slot);
+                                }
+                            }
+                        }
+                    } else {
+                        self.handle.inner.borrow_mut().slots[id] = Some(slot);
+                    }
+                }
+                continue;
+            }
+
+            if root_flag.ready.load(Ordering::Acquire) {
+                continue;
+            }
+
+            // No runnable tasks: jump virtual clock instantaneously to earliest pending timer!
+            let due_wakers = {
+                let mut inner = self.handle.inner.borrow_mut();
+                if inner.timers.is_empty() {
+                    Vec::new()
+                } else {
+                    let mut min_dl = inner.timers[0].deadline_ms;
+                    let mut i: usize = 1;
+                    while i < inner.timers.len() {
+                        if inner.timers[i].deadline_ms < min_dl {
+                            min_dl = inner.timers[i].deadline_ms;
+                        }
+                        i += 1;
+                    }
+                    if min_dl > inner.now_ms {
+                        inner.now_ms = min_dl;
+                    }
+                    let now = inner.now_ms;
+                    let mut expired: Vec<Waker> = Vec::new();
+                    let mut kept: Vec<SimTimerEntry> = Vec::new();
+                    while let Some(entry) = inner.timers.pop() {
+                        if deadline_remaining(now, entry.deadline_ms) == 0 {
+                            expired.push(entry.waker);
+                        } else {
+                            kept.push(entry);
+                        }
+                    }
+                    // Restore order so deterministic tie-breaking is stable.
+                    while let Some(k) = kept.pop() {
+                        inner.timers.push(k);
+                    }
+                    expired
+                }
+            };
+
+            if due_wakers.is_empty() {
+                panic!("SimRuntime deadlock: root future is Pending with no runnable tasks or timers");
+            }
+            for w in due_wakers {
+                w.wake();
+            }
+        }
+    }
+}

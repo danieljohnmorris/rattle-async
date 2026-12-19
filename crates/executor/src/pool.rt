@@ -1,0 +1,369 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Multi-threaded work-queue executor (`MultiThreadRuntime` / `PoolRuntime`).
+//!
+//! Architecture:
+//!   - 1-word `core::task::Task` (`PoolWaker(Arc<PoolTask>)`) with exact `Task::id()`.
+//!   - `Mutex<PoolQueueInner, Leveled>` + `Condvar::listen()`: lock is ALWAYS released before
+//!     polling a future, dropping a future, waking a waker, or sleeping.
+//!   - Lifecycle transitions driven by AnTT-proved `rattle_async_core::lifecycle`.
+//!   - Built-in `spawn_blocking` for offloading blocking/CPU-bound closures onto OS threads.
+
+use core::future::Future;
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::task::{Context, Poll, Task, Waker};
+use rattle_async_core::lifecycle::{
+    STATE_CANCELLED, STATE_IDLE, STATE_SCHEDULED, on_begin_poll, on_cancel, on_poll_pending,
+    on_poll_ready, on_wake,
+};
+use rattle_async_core::traits::{BoxFuture, Spawner};
+use rattle_async_sync::{OneshotReceiver, RecvError, oneshot};
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Leveled, Mutex};
+use std::thread;
+
+use crate::local::JoinError;
+use crate::waker::{ReadyQueue, SignalWake, SignalWaker, cas_lifecycle, next_waker_id};
+
+#[derive(Drop)]
+struct PoolQueueInner {
+    tasks: VecDeque<Arc<PoolTask>>,
+    closed: bool,
+}
+
+#[derive(Drop)]
+struct PoolQueue {
+    inner: Mutex<PoolQueueInner, Leveled>,
+    notify: Condvar,
+}
+
+impl PoolQueue {
+    fn new() -> Arc<PoolQueue> {
+        Arc::new(PoolQueue {
+            inner: Mutex::with_level(PoolQueueInner {
+                tasks: VecDeque::new(),
+                closed: false,
+            }),
+            notify: Condvar::new(),
+        })
+    }
+
+    #[partial]
+    fn push(&self, task: Arc<PoolTask>) {
+        let mut guard = self.inner.lock();
+        if !guard.closed {
+            guard.tasks.push_back(task);
+        }
+        self.notify.notify_one();
+        guard.unlock();
+    }
+
+    #[partial]
+    fn pop_blocking(&self) -> Option<Arc<PoolTask>> {
+        loop {
+            let mut guard = self.inner.lock();
+            if let Some(task) = guard.tasks.pop_front() {
+                guard.unlock();
+                return Some(task);
+            }
+            if guard.closed {
+                guard.unlock();
+                return None;
+            }
+            let listener = self.notify.listen();
+            guard.unlock();
+            listener.wait();
+        }
+    }
+
+    #[partial]
+    fn close(&self) {
+        let mut guard = self.inner.lock();
+        guard.closed = true;
+        self.notify.notify_all();
+        guard.unlock();
+    }
+}
+
+#[derive(Drop)]
+struct PoolTask {
+    id: usize,
+    state: AtomicU8,
+    aborted: AtomicBool,
+    future: Mutex<Option<BoxFuture>>,
+    queue: Arc<PoolQueue>,
+}
+
+/// 1-word inline `Task` waker for `PoolTask` (zero heap allocation, exact `will_wake`).
+#[derive(Drop)]
+struct PoolWaker(Arc<PoolTask>);
+
+impl PoolTask {
+    #[partial]
+    fn schedule(self: &Arc<PoolTask>) {
+        let (changed, _, flag) = cas_lifecycle(&self.state, on_wake);
+        if changed && flag == 1 {
+            self.queue.push(self.clone());
+        }
+    }
+
+    #[partial]
+    fn abort(self: &Arc<PoolTask>) {
+        self.aborted.store(true, Ordering::Release);
+        let (changed, prev, flag) = cas_lifecycle(&self.state, on_cancel);
+        if changed && prev != STATE_CANCELLED && (prev == STATE_IDLE || flag == 1) {
+            self.queue.push(self.clone());
+        }
+    }
+
+    #[partial]
+    fn run_once(self: &Arc<PoolTask>) {
+        if self.aborted.load(Ordering::Acquire) {
+            let mut slot = self.future.lock();
+            let dropped = slot.take();
+            slot.unlock();
+            drop(dropped);
+            return;
+        }
+        let (claimed, _, flag) = cas_lifecycle(&self.state, on_begin_poll);
+        if !claimed || flag == 0 {
+            return;
+        }
+
+        let mut slot = self.future.lock();
+        let fut_opt = slot.take();
+        slot.unlock();
+        let Some(mut fut) = fut_opt else {
+            return;
+        };
+
+        if self.aborted.load(Ordering::Acquire) {
+            drop(fut);
+            return;
+        }
+
+        let waker = Waker::new(PoolWaker(self.clone()));
+        let mut cx = Context::from_waker(&waker);
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(()) => {
+                drop(fut);
+                let _ = cas_lifecycle(&self.state, on_poll_ready);
+            }
+            Poll::Pending => {
+                if self.aborted.load(Ordering::Acquire) {
+                    drop(fut);
+                    return;
+                }
+                let mut slot = self.future.lock();
+                *slot = Some(fut);
+                slot.unlock();
+                let (changed, _, reschedule) = cas_lifecycle(&self.state, on_poll_pending);
+                if changed && reschedule == 1 {
+                    self.queue.push(self.clone());
+                }
+            }
+        }
+    }
+}
+
+impl Task for PoolWaker {
+    #[partial]
+    fn wake_by_ref(&self) {
+        self.0.schedule();
+    }
+
+    #[partial]
+    fn waker(&self) -> Waker {
+        Waker::new(PoolWaker(self.0.clone()))
+    }
+
+    #[partial]
+    fn id(&self) -> usize {
+        self.0.id
+    }
+}
+
+/// Abort handle for a task spawned on `MultiThreadRuntime`.
+#[derive(Clone, Drop)]
+pub struct PoolAbortHandle {
+    task: Arc<PoolTask>,
+}
+
+impl PoolAbortHandle {
+    #[partial]
+    pub fn abort(&self) {
+        self.task.abort();
+    }
+
+    pub fn is_aborted(&self) -> bool {
+        self.task.aborted.load(Ordering::Acquire)
+    }
+}
+
+/// JoinHandle returned by `Handle::spawn` and `Handle::spawn_blocking`.
+#[derive(Drop)]
+pub struct PoolJoinHandle<T: Drop> {
+    rx: OneshotReceiver<T>,
+    abort: Option<PoolAbortHandle>,
+}
+
+impl<T: Drop> PoolJoinHandle<T> {
+    #[partial]
+    pub fn abort(&self) {
+        if let Some(ref ah) = self.abort {
+            ah.abort();
+        }
+    }
+
+    pub fn abort_handle(&self) -> Option<PoolAbortHandle> {
+        self.abort.clone()
+    }
+}
+
+impl<T: Drop> Future for PoolJoinHandle<T> {
+    type Output = Result<T, JoinError>;
+
+    #[partial]
+    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Result<T, JoinError>> {
+        match OneshotReceiver::poll(&pin mut self.rx, context) {
+            Poll::Ready(Ok(v)) => Poll::Ready(Ok(v)),
+            Poll::Ready(Err(RecvError)) => Poll::Ready(Err(JoinError::Cancelled)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn finish(pin self) {}
+}
+
+/// Cloneable, `Send + Sync` capability handle to a `MultiThreadRuntime`.
+#[derive(Clone, Drop)]
+pub struct Handle {
+    queue: Arc<PoolQueue>,
+}
+
+impl Handle {
+    #[partial]
+    pub fn spawn<F>(&self, future: F) -> PoolJoinHandle<F::Output>
+    where
+        F: Future + Send + Drop + 'static,
+        F::Output: Send + Drop + 'static,
+    {
+        let (tx, rx) = oneshot::<F::Output>();
+        let wrapped: BoxFuture = Box::pin(async move {
+            let val = future.await;
+            let _ = tx.send(val);
+        });
+        let task = Arc::new(PoolTask {
+            id: next_waker_id(),
+            state: AtomicU8::new(STATE_SCHEDULED),
+            aborted: AtomicBool::new(false),
+            future: Mutex::new(Some(wrapped)),
+            queue: self.queue.clone(),
+        });
+        self.queue.push(task.clone());
+        PoolJoinHandle {
+            rx,
+            abort: Some(PoolAbortHandle { task }),
+        }
+    }
+
+    #[partial]
+    pub fn spawn_blocking<F, T>(&self, work: F) -> PoolJoinHandle<T>
+    where
+        F: FnOnce() -> T + Send + Drop + 'static,
+        T: Send + Drop + 'static,
+    {
+        let (tx, rx) = oneshot::<T>();
+        thread::spawn_detached(move || {
+            let out = work();
+            let _ = tx.send(out);
+        });
+        PoolJoinHandle { rx, abort: None }
+    }
+}
+
+impl Spawner for Handle {
+    #[partial]
+    fn spawn_boxed(&self, task: BoxFuture) {
+        let node = Arc::new(PoolTask {
+            id: next_waker_id(),
+            state: AtomicU8::new(STATE_SCHEDULED),
+            aborted: AtomicBool::new(false),
+            future: Mutex::new(Some(task)),
+            queue: self.queue.clone(),
+        });
+        self.queue.push(node);
+    }
+}
+
+/// Multi-threaded work-queue runtime.
+pub struct MultiThreadRuntime {
+    queue: Arc<PoolQueue>,
+    workers: Vec<thread::JoinHandle<()>>,
+}
+
+impl MultiThreadRuntime {
+    #[partial]
+    pub fn new(worker_count: usize) -> MultiThreadRuntime {
+        let count = if worker_count == 0 { 1 } else { worker_count };
+        let queue = PoolQueue::new();
+        let mut workers: Vec<thread::JoinHandle<()>> = Vec::with_capacity(count);
+        let mut i: usize = 0;
+        while i < count {
+            let q = queue.clone();
+            workers.push(thread::spawn(move || {
+                while let Some(task) = q.pop_blocking() {
+                    task.run_once();
+                }
+            }));
+            i += 1;
+        }
+        MultiThreadRuntime { queue, workers }
+    }
+
+    pub fn handle(&self) -> Handle {
+        Handle {
+            queue: self.queue.clone(),
+        }
+    }
+
+    #[partial]
+    pub fn block_on<F: Future + Drop>(&self, mut future: F) -> F::Output {
+        let ready = ReadyQueue::new();
+        let signal = SignalWake::new(ready.clone());
+        let root_waker = Waker::new(SignalWaker(signal.clone()));
+        let mut cx = Context::from_waker(&root_waker);
+
+        loop {
+            if let Poll::Ready(out) = F::poll(&pin mut future, &mut cx) {
+                return out;
+            }
+            if signal.take_fired() {
+                continue;
+            }
+            ready.wait_for_event(&signal.fired);
+            let _ = signal.take_fired();
+        }
+    }
+
+    #[partial]
+    pub fn block_on_with<F, Fut>(&self, make: F) -> Fut::Output
+    where
+        F: FnOnce(Handle) -> Fut,
+        Fut: Future + Drop,
+    {
+        let fut = make(self.handle());
+        self.block_on(fut)
+    }
+}
+
+impl Drop for MultiThreadRuntime {
+    #[partial]
+    fn drop(&mut self) {
+        self.queue.close();
+        while let Some(h) = self.workers.pop() {
+            h.join();
+        }
+    }
+}

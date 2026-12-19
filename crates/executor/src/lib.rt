@@ -1,0 +1,14 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle_async_executor` — Pure-Rattle current-thread and multi-thread async executors.
+
+pub mod local;
+pub mod pool;
+pub mod waker;
+
+pub use local::{
+    AbortHandle, CurrentThreadRuntime, JoinError, JoinHandle, LocalHandle, block_on, run_on_threads,
+};
+pub use pool::{Handle, MultiThreadRuntime, PoolAbortHandle, PoolJoinHandle};
+pub use waker::{ReadyQueue, SignalWake, SignalWaker, TaskWake, TaskWaker, cas_lifecycle, next_waker_id};

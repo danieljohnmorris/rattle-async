@@ -1,0 +1,13 @@
+# Copyright 2026 Daniel Morris
+# SPDX-License-Identifier: Apache-2.0
+
+package(default_visibility = ["//visibility:public"])
+
+# Async synchronization primitives backed by proved `rattle_async_core::ring` math
+# and wake-outside-lock leveled-mutex discipline.
+# rattle_library(
+#     name = "rattle_async_sync",
+#     srcs = glob(["src/**/*.rt"]),
+#     crate_root = "src/lib.rt",
+#     deps = ["//crates/core:rattle_async_core"],
+# )

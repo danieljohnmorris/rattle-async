@@ -1,0 +1,251 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! 1-word zero-allocation `core::task::Task` wakers (`Arc<...>` inline inside `Waker`).
+//!
+//! Uses Rattle's native `Waker::new<T: Task + Drop + Send + Sync + 'static>` with exact
+//! `Task::id()` for `will_wake()` — zero `Waker::from_raw`, zero extra heap allocation on clone.
+
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use core::task::{Task, Waker};
+use rattle_async_core::lifecycle::{
+    STATE_CANCELLED, STATE_IDLE, Transition, on_begin_poll, on_cancel, on_poll_pending,
+    on_poll_ready, on_wake,
+};
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Leveled, Mutex};
+
+static NEXT_WAKER_ID: AtomicUsize = AtomicUsize::new(1);
+
+/// Allocate a process-unique non-zero waker ID for exact `Waker::will_wake()`.
+pub fn next_waker_id() -> usize {
+    NEXT_WAKER_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Apply a proved `rattle_async_core::lifecycle` transition atomically via CAS.
+/// Returns `(changed, previous_state, flag)`.
+#[partial]
+pub fn cas_lifecycle(state: &AtomicU8, step: fn(u8) -> Transition) -> (bool, u8, u8) {
+    loop {
+        let cur = state.load(Ordering::Acquire);
+        if cur > 5 {
+            return (false, cur, 0);
+        }
+        let tr = step(cur);
+        if tr.next == cur {
+            return (false, cur, tr.flag);
+        }
+        if state
+            .compare_exchange(cur, tr.next, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return (true, cur, tr.flag);
+        }
+    }
+}
+
+/// Thread-safe leveled ready queue shared by `TaskWaker` and local/sim drivers.
+#[derive(Drop)]
+pub struct ReadyInner {
+    pub ids: VecDeque<usize>,
+    pub closed: bool,
+}
+
+#[derive(Drop)]
+pub struct ReadyQueue {
+    pub inner: Mutex<ReadyInner, Leveled>,
+    pub notify: Condvar,
+}
+
+impl ReadyQueue {
+    pub fn new() -> Arc<ReadyQueue> {
+        Arc::new(ReadyQueue {
+            inner: Mutex::with_level(ReadyInner {
+                ids: VecDeque::new(),
+                closed: false,
+            }),
+            notify: Condvar::new(),
+        })
+    }
+
+    #[partial]
+    pub fn push(&self, id: usize) {
+        let mut guard = self.inner.lock();
+        if !guard.closed {
+            guard.ids.push_back(id);
+        }
+        self.notify.notify_one();
+        guard.unlock();
+    }
+
+    #[partial]
+    pub fn pop(&self) -> Option<usize> {
+        let mut guard = self.inner.lock();
+        let out = guard.ids.pop_front();
+        guard.unlock();
+        out
+    }
+
+    #[partial]
+    pub fn is_empty(&self) -> bool {
+        let guard = self.inner.lock();
+        let empty = guard.ids.is_empty();
+        guard.unlock();
+        empty
+    }
+
+    /// Block until at least one ready ID is queued (or `extra_flag` is set), releasing the
+    /// leveled mutex before waiting via `Condvar::listen()`.
+    #[partial]
+    pub fn wait_for_event(&self, extra_flag: &AtomicBool) {
+        loop {
+            if extra_flag.load(Ordering::Acquire) {
+                return;
+            }
+            let guard = self.inner.lock();
+            let has_work = !guard.ids.is_empty() || guard.closed || extra_flag.load(Ordering::Acquire);
+            if has_work {
+                guard.unlock();
+                return;
+            }
+            let listener = self.notify.listen();
+            guard.unlock();
+            listener.wait();
+        }
+    }
+
+    #[partial]
+    pub fn close(&self) {
+        let mut guard = self.inner.lock();
+        guard.closed = true;
+        self.notify.notify_all();
+        guard.unlock();
+    }
+}
+
+/// Per-task atomic lifecycle cell paired with the scheduler's ready queue.
+#[derive(Drop)]
+pub struct TaskWake {
+    pub id: usize,
+    pub state: AtomicU8,
+    pub aborted: AtomicBool,
+    pub ready: Arc<ReadyQueue>,
+}
+
+impl TaskWake {
+    pub fn new(id: usize, initial_state: u8, ready: Arc<ReadyQueue>) -> Arc<TaskWake> {
+        Arc::new(TaskWake {
+            id,
+            state: AtomicU8::new(initial_state),
+            aborted: AtomicBool::new(false),
+            ready,
+        })
+    }
+
+    #[partial]
+    pub fn wake_task(&self) {
+        let (changed, _, flag) = cas_lifecycle(&self.state, on_wake);
+        if changed && flag == 1 {
+            self.ready.push(self.id);
+        }
+    }
+
+    #[partial]
+    pub fn try_begin_poll(&self) -> bool {
+        let (changed, _, flag) = cas_lifecycle(&self.state, on_begin_poll);
+        changed && flag == 1
+    }
+
+    #[partial]
+    pub fn finish_poll_pending(&self) {
+        let (changed, _, flag) = cas_lifecycle(&self.state, on_poll_pending);
+        if changed && flag == 1 {
+            self.ready.push(self.id);
+        }
+    }
+
+    #[partial]
+    pub fn finish_poll_ready(&self) {
+        let _ = cas_lifecycle(&self.state, on_poll_ready);
+    }
+
+    #[partial]
+    pub fn abort(&self) {
+        self.aborted.store(true, Ordering::Release);
+        let (changed, prev, flag) = cas_lifecycle(&self.state, on_cancel);
+        if changed && prev != STATE_CANCELLED && (prev == STATE_IDLE || flag == 1) {
+            self.ready.push(self.id);
+        }
+    }
+}
+
+/// 1-word inline `Task` wrapper around `Arc<TaskWake>` (8 bytes, zero extra heap alloc).
+#[derive(Drop)]
+pub struct TaskWaker(pub Arc<TaskWake>);
+
+impl Task for TaskWaker {
+    #[partial]
+    fn wake_by_ref(&self) {
+        self.0.wake_task();
+    }
+
+    #[partial]
+    fn waker(&self) -> Waker {
+        Waker::new(TaskWaker(self.0.clone()))
+    }
+
+    #[partial]
+    fn id(&self) -> usize {
+        self.0.id
+    }
+}
+
+/// 1-word wake signal for `block_on` root futures and tests.
+#[derive(Drop)]
+pub struct SignalWake {
+    pub id: usize,
+    pub fired: AtomicBool,
+    pub ready: Arc<ReadyQueue>,
+}
+
+impl SignalWake {
+    pub fn new(ready: Arc<ReadyQueue>) -> Arc<SignalWake> {
+        Arc::new(SignalWake {
+            id: next_waker_id(),
+            fired: AtomicBool::new(false),
+            ready,
+        })
+    }
+
+    #[partial]
+    pub fn notify(&self) {
+        self.fired.store(true, Ordering::Release);
+        let guard = self.ready.inner.lock();
+        self.ready.notify.notify_all();
+        guard.unlock();
+    }
+
+    pub fn take_fired(&self) -> bool {
+        self.fired.swap(false, Ordering::AcqRel)
+    }
+}
+
+#[derive(Drop)]
+pub struct SignalWaker(pub Arc<SignalWake>);
+
+impl Task for SignalWaker {
+    #[partial]
+    fn wake_by_ref(&self) {
+        self.0.notify();
+    }
+
+    #[partial]
+    fn waker(&self) -> Waker {
+        Waker::new(SignalWaker(self.0.clone()))
+    }
+
+    #[partial]
+    fn id(&self) -> usize {
+        self.0.id
+    }
+}

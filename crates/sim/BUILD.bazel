@@ -1,0 +1,16 @@
+# Copyright 2026 Daniel Morris
+# SPDX-License-Identifier: Apache-2.0
+
+package(default_visibility = ["//visibility:public"])
+
+# Deterministic virtual-clock async simulator (`SimRuntime`, `SimHandle`).
+# rattle_library(
+#     name = "rattle_async_sim",
+#     srcs = glob(["src/**/*.rt"]),
+#     crate_root = "src/lib.rt",
+#     deps = [
+#         "//crates/core:rattle_async_core",
+#         "//crates/sync:rattle_async_sync",
+#         "//crates/executor:rattle_async_executor",
+#     ],
+# )
