@@ -1,0 +1,9 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! M0 cross-target smoke test verifying toolchain wiring across arm64-macos, aarch64-linux, x86_64-linux.
+
+fn main() -> u8 {
+    println!("rattle-async smoke ok");
+    0
+}

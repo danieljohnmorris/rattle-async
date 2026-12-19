@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "rattle_async",
+    deps = [
+        "//crates/core:rattle_async_core",
+        "//crates/executor:rattle_async_executor",
+        "//crates/net:rattle_async_net",
+        "//crates/reactor:rattle_async_reactor",
+        "@rattle//library/std",
+    ],
+)

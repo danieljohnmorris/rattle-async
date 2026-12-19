@@ -1,0 +1,11 @@
+/build/
+/target/
+/bazel-*
+/.rattle/
+*.mir
+*.rti
+*.theorem
+*.elf
+.DS_Store
+__pycache__/
+*.pyc
