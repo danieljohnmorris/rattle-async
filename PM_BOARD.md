@@ -40,14 +40,22 @@
 - [x] **RA-016** `[M3]` **`crates/net` & `crates/rattle_async`:** `AsyncTcpListener`, `AsyncTcpStream`, `AsyncUdpSocket`, `sleep_ms`, `timeout_ms`, `Deadline`, plus Tokio-familiar umbrella facade (`Runtime`, `Handle`, `block_on`, `task`, `time`, `sync`, `net`, `io`, `sim`, `join!`, `select!`)
 - [x] **RA-017** `[M4]` **Flagship Examples & Stress Suite:** `examples/tcp_echo` (48/48 concurrent clients, 192 frames byte-for-byte, timeout cancel), `examples/http_server` (16/16 HTTP/1.1 requests + graceful `Notify` shutdown), `examples/sim_deterministic` (6 × 120s in 2ms) — verified natively on `arm64-macos`, `FROM scratch` `linux/arm64` Docker, and `qemu-aarch64 -cpu cortex-a53`
 - [x] **RA-020** `[M4]` **Packaging, Cross-Target Verification & `v0.1.0` Release:** `x86_64-linux` static-PIE ELF64 verified (`verify_core` + `tcp_echo`), `Rattle.toml` (`shed`), `maraca.toml` (`maraca.dev`), `BUILD.bazel`, measured `README.md` & PM board synced, tagged `v0.1.0`
+- [x] **RA-021** `[E5]` **GitHub Release `v0.1.0`:** Published live release with 10 verified binaries across all 3 targets + `SHA256SUMS.txt`
+- [x] **RA-022** `[E5]` **`maraca.dev` `Seed.toml` & `docs/packaging.md`:** Aligned all 7 crates + root with real `maraca.dev` `Seed.toml` schema (`apenugon/maraca`) and documented authenticated `maraca publish` workflow
+- [x] **RA-023** `[E5]` **GitHub Actions CI (`.github/workflows/ci.yml` + `scripts/ci_check.py`):** Automated manifest, LOC (`<=1000`), plain-`.rt`, zero-`unsafe`-pin, LSE self-test, and Linux AnTT verification workflow
+- [x] **RA-024** `[E5]` **Benchmarks & Comparison (`benches/async_bench`, `docs/benchmarks.md`):** Measured 1T/4T MPSC (`1.39M msg/s`), `SimRuntime` (`20,408x`), TCP echo, and HTTP/1.1 across `arm64-macos` & `aarch64-linux` + honest comparison vs `coil`, `ratio`, `rokio`
 
 ### In Progress
-_(None — v0.1.0 release complete!)_
+- [ ] **RA-019** `[E6]` **Darwin `_kqueue`/`_kevent` + Non-Blocking Socket Upstream PR & `KqueueReactor`:** Branch `feat/darwin-kqueue-nonblock` in `rattle`, rebuild compiler (picking up 12B↔16B epoll shim + Darwin kqueue/fcntl/ioctl/setsockopt), add O(1) `KqueueReactor` on `arm64-macos`
 
 ### Ready (Next Up)
+- [ ] **RA-025** `[E6]` **Proved `crates/sync` AnTT Kernel:** `verify_sync.rt` + `proofs.antt` (`0 axioms`, `0 holes`) proving oneshot, MPSC ring/refcount, Semaphore permit conservation, Notify epoch + 3 negative mutations
+- [ ] **RA-026** `[E6]` **Completion-Based I/O (`OwnedRead`/`OwnedWrite` — `2A -> v0.2`):** Borrow-free owned-buffer traits (`poll_*`, zero `async fn` in traits) + loopback & in-memory round-trip tests
+- [ ] **RA-027** `[E6]` **Release `rattle-async v0.2.0`:** Full cross-target verification, `KqueueReactor` vs `PollReactor` benchmarks, docs/banner sync, tag & GitHub Release `v0.2.0`
+- [ ] **RA-028** `[E7]` **Rattle Ecosystem Research & Contribution Map:** Live GitHub survey, compiler/stdlib gap audit, scored opportunity matrix (`docs/ecosystem-roadmap.md` + `docs/rattle-ecosystem-opportunities.pdf`)
 
-### Backlog — Post-v0.1.0 (v0.2+)
-- [ ] **RA-019** `[M5]` **Optional Darwin `kqueue` Upgrade:** Wire `_kqueue`/`_kevent` into `rattle/compiler/backend/arm64/src/darwin.rt` for O(1) Apple Silicon scaling (and v0.2 `OwnedRead`/`OwnedWrite` `io_uring` completion traits)
+### Backlog — Post-v0.2
+- [ ] **RA-029** `[E8]` **Linux `io_uring` native syscall reactor backend** (pure-Rattle `io_uring_setup`/`io_uring_enter` over `OwnedRead`/`OwnedWrite`)
 
 ---
 

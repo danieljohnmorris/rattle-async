@@ -1,0 +1,352 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reproducible benchmark suite for `rattle-async` (`RA-024`).
+//!
+//! Measures:
+//!   1. Bounded MPSC channel throughput (CurrentThread 1T & MultiThread 4T)
+//!   2. `SimRuntime` virtual-clock scheduler throughput & speedup
+//!   3. Loopback TCP echo throughput (64 concurrent clients x 8 x 1 KiB = 512 KiB)
+//!   4. Loopback HTTP/1.1 throughput (32 concurrent clients x 4 requests = 128 requests)
+
+use rattle_async::io::{read, read_exact, write_all};
+use rattle_async::net::SocketAddrV4;
+use rattle_async::sim::SimRuntime;
+use rattle_async::sync::{Notify, mpsc_channel};
+use rattle_async::task::{EitherOut, race};
+use rattle_async::time::monotonic_now_ms;
+use rattle_async::{BackendKind, CurrentThreadRuntime, Runtime};
+use std::sync::Arc;
+
+fn rate_per_sec(count: u64, elapsed_ms: u64) -> u64 {
+    let ms = if elapsed_ms == 0 { 1 } else { elapsed_ms };
+    (count * 1000) / ms
+}
+
+#[partial]
+#[unconfined]
+fn bench_mpsc_local() -> bool {
+    let rt = CurrentThreadRuntime::new();
+    let total: u64 = 50_000;
+    let t0 = monotonic_now_ms();
+    let ok = rt.block_on_with(|h| async move {
+        let (tx, mut rx) = mpsc_channel::<u64>(64);
+        let prod = h.spawn(async move {
+            let mut i: u64 = 0;
+            while i < total {
+                if tx.send(i).await.is_err() {
+                    return false;
+                }
+                i += 1;
+            }
+            true
+        });
+        let mut got: u64 = 0;
+        while let Some(_) = rx.recv().await {
+            got += 1;
+        }
+        prod.await == Ok(true) && got == total
+    });
+    let ms = monotonic_now_ms() - t0;
+    let rate = rate_per_sec(total, ms);
+    println!("bench_mpsc_1t: msgs={total}, elapsed={ms}ms, throughput={rate} msg/s, ok={ok}");
+    ok
+}
+
+#[partial]
+#[unconfined]
+fn bench_mpsc_multi() -> bool {
+    let Ok(rt) = Runtime::new_multi_thread(4) else {
+        return false;
+    };
+    let per_prod: u64 = 10_000;
+    let producers: u64 = 4;
+    let total = per_prod * producers;
+    let t0 = monotonic_now_ms();
+    let ok = rt.block_on_with(|h| async move {
+        let (tx, mut rx) = mpsc_channel::<u64>(64);
+        let mut p: u64 = 0;
+        while p < producers {
+            let tx_p = tx.clone();
+            let _ = h.spawn(async move {
+                let mut i: u64 = 0;
+                while i < per_prod {
+                    if tx_p.send(i).await.is_err() {
+                        break;
+                    }
+                    i += 1;
+                }
+            });
+            p += 1;
+        }
+        drop(tx);
+        let mut got: u64 = 0;
+        while let Some(_) = rx.recv().await {
+            got += 1;
+        }
+        got == total
+    });
+    let ms = monotonic_now_ms() - t0;
+    let rate = rate_per_sec(total, ms);
+    println!("bench_mpsc_4t: msgs={total}, elapsed={ms}ms, throughput={rate} msg/s, ok={ok}");
+    ok
+}
+
+#[partial]
+#[unconfined]
+fn bench_sim_runtime() -> bool {
+    let actors: u64 = 500;
+    let t0 = monotonic_now_ms();
+    let sim = SimRuntime::new(42);
+    let done = sim.block_on_with(|h| async move {
+        let (tx, mut rx) = mpsc_channel::<u64>(64);
+        let mut i: u64 = 1;
+        while i <= actors {
+            let hi = h.clone();
+            let txi = tx.clone();
+            let delay = i * 2_000; // up to 1,000,000 ms (16.7 simulated minutes)
+            let id = i;
+            let _ = h.spawn(async move {
+                hi.sleep_ms(delay).await;
+                let _ = txi.send(id).await;
+            });
+            i += 1;
+        }
+        drop(tx);
+        let mut count: u64 = 0;
+        while let Some(_) = rx.recv().await {
+            count += 1;
+        }
+        count
+    });
+    let wall_ms = monotonic_now_ms() - t0;
+    let steps = sim.poll_steps();
+    let vms = sim.now_ms();
+    let polls_s = rate_per_sec(steps, wall_ms);
+    let speedup = vms / (if wall_ms == 0 { 1 } else { wall_ms });
+    let ok = done == actors && vms == actors * 2_000;
+    println!(
+        "bench_sim: actors={actors}, virtual={vms}ms, wall={wall_ms}ms, speedup={speedup}x, poll_steps={steps}, polls_per_sec={polls_s}, ok={ok}"
+    );
+    ok
+}
+
+#[partial]
+#[unconfined]
+fn bench_tcp_echo() -> bool {
+    let Ok(rt) = Runtime::new_multi_thread(4) else {
+        return false;
+    };
+    let backend = match rt.backend_kind() {
+        BackendKind::Poll => "PollReactor",
+        BackendKind::Epoll => "EpollReactor",
+    };
+    let clients: usize = 64;
+    let rounds: usize = 8;
+    let frame_size: usize = 1024;
+    let total_bytes: u64 = (clients * rounds * frame_size) as u64;
+
+    let t0 = monotonic_now_ms();
+    let ok = rt.block_on_with(|h| async move {
+        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(0)) else {
+            return false;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return false;
+        };
+        let shutdown = Arc::new(Notify::new());
+        let srv_shutdown = shutdown.clone();
+        let srv_h = h.clone();
+
+        let srv = h.spawn(async move {
+            loop {
+                match race(listener.accept(), srv_shutdown.notified()).await {
+                    EitherOut::Second(()) => break,
+                    EitherOut::First(Ok((mut sock, _))) => {
+                        let _ = srv_h.spawn(async move {
+                            let mut buf = [0u8; 2048];
+                            loop {
+                                match read(&pin mut sock, &mut buf).await {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => {
+                                        if write_all(&pin mut sock, &buf[..n]).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    EitherOut::First(Err(_)) => break,
+                }
+            }
+        });
+
+        let mut handles = Vec::with_capacity(clients);
+        let mut c: usize = 0;
+        while c < clients {
+            let ch = h.clone();
+            let cid = c as u8;
+            handles.push(h.spawn(async move {
+                let Ok(mut stream) = ch.tcp_connect(addr).await else {
+                    return false;
+                };
+                let mut payload = [cid; 1024];
+                let mut reply = [0u8; 1024];
+                let mut r: usize = 0;
+                while r < rounds {
+                    payload[0] = r as u8;
+                    if write_all(&pin mut stream, &payload).await.is_err() {
+                        return false;
+                    }
+                    if read_exact(&pin mut stream, &mut reply).await.is_err() {
+                        return false;
+                    }
+                    if reply[0] != payload[0] || reply[1023] != cid {
+                        return false;
+                    }
+                    r += 1;
+                }
+                let _ = stream.shutdown();
+                true
+            }));
+            c += 1;
+        }
+
+        let mut passed: usize = 0;
+        for jh in handles {
+            if jh.await == Ok(true) {
+                passed += 1;
+            }
+        }
+        shutdown.notify_waiters();
+        let _ = srv.await;
+        passed == clients
+    });
+    let ms = monotonic_now_ms() - t0;
+    let frames = (clients * rounds) as u64;
+    let kb_s = rate_per_sec(total_bytes / 1024, ms);
+    let frames_s = rate_per_sec(frames, ms);
+    println!(
+        "bench_tcp_echo [{backend}]: clients={clients}, frames={frames}, bytes={total_bytes}, elapsed={ms}ms, frames_per_sec={frames_s}, throughput={kb_s} KiB/s, ok={ok}"
+    );
+    ok
+}
+
+#[partial]
+#[unconfined]
+fn bench_http_loopback() -> bool {
+    let Ok(rt) = Runtime::new_multi_thread(4) else {
+        return false;
+    };
+    let backend = match rt.backend_kind() {
+        BackendKind::Poll => "PollReactor",
+        BackendKind::Epoll => "EpollReactor",
+    };
+    let clients: usize = 32;
+    let reqs_per_client: usize = 4;
+    let total_reqs: u64 = (clients * reqs_per_client) as u64;
+    let resp_bytes: &'static [u8] =
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+    let req_bytes: &'static [u8] = b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n";
+
+    let t0 = monotonic_now_ms();
+    let ok = rt.block_on_with(|h| async move {
+        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(0)) else {
+            return false;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return false;
+        };
+        let shutdown = Arc::new(Notify::new());
+        let srv_shutdown = shutdown.clone();
+        let srv_h = h.clone();
+
+        let srv = h.spawn(async move {
+            loop {
+                match race(listener.accept(), srv_shutdown.notified()).await {
+                    EitherOut::Second(()) => break,
+                    EitherOut::First(Ok((mut sock, _))) => {
+                        let _ = srv_h.spawn(async move {
+                            let mut buf = [0u8; 256];
+                            let Ok(n) = read(&pin mut sock, &mut buf).await else {
+                                return;
+                            };
+                            if n > 0 {
+                                let _ = write_all(&pin mut sock, resp_bytes).await;
+                            }
+                            let _ = sock.shutdown();
+                        });
+                    }
+                    EitherOut::First(Err(_)) => break,
+                }
+            }
+        });
+
+        let mut handles = Vec::with_capacity(clients);
+        let mut c: usize = 0;
+        while c < clients {
+            let ch = h.clone();
+            handles.push(h.spawn(async move {
+                let mut r: usize = 0;
+                while r < reqs_per_client {
+                    let Ok(mut stream) = ch.tcp_connect(addr).await else {
+                        return false;
+                    };
+                    if write_all(&pin mut stream, req_bytes).await.is_err() {
+                        return false;
+                    }
+                    let _ = stream.shutdown();
+                    let mut buf = [0u8; 128];
+                    let mut got: usize = 0;
+                    loop {
+                        match read(&pin mut stream, &mut buf).await {
+                            Ok(0) => break,
+                            Ok(n) => got += n,
+                            Err(_) => return false,
+                        }
+                    }
+                    if got != resp_bytes.len() {
+                        return false;
+                    }
+                    r += 1;
+                }
+                true
+            }));
+            c += 1;
+        }
+
+        let mut passed: usize = 0;
+        for jh in handles {
+            if jh.await == Ok(true) {
+                passed += 1;
+            }
+        }
+        shutdown.notify_waiters();
+        let _ = srv.await;
+        passed == clients
+    });
+    let ms = monotonic_now_ms() - t0;
+    let rps = rate_per_sec(total_reqs, ms);
+    println!(
+        "bench_http [{backend}]: reqs={total_reqs}, elapsed={ms}ms, throughput={rps} req/s, ok={ok}"
+    );
+    ok
+}
+
+#[partial]
+#[unconfined]
+fn main() -> u8 {
+    let b1 = bench_mpsc_local();
+    let b2 = bench_mpsc_multi();
+    let b3 = bench_sim_runtime();
+    let b4 = bench_tcp_echo();
+    let b5 = bench_http_loopback();
+    if b1 && b2 && b3 && b4 && b5 {
+        println!("PASS: benches/async_bench");
+        0
+    } else {
+        println!("FAIL: benches/async_bench");
+        1
+    }
+}
