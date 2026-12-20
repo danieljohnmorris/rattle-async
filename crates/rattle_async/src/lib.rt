@@ -8,7 +8,7 @@
 //!   - `rattle_async_sync` (`oneshot`, bounded `mpsc`, `Notify`, `Semaphore`)
 //!   - `rattle_async_executor` (`CurrentThreadRuntime`, `MultiThreadRuntime`, 1-word `TaskWaker`)
 //!   - `rattle_async_sim` (`SimRuntime` deterministic virtual-clock simulator)
-//!   - `rattle_async_reactor` (`PollReactor` + `EpollReactor`)
+//!   - `rattle_async_reactor` (`KqueueReactor` + `PollReactor` + `EpollReactor`)
 //!   - `rattle_async_net` (`AsyncTcpListener`, `AsyncTcpStream`, `AsyncUdpSocket`, `sleep_ms`, `timeout_ms`)
 
 use std::future::Future;
@@ -68,7 +68,7 @@ pub mod time {
     pub use rattle_async_reactor::monotonic_now_ms;
 }
 
-/// Cross-platform readiness reactor (`PollReactor` on macOS, `EpollReactor` on Linux).
+/// Cross-platform readiness reactor (`KqueueReactor`/`PollReactor` on macOS, `EpollReactor` on Linux).
 pub mod reactor {
     pub use rattle_async_reactor::*;
 }
@@ -247,6 +247,15 @@ impl Runtime {
         Ok(Runtime {
             executor: MultiThreadRuntime::new(workers),
             reactor: Reactor::new()?,
+        })
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn new_multi_thread_poll(workers: usize) -> std::io::Result<Runtime> {
+        Ok(Runtime {
+            executor: MultiThreadRuntime::new(workers),
+            reactor: Reactor::new_poll()?,
         })
     }
 

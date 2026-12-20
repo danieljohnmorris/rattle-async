@@ -8,7 +8,7 @@
 //! and selects per-OS non-blocking flags (`SOCK_NONBLOCK` + `MSG_DONTWAIT=0x40|MSG_NOSIGNAL` on
 //! Linux; `poll(0)`-guarded `accept` + `MSG_DONTWAIT=0x80` on Darwin `arm64-macos`).
 
-use rattle_async_reactor::is_linux_kernel;
+use rattle_async_reactor::{has_darwin_kqueue, is_linux_kernel};
 use std::io;
 use std::os::linux;
 
@@ -106,9 +106,10 @@ pub fn create_tcp_socket() -> io::Result<u32> {
         return Err(map_errno(rc));
     }
     let fd = rc as u32;
-    if is_linux {
-        let one = [1u8, 0, 0, 0];
-        let _ = linux::setsockopt_reuseaddr(fd, SOL_SOCKET_LINUX, SO_REUSEADDR_LINUX, Some(&one), 4);
+    let one = [1u8, 0, 0, 0];
+    let _ = linux::setsockopt_reuseaddr(fd, SOL_SOCKET_LINUX, SO_REUSEADDR_LINUX, Some(&one), 4);
+    if !is_linux && has_darwin_kqueue() {
+        let _ = linux::ioctl_fionbio(fd, FIONBIO_LINUX, Some(&one));
     }
     Ok(fd)
 }
@@ -126,7 +127,12 @@ pub fn create_udp_socket() -> io::Result<u32> {
     if rc < 0 {
         return Err(map_errno(rc));
     }
-    Ok(rc as u32)
+    let fd = rc as u32;
+    if !is_linux && has_darwin_kqueue() {
+        let one = [1u8, 0, 0, 0];
+        let _ = linux::ioctl_fionbio(fd, FIONBIO_LINUX, Some(&one));
+    }
+    Ok(fd)
 }
 
 #[partial]
@@ -185,7 +191,8 @@ fn darwin_has_pollin(fd: u32) -> bool {
 #[unconfined]
 pub fn try_accept_v4(fd: u32) -> io::Result<Option<(u32, SocketAddrV4)>> {
     let is_linux = is_linux_kernel();
-    if !is_linux && !darwin_has_pollin(fd) {
+    let native_nb = is_linux || has_darwin_kqueue();
+    if !native_nb && !darwin_has_pollin(fd) {
         return Ok(None);
     }
     let mut addr_buf = [0u8; 128];
@@ -198,7 +205,7 @@ pub fn try_accept_v4(fd: u32) -> io::Result<Option<(u32, SocketAddrV4)>> {
         return Err(map_errno(rc));
     }
     let client_fd = rc as u32;
-    if is_linux {
+    if native_nb {
         let one = [1u8, 0, 0, 0];
         let _ = linux::ioctl_fionbio(client_fd, FIONBIO_LINUX, Some(&one));
     }

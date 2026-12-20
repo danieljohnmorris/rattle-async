@@ -133,14 +133,16 @@ fn bench_sim_runtime() -> bool {
 
 #[partial]
 #[unconfined]
-fn bench_tcp_echo() -> bool {
-    let Ok(rt) = Runtime::new_multi_thread(4) else {
+fn bench_tcp_echo(use_poll: bool) -> bool {
+    let rt_res = if use_poll {
+        Runtime::new_multi_thread_poll(4)
+    } else {
+        Runtime::new_multi_thread(4)
+    };
+    let Ok(rt) = rt_res else {
         return false;
     };
-    let backend = match rt.backend_kind() {
-        BackendKind::Poll => "PollReactor",
-        BackendKind::Epoll => "EpollReactor",
-    };
+    let backend = rt.backend_kind().name();
     let clients: usize = 64;
     let rounds: usize = 8;
     let frame_size: usize = 1024;
@@ -235,14 +237,16 @@ fn bench_tcp_echo() -> bool {
 
 #[partial]
 #[unconfined]
-fn bench_http_loopback() -> bool {
-    let Ok(rt) = Runtime::new_multi_thread(4) else {
+fn bench_http_loopback(use_poll: bool) -> bool {
+    let rt_res = if use_poll {
+        Runtime::new_multi_thread_poll(4)
+    } else {
+        Runtime::new_multi_thread(4)
+    };
+    let Ok(rt) = rt_res else {
         return false;
     };
-    let backend = match rt.backend_kind() {
-        BackendKind::Poll => "PollReactor",
-        BackendKind::Epoll => "EpollReactor",
-    };
+    let backend = rt.backend_kind().name();
     let clients: usize = 32;
     let reqs_per_client: usize = 4;
     let total_reqs: u64 = (clients * reqs_per_client) as u64;
@@ -340,9 +344,11 @@ fn main() -> u8 {
     let b1 = bench_mpsc_local();
     let b2 = bench_mpsc_multi();
     let b3 = bench_sim_runtime();
-    let b4 = bench_tcp_echo();
-    let b5 = bench_http_loopback();
-    if b1 && b2 && b3 && b4 && b5 {
+    let b4 = bench_tcp_echo(false);
+    let b5 = bench_http_loopback(false);
+    let b6 = bench_tcp_echo(true);
+    let b7 = bench_http_loopback(true);
+    if b1 && b2 && b3 && b4 && b5 && b6 && b7 {
         println!("PASS: benches/async_bench");
         0
     } else {

@@ -1,18 +1,24 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! Monotonic millisecond clock and runtime kernel capability probe (Linux epoll vs. Darwin poll).
+//! Monotonic millisecond clock and runtime kernel capability probes
+//! (Linux `epoll`+`eventfd2` vs. Darwin `kqueue` vs. portable `poll` fallback).
 
 use core::sync::atomic::{AtomicU8, Ordering};
 use std::os::linux;
 
 const CLOCK_MONOTONIC: u32 = 1;
 const EPOLL_CLOEXEC: u32 = 0x8_0000;
+const EFD_NONBLOCK_CLOEXEC: u32 = 0x8_0800;
 
-/// 0 = unknown, 1 = Darwin/non-epoll, 2 = Linux (epoll supported).
+/// 0 = unknown, 1 = Darwin/non-Linux, 2 = Linux (`eventfd2` supported).
 static KERNEL_KIND: AtomicU8 = AtomicU8::new(0);
 
-/// Returns `true` if the host kernel supports Linux `epoll_create1`, `false` on Darwin `arm64-macos`.
+/// 0 = unknown, 1 = no Darwin kqueue adapter, 2 = Darwin kqueue adapter active.
+static DARWIN_KQUEUE: AtomicU8 = AtomicU8::new(0);
+
+/// Returns `true` on Linux kernels (`x86_64-linux`, `aarch64-linux`) where `eventfd2` succeeds,
+/// and `false` on Darwin (`arm64-macos`) where `eventfd2` returns `-ENOSYS`.
 #[partial]
 #[unconfined]
 pub fn is_linux_kernel() -> bool {
@@ -20,13 +26,36 @@ pub fn is_linux_kernel() -> bool {
     if cached != 0 {
         return cached == 2;
     }
-    let fd = linux::epoll_create1(EPOLL_CLOEXEC);
+    let fd = linux::eventfd2(0, EFD_NONBLOCK_CLOEXEC);
     if fd >= 0 {
         let _ = unsafe { linux::close(fd as u32) };
         KERNEL_KIND.store(2, Ordering::Release);
         true
     } else {
         KERNEL_KIND.store(1, Ordering::Release);
+        false
+    }
+}
+
+/// Returns `true` on Darwin (`arm64-macos`) when the compiler runtime provides the native
+/// `_kqueue`/`_kevent` adapter (mapped via `epoll_create1`), `false` on Linux or older builds.
+#[partial]
+#[unconfined]
+pub fn has_darwin_kqueue() -> bool {
+    if is_linux_kernel() {
+        return false;
+    }
+    let cached = DARWIN_KQUEUE.load(Ordering::Acquire);
+    if cached != 0 {
+        return cached == 2;
+    }
+    let fd = linux::epoll_create1(EPOLL_CLOEXEC);
+    if fd >= 0 {
+        let _ = unsafe { linux::close(fd as u32) };
+        DARWIN_KQUEUE.store(2, Ordering::Release);
+        true
+    } else {
+        DARWIN_KQUEUE.store(1, Ordering::Release);
         false
     }
 }

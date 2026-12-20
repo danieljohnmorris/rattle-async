@@ -21,10 +21,7 @@ fn test_timers_and_backend() -> bool {
         return false;
     };
     let kind = rt.backend_kind();
-    let kind_name = match kind {
-        BackendKind::Poll => "PollReactor",
-        BackendKind::Epoll => "EpollReactor",
-    };
+    let kind_name = kind.name();
     println!("  reactor backend = {kind_name}");
 
     let timer_ok = rt.block_on_with(|h| async move {

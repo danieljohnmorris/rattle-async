@@ -8,12 +8,12 @@
 
 use core::task::Waker;
 use rattle_async_core::traits::Interest;
-use rattle_async_core::wheel::{clamp_poll_timeout, deadline_remaining};
 use std::io;
 use std::os::linux;
 use std::sync::{Leveled, Mutex};
 
 use crate::clock::monotonic_now_ms;
+use crate::timers::TimerQueue;
 
 const POLLIN: i16 = 0x0001;
 const POLLOUT: i16 = 0x0004;
@@ -29,17 +29,9 @@ struct PollEntry {
 }
 
 #[derive(Drop)]
-struct PollTimer {
-    token: u64,
-    deadline_ms: u64,
-    waker: Waker,
-}
-
-#[derive(Drop)]
 struct PollState {
     entries: Vec<PollEntry>,
-    timers: Vec<PollTimer>,
-    next_token: u64,
+    timers: TimerQueue,
     wake_pending: bool,
 }
 
@@ -55,8 +47,7 @@ impl PollReactor {
     #[unconfined]
     pub fn new() -> io::Result<PollReactor> {
         let mut fds = [0u8; 8];
-        let rc = linux::pipe2(&mut fds, 0);
-        if rc < 0 {
+        if linux::pipe2(&mut fds, 0) < 0 {
             return Err(io::Error::from(io::ErrorKind::Other));
         }
         let wake_r = u32::from_le_bytes([fds[0], fds[1], fds[2], fds[3]]);
@@ -66,8 +57,7 @@ impl PollReactor {
             wake_w,
             state: Mutex::with_level(PollState {
                 entries: Vec::new(),
-                timers: Vec::new(),
-                next_token: 1,
+                timers: TimerQueue::new(),
                 wake_pending: false,
             }),
         })
@@ -97,40 +87,23 @@ impl PollReactor {
         let mut i: usize = 0;
         while i < guard.entries.len() {
             if guard.entries[i].fd == fd {
-                if interest.is_readable() {
-                    old_r = guard.entries[i].read_waker.replace(waker.clone());
-                }
-                if interest.is_writable() {
-                    old_w = guard.entries[i].write_waker.replace(waker.clone());
-                }
+                if interest.is_readable() { old_r = guard.entries[i].read_waker.replace(waker.clone()); }
+                if interest.is_writable() { old_w = guard.entries[i].write_waker.replace(waker.clone()); }
                 found = true;
                 break;
             }
             i += 1;
         }
         if !found {
-            let read_waker = if interest.is_readable() {
-                Some(waker.clone())
-            } else {
-                None
-            };
-            let write_waker = if interest.is_writable() {
-                Some(waker)
-            } else {
-                None
-            };
-            guard.entries.push(PollEntry {
-                fd,
-                read_waker,
-                write_waker,
-            });
+            let read_waker = if interest.is_readable() { Some(waker.clone()) } else { None };
+            let write_waker = if interest.is_writable() { Some(waker) } else { None };
+            guard.entries.push(PollEntry { fd, read_waker, write_waker });
         }
-        let tok = fd as u64;
         guard.unlock();
         drop(old_r);
         drop(old_w);
         self.wake();
-        tok
+        fd as u64
     }
 
     #[partial]
@@ -155,13 +128,7 @@ impl PollReactor {
     #[unconfined]
     pub fn register_timer(&self, deadline_ms: u64, waker: Waker) -> u64 {
         let mut guard = self.state.lock();
-        let token = guard.next_token;
-        guard.next_token += 1;
-        guard.timers.push(PollTimer {
-            token,
-            deadline_ms,
-            waker,
-        });
+        let token = guard.timers.insert(deadline_ms, waker);
         guard.unlock();
         self.wake();
         token
@@ -169,66 +136,31 @@ impl PollReactor {
 
     #[partial]
     pub fn cancel_timer(&self, token: u64) {
-        if token == 0 {
-            return;
-        }
         let mut guard = self.state.lock();
-        let mut removed: Option<PollTimer> = None;
-        let mut i: usize = 0;
-        while i < guard.timers.len() {
-            if guard.timers[i].token == token {
-                removed = Some(guard.timers.swap_remove(i));
-                break;
-            }
-            i += 1;
-        }
+        let removed = guard.timers.cancel(token);
         guard.unlock();
         drop(removed);
     }
 
-    /// Execute one `poll(2)` turn (bounded by `max_wait_ms` and the earliest pending timer),
-    /// waking all ready I/O and expired timer wakers OUTSIDE the lock.
     #[partial]
     #[unconfined]
     pub fn poll_once(&self, max_wait_ms: u32) {
         let now = monotonic_now_ms();
         let mut poll_fds: Vec<u32> = Vec::new();
         let mut poll_buf: Vec<u8> = Vec::new();
-        let mut timeout_ms: u32 = max_wait_ms;
         let mut due_wakers: Vec<Waker> = Vec::new();
-
+        let timeout_ms: u32;
         {
             let mut guard = self.state.lock();
-            // 1. Fire any already-expired timers and compute tightest remaining wait.
-            let mut i: usize = 0;
-            while i < guard.timers.len() {
-                let rem = deadline_remaining(now, guard.timers[i].deadline_ms);
-                if rem == 0 {
-                    let expired = guard.timers.swap_remove(i);
-                    due_wakers.push(expired.waker);
-                } else {
-                    let clamped = clamp_poll_timeout(rem);
-                    if clamped < timeout_ms {
-                        timeout_ms = clamped;
-                    }
-                    i += 1;
-                }
-            }
-
+            timeout_ms = guard.timers.collect_due(now, max_wait_ms, &mut due_wakers);
             if due_wakers.is_empty() {
-                // Slot 0: self-pipe wake fd
                 push_pollfd(&mut poll_buf, self.wake_r, POLLIN);
                 poll_fds.push(self.wake_r);
-
                 let mut j: usize = 0;
                 while j < guard.entries.len() {
                     let mut ev: i16 = 0;
-                    if guard.entries[j].read_waker.is_some() {
-                        ev |= POLLIN;
-                    }
-                    if guard.entries[j].write_waker.is_some() {
-                        ev |= POLLOUT;
-                    }
+                    if guard.entries[j].read_waker.is_some() { ev |= POLLIN; }
+                    if guard.entries[j].write_waker.is_some() { ev |= POLLOUT; }
                     if ev != 0 {
                         push_pollfd(&mut poll_buf, guard.entries[j].fd, ev);
                         poll_fds.push(guard.entries[j].fd);
@@ -238,30 +170,21 @@ impl PollReactor {
             }
             guard.unlock();
         }
-
         if !due_wakers.is_empty() {
-            for w in due_wakers {
-                w.wake();
-            }
+            for w in due_wakers { w.wake(); }
             return;
         }
 
-        let nfds = poll_fds.len() as u32;
-        let rc = linux::poll(&mut poll_buf, nfds, timeout_ms);
+        let rc = linux::poll(&mut poll_buf, poll_fds.len() as u32, timeout_ms);
         let mut ready_wakers: Vec<Waker> = Vec::new();
-
         if rc > 0 {
-            // Check slot 0 (self-pipe wakeup)
-            let wake_revents = read_revents(&poll_buf, 0);
-            if (wake_revents & POLLIN) != 0 {
+            if (read_revents(&poll_buf, 0) & POLLIN) != 0 {
                 let mut drain = [0u8; 64];
                 let _ = linux::read(self.wake_r, &mut drain);
                 let mut guard = self.state.lock();
                 guard.wake_pending = false;
                 guard.unlock();
             }
-
-            // Collect wakers for ready sockets (one-shot take to avoid spin loops).
             let mut guard = self.state.lock();
             let mut idx: usize = 1;
             while idx < poll_fds.len() {
@@ -273,14 +196,10 @@ impl PollReactor {
                     while e < guard.entries.len() {
                         if guard.entries[e].fd == fd {
                             if (rev & POLLIN) != 0 || is_err {
-                                if let Some(w) = guard.entries[e].read_waker.take() {
-                                    ready_wakers.push(w);
-                                }
+                                if let Some(w) = guard.entries[e].read_waker.take() { ready_wakers.push(w); }
                             }
                             if (rev & POLLOUT) != 0 || is_err {
-                                if let Some(w) = guard.entries[e].write_waker.take() {
-                                    ready_wakers.push(w);
-                                }
+                                if let Some(w) = guard.entries[e].write_waker.take() { ready_wakers.push(w); }
                             }
                             break;
                         }
@@ -291,26 +210,13 @@ impl PollReactor {
             }
             guard.unlock();
         }
-
-        // Fire timers that expired during `poll`.
         let after = monotonic_now_ms();
         {
             let mut guard = self.state.lock();
-            let mut i: usize = 0;
-            while i < guard.timers.len() {
-                if deadline_remaining(after, guard.timers[i].deadline_ms) == 0 {
-                    let expired = guard.timers.swap_remove(i);
-                    ready_wakers.push(expired.waker);
-                } else {
-                    i += 1;
-                }
-            }
+            let _ = guard.timers.collect_due(after, 0, &mut ready_wakers);
             guard.unlock();
         }
-
-        for w in ready_wakers {
-            w.wake();
-        }
+        for w in ready_wakers { w.wake(); }
     }
 }
 
@@ -326,17 +232,11 @@ impl Drop for PollReactor {
 fn push_pollfd(buf: &mut Vec<u8>, fd: u32, events: i16) {
     let f = fd.to_le_bytes();
     let e = events.to_le_bytes();
-    buf.push(f[0]);
-    buf.push(f[1]);
-    buf.push(f[2]);
-    buf.push(f[3]);
-    buf.push(e[0]);
-    buf.push(e[1]);
-    buf.push(0);
-    buf.push(0);
+    buf.push(f[0]); buf.push(f[1]); buf.push(f[2]); buf.push(f[3]);
+    buf.push(e[0]); buf.push(e[1]); buf.push(0); buf.push(0);
 }
 
 fn read_revents(buf: &[u8], idx: usize) -> i16 {
-    let base = idx * 8 + 6;
-    i16::from_le_bytes([buf[base], buf[base + 1]])
+    let b = idx * 8 + 6;
+    i16::from_le_bytes([buf[b], buf[b + 1]])
 }

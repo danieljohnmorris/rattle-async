@@ -39,10 +39,7 @@ fn main() -> u8 {
         println!("FAIL: could not initialize runtime");
         return 1;
     };
-    let backend = match rt.backend_kind() {
-        BackendKind::Poll => "PollReactor",
-        BackendKind::Epoll => "EpollReactor",
-    };
+    let backend = rt.backend_kind().name();
 
     let t_start = monotonic_now_ms();
     let passed = rt.block_on_with(|h| async move {

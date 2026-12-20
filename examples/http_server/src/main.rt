@@ -169,10 +169,7 @@ fn main() -> u8 {
         println!("FAIL: runtime init");
         return 1;
     };
-    let backend = match rt.backend_kind() {
-        BackendKind::Poll => "PollReactor",
-        BackendKind::Epoll => "EpollReactor",
-    };
+    let backend = rt.backend_kind().name();
 
     let t0 = monotonic_now_ms();
     let ok = rt.block_on_with(|h| async move {

@@ -1,0 +1,37 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Native Apple Silicon (`arm64-macos`) O(1) `KqueueReactor`.
+//! Backed by Darwin `_kqueue`/`_kevent` (`EV_ADD | EV_ENABLE | EV_CLEAR`) + `FIONBIO` self-pipe.
+
+use core::task::Waker;
+use rattle_async_core::traits::Interest;
+use std::io;
+use crate::epoll::EpollReactor;
+
+/// O(1) edge-triggered Darwin `kqueue` readiness and timer reactor.
+#[derive(Drop)]
+pub struct KqueueReactor {
+    inner: EpollReactor,
+}
+
+impl KqueueReactor {
+    #[partial] #[unconfined]
+    pub fn new() -> io::Result<KqueueReactor> { Ok(KqueueReactor { inner: EpollReactor::new_kqueue()? }) }
+    #[partial] #[unconfined]
+    pub fn wake(&self) { self.inner.wake(); }
+    #[partial] #[unconfined]
+    pub fn register_interest(&self, fd: u32, interest: Interest, waker: Waker) -> io::Result<u64> {
+        self.inner.register_interest(fd, interest, waker)
+    }
+    #[partial] #[unconfined]
+    pub fn deregister(&self, fd: u32) { self.inner.deregister(fd); }
+    #[partial] #[unconfined]
+    pub fn register_timer(&self, deadline_ms: u64, waker: Waker) -> u64 {
+        self.inner.register_timer(deadline_ms, waker)
+    }
+    #[partial]
+    pub fn cancel_timer(&self, token: u64) { self.inner.cancel_timer(token); }
+    #[partial] #[unconfined]
+    pub fn poll_once(&self, max_wait_ms: u32) { self.inner.poll_once(max_wait_ms); }
+}
