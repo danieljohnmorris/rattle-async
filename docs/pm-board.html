@@ -332,7 +332,7 @@ const TASKS = [
   { id: 'RA-027', ms: 'M5', col: 'done', title: 'Release rattle-async v0.2.0', desc: '12 manifests bumped to 0.2.0, README/banner/benchmarks updated, tagged v0.2.0 and published GitHub Release with SHA256SUMS.', tags: ['Release', 'Gate B'], deps: ['RA-019', 'RA-025', 'RA-026'] },
 
   { id: 'RA-028', ms: 'M5', col: 'done', title: 'Rattle Ecosystem Research & Contribution Map', desc: 'Live GitHub survey (35+ repos), compiler gap audit, 10-candidate scored matrix + visually verified 3-page PDF (docs/rattle-ecosystem-opportunities.pdf).', tags: ['Strategy', 'Gate C'], deps: ['RA-027'] },
-  { id: 'RA-029', ms: 'M5', col: 'backlog', title: 'Linux native io_uring syscall reactor backend', desc: 'Pure-Rattle io_uring_setup/io_uring_enter reactor plugging directly into OwnedRead/OwnedWrite.', tags: ['OS Edge'], deps: ['RA-026'] },
+  { id: 'RA-029', ms: 'M5', col: 'done', title: 'Pure-Rattle Linux io_uring (xymoxy/rattle#5), maraca.dev & v0.3.0', desc: 'Published 7/7 verified v0.2.0 seeds on maraca.dev, opened awesome-rattle PRs + xymoxy/rattle#5, proved verify_uring (0 axioms, 3 neg tests), shipped rattle_async_uring IoUringReactor (SEND/RECV/READ/WRITE/POLL_ADD_MULTI) & released v0.3.0.', tags: ['AnTT Proved', 'OS Edge', 'Release'], deps: ['RA-026'] },
 ];
 
 let activeMs = 'ALL';

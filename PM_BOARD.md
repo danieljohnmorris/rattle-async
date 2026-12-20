@@ -17,6 +17,7 @@
 | **M5 — Release, CI & Benchmarks (`E5`)** | GitHub Release `v0.1.0`, `maraca.dev` `Seed.toml`, GitHub Actions CI, reproducible `async_bench` vs `coil`/`ratio`/`rokio` | **Gate A**: Live `v0.1.0` release, CI green, measured benchmarks | **Done** |
 | **M6 — `v0.2.0` (`kqueue`, Proved `sync`, Completion I/O) (`E6`)** | Upstream Darwin `_kqueue`/`_kevent` PR (`xymoxy/rattle#4`), `KqueueReactor`, AnTT-proved `crates/sync` (`0 axioms`, 3 neg tests), `OwnedRead`/`OwnedWrite` | **Gate B**: `v0.2.0` live with 6/6 verdicts, 6/6 neg tests, `KqueueReactor` 4.4× HTTP win | **Done** |
 | **M7 — Ecosystem Survey & Next Project (`E7`)** | Live GitHub survey, compiler gap audit, scored opportunity matrix + executive PDF (`RA-028`) | **Gate C**: `docs/ecosystem-roadmap.md` + verified 3-page PDF | **Done** |
+| **M8 — `v0.3.0` Pure-Rattle Linux `io_uring` & `maraca.dev` (`E8`)** | Upstream `io_uring` PR (`xymoxy/rattle#5`), proved `verify_uring` (`0 axioms`, 3 neg tests), `rattle_async_uring` (`IoUringReactor`), 7/7 `maraca.dev` verified seeds, `awesome-rattle` PRs | **Gate D**: Live Linux 6.12 `io_uring`, 9/9 verdicts, 9/9 neg tests, `v0.3.0` live | **Done** |
 
 ---
 
@@ -52,9 +53,14 @@
 - [x] **RA-026** `[E6]` **Completion-Based I/O (`OwnedRead`/`OwnedWrite` — `2A -> v0.2`):** Borrow-free owned-buffer traits (`poll_*`, zero `async fn` in traits, `0 unsafe`) + `OwnedMemIo` & `AsyncTcpStream` adapters verified on `arm64-macos` & `aarch64-linux`
 - [x] **RA-027** `[E6]` **Release `rattle-async v0.2.0`:** Bumped all 12 manifests to `0.2.0`, updated `README.md`, `docs/benchmarks.md`, `docs/assets/banner.svg`, tagged `v0.2.0`, published GitHub Release with verified 3-target binaries + `SHA256SUMS.txt`
 - [x] **RA-028** `[E7]` **Rattle Ecosystem Research & Contribution Map:** Live GitHub survey of 35+ repos, compiler/stdlib gap audit, 10-candidate scored opportunity matrix, concrete top-3 specs (`rattle-tls`, `rattle-h2`, `rattle-cli`) in [`docs/ecosystem-roadmap.md`](docs/ecosystem-roadmap.md) + visually verified 3-page executive PDF [`docs/rattle-ecosystem-opportunities.pdf`](docs/rattle-ecosystem-opportunities.pdf)
+- [x] **RA-029** `[E8]` **Pure-Rattle Native Linux `io_uring` Backend, Proved Ring Kernel & Community Distribution (`v0.3.0`):**
+  - Opened upstream Linux `io_uring` + `mmap_fd`/`munmap_raw` syscall PR [`xymoxy/rattle#5`](https://github.com/xymoxy/rattle/pull/5) (`feat/linux-io-uring`, zero C)
+  - Published all 7 `v0.2.0` crates as server-side AnTT-verified (`VERIFIED: yes`) seeds on [`maraca.dev`](https://maraca.dev), plus PRs [`lahavi/awesome-rattle#8`](https://github.com/lahavi/awesome-rattle/pull/8) & [`rattlelang/awesome-rattle#13`](https://github.com/rattlelang/awesome-rattle/pull/13)
+  - Proved `crates/uring/tests/verify_uring.rt` (`0 axioms`, `0 holes`, `3/3` negative mutations rejected) across all 3 targets (`FROM scratch`, `0` LSE)
+  - Shipped `crates/uring` (`rattle_async_uring`, 599 LOC): `IoUringReactor` (`IORING_OP_READ`/`WRITE`/`SEND`/`RECV`/`NOP`/`POLL_ADD_MULTI`/`TIMEOUT`) wired into `OwnedRead`/`OwnedWrite` with automatic `Epoll`/`Kqueue`/`Poll` fallback, verified live on Linux 6.12 Docker (`--security-opt seccomp=unconfined`) and released as `v0.3.0`
 
-### Backlog — Post-v0.2
-- [ ] **RA-029** `[E8]` **Linux `io_uring` native syscall reactor backend** (pure-Rattle `io_uring_setup`/`io_uring_enter` over `OwnedRead`/`OwnedWrite`)
+### Backlog
+- _All 29 planned tickets complete (`29/29`)! See [`docs/ecosystem-roadmap.md`](docs/ecosystem-roadmap.md) for the next standalone Rattle ecosystem projects (`rattle-tls`, `rattle-h2`, `rattle-cli`)._
 
 ---
 
