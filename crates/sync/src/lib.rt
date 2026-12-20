@@ -18,6 +18,12 @@ use rattle_async_core::ring::{MAX_RING_CAP, RingState, ring_new, ring_pop, ring_
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+pub mod extra;
+pub use extra::{
+    CancellationToken, CancelledFuture, TaskTracker, TaskTrackerToken, TaskTrackerWaitFuture,
+    UnboundedReceiver, UnboundedRecvFuture, UnboundedSender, unbounded_channel,
+};
+
 // ============================================================================
 // 1. Oneshot Channel
 // ============================================================================

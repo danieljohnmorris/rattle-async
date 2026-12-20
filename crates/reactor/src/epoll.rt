@@ -1,7 +1,7 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! Edge-triggered readiness reactor (`EpollReactor` on Linux, backing `KqueueReactor` on Darwin).
+//! O(1) fd-indexed edge-triggered readiness reactor (`EpollReactor` on Linux, `KqueueReactor` on Darwin).
 
 use core::task::Waker;
 use rattle_async_core::traits::Interest;
@@ -27,6 +27,7 @@ const EPOLLET: u32 = 0x8000_0000;
 const WAKE_TOKEN: u32 = 0x7fff_fffe;
 const PROBE_TOKEN: u32 = 0x5a5a_a5a5;
 const MAX_EVENTS: u32 = 48;
+const DIRECT_FD_LIMIT: usize = 65536;
 
 #[derive(Clone, Copy, Drop)]
 enum WakeKind { EventFd(u32), SelfPipe { read_fd: u32, write_fd: u32 } }
@@ -42,9 +43,19 @@ struct EpollEntry {
 }
 
 #[derive(Drop)]
-struct EpollState { entries: Vec<EpollEntry>, timers: TimerQueue }
+struct EpollState {
+    slots: Vec<Option<EpollEntry>>,
+    overflow: Vec<EpollEntry>,
+    timers: TimerQueue,
+}
 
-/// High-scale edge-triggered epoll reactor (also powers `KqueueReactor` on Darwin).
+impl EpollState {
+    fn ensure_slot(&mut self, fd: usize) {
+        if fd >= DIRECT_FD_LIMIT { return; }
+        while self.slots.len() <= fd { self.slots.push(None); }
+    }
+}
+
 pub struct EpollReactor {
     epfd: u32,
     wake: WakeKind,
@@ -57,6 +68,43 @@ fn encode_ev(events: u32, token: u32) -> [u8; 16] {
     let e = events.to_le_bytes();
     let t = token.to_le_bytes();
     [e[0], e[1], e[2], e[3], t[0], t[1], t[2], t[3], t[0], t[1], t[2], t[3], 0, 0, 0, 0]
+}
+
+fn new_entry(fd: u32, interest: Interest, waker: Waker) -> EpollEntry {
+    let rw = if interest.is_readable() { Some(waker.clone()) } else { None };
+    let ww = if interest.is_writable() { Some(waker) } else { None };
+    EpollEntry { fd, registered: true, read_ready: false, write_ready: false, read_waker: rw, write_waker: ww }
+}
+
+fn update_entry(
+    entry: &mut EpollEntry,
+    interest: Interest,
+    waker: &Waker,
+    imm: &mut Option<Waker>,
+    old_r: &mut Option<Waker>,
+    old_w: &mut Option<Waker>,
+) -> bool {
+    if interest.is_readable() {
+        if entry.read_ready { entry.read_ready = false; *imm = Some(waker.clone()); }
+        else { *old_r = entry.read_waker.replace(waker.clone()); }
+    }
+    if interest.is_writable() {
+        if entry.write_ready { entry.write_ready = false; *imm = Some(waker.clone()); }
+        else { *old_w = entry.write_waker.replace(waker.clone()); }
+    }
+    let need_add = !entry.registered;
+    entry.registered = true;
+    need_add
+}
+
+fn dispatch_entry(entry: &mut EpollEntry, ev: u32, wakers: &mut Vec<Waker>) {
+    let err = (ev & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) != 0;
+    if (ev & EPOLLIN) != 0 || err {
+        if let Some(w) = entry.read_waker.take() { wakers.push(w); } else { entry.read_ready = true; }
+    }
+    if (ev & EPOLLOUT) != 0 || err {
+        if let Some(w) = entry.write_waker.take() { wakers.push(w); } else { entry.write_ready = true; }
+    }
 }
 
 impl EpollReactor {
@@ -91,7 +139,7 @@ impl EpollReactor {
         let _ = linux::epoll_ctl_mod(epfd, EPOLL_CTL_MOD, wake_efd, Some(&wake_ev[..12]));
         Ok(EpollReactor {
             epfd, wake: WakeKind::EventFd(wake_efd), event_stride: stride, data_offset: d_off,
-            state: Mutex::new(EpollState { entries: Vec::new(), timers: TimerQueue::new() }),
+            state: Mutex::new(EpollState { slots: Vec::new(), overflow: Vec::new(), timers: TimerQueue::new() }),
         })
     }
 
@@ -119,7 +167,7 @@ impl EpollReactor {
         }
         Ok(EpollReactor {
             epfd, wake: WakeKind::SelfPipe { read_fd, write_fd }, event_stride: 12, data_offset: 4,
-            state: Mutex::new(EpollState { entries: Vec::new(), timers: TimerQueue::new() }),
+            state: Mutex::new(EpollState { slots: Vec::new(), overflow: Vec::new(), timers: TimerQueue::new() }),
         })
     }
 
@@ -139,30 +187,29 @@ impl EpollReactor {
         let mut old_w: Option<Waker> = None;
         {
             let mut g = self.state.lock();
-            let mut found = false;
-            let mut i: usize = 0;
-            while i < g.entries.len() {
-                if g.entries[i].fd == fd {
-                    if interest.is_readable() {
-                        if g.entries[i].read_ready { g.entries[i].read_ready = false; imm = Some(waker.clone()); }
-                        else { old_r = g.entries[i].read_waker.replace(waker.clone()); }
+            let idx = fd as usize;
+            if idx < DIRECT_FD_LIMIT {
+                g.ensure_slot(idx);
+                if idx < g.slots.len() {
+                    if let Some(ref mut e) = g.slots[idx] {
+                        need_add = update_entry(e, interest, &waker, &mut imm, &mut old_r, &mut old_w);
+                    } else {
+                        g.slots[idx] = Some(new_entry(fd, interest, waker));
+                        need_add = true;
                     }
-                    if interest.is_writable() {
-                        if g.entries[i].write_ready { g.entries[i].write_ready = false; imm = Some(waker.clone()); }
-                        else { old_w = g.entries[i].write_waker.replace(waker.clone()); }
-                    }
-                    need_add = !g.entries[i].registered;
-                    g.entries[i].registered = true;
-                    found = true;
-                    break;
                 }
-                i += 1;
-            }
-            if !found {
-                let rw = if interest.is_readable() { Some(waker.clone()) } else { None };
-                let ww = if interest.is_writable() { Some(waker) } else { None };
-                g.entries.push(EpollEntry { fd, registered: true, read_ready: false, write_ready: false, read_waker: rw, write_waker: ww });
-                need_add = true;
+            } else {
+                let mut found = false;
+                let mut i: usize = 0;
+                while i < g.overflow.len() {
+                    if g.overflow[i].fd == fd {
+                        need_add = update_entry(&mut g.overflow[i], interest, &waker, &mut imm, &mut old_r, &mut old_w);
+                        found = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if !found { g.overflow.push(new_entry(fd, interest, waker)); need_add = true; }
             }
             g.unlock();
         }
@@ -183,10 +230,14 @@ impl EpollReactor {
         let _ = linux::epoll_ctl_del(self.epfd, EPOLL_CTL_DEL, fd);
         let mut g = self.state.lock();
         let mut rem: Option<EpollEntry> = None;
-        let mut i: usize = 0;
-        while i < g.entries.len() {
-            if g.entries[i].fd == fd { rem = Some(g.entries.swap_remove(i)); break; }
-            i += 1;
+        let idx = fd as usize;
+        if idx < g.slots.len() { rem = g.slots[idx].take(); }
+        else {
+            let mut i: usize = 0;
+            while i < g.overflow.len() {
+                if g.overflow[i].fd == fd { rem = Some(g.overflow.swap_remove(i)); break; }
+                i += 1;
+            }
         }
         g.unlock();
         drop(rem);
@@ -231,21 +282,18 @@ impl EpollReactor {
                 if b + d_off + 3 >= buf.len() { break; }
                 let ev = u32::from_le_bytes([buf[b], buf[b + 1], buf[b + 2], buf[b + 3]]);
                 let tok = u32::from_le_bytes([buf[b + d_off], buf[b + d_off + 1], buf[b + d_off + 2], buf[b + d_off + 3]]);
-                if tok == WAKE_TOKEN { drain_wake = true; }
-                else {
-                    let err = (ev & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) != 0;
-                    let mut e: usize = 0;
-                    while e < g.entries.len() {
-                        if g.entries[e].fd == tok {
-                            if (ev & EPOLLIN) != 0 || err {
-                                if let Some(w) = g.entries[e].read_waker.take() { wakers.push(w); } else { g.entries[e].read_ready = true; }
-                            }
-                            if (ev & EPOLLOUT) != 0 || err {
-                                if let Some(w) = g.entries[e].write_waker.take() { wakers.push(w); } else { g.entries[e].write_ready = true; }
-                            }
-                            break;
+                if tok == WAKE_TOKEN {
+                    drain_wake = true;
+                } else {
+                    let idx = tok as usize;
+                    if idx < g.slots.len() {
+                        if let Some(ref mut e) = g.slots[idx] { dispatch_entry(e, ev, &mut wakers); }
+                    } else {
+                        let mut e: usize = 0;
+                        while e < g.overflow.len() {
+                            if g.overflow[e].fd == tok { dispatch_entry(&mut g.overflow[e], ev, &mut wakers); break; }
+                            e += 1;
                         }
-                        e += 1;
                     }
                 }
                 k += 1;

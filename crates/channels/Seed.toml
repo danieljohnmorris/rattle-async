@@ -1,0 +1,14 @@
+[seed]
+name = "rattle_async_channels"
+version = "0.4.0"
+edition = "2026"
+kind = "lib"
+description = "Tokio-parity async broadcast, watch, AsyncMutex, AsyncRwLock, and Barrier with AnTT-proved protocol invariants."
+license = "Apache-2.0"
+repository = "https://github.com/danieljohnmorris/rattle-async"
+keywords = ["async", "broadcast", "watch", "rwlock", "mutex", "barrier", "antt"]
+
+[toolchain]
+rattle = "0.1.0"
+
+[dependencies]

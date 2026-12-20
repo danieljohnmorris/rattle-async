@@ -4,7 +4,6 @@ rattle_library(
     name = "rattle_async_reactor",
     deps = [
         "//crates/core:rattle_async_core",
-        "//crates/uring:rattle_async_uring",
         "@rattle//library/std",
     ],
 )

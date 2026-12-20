@@ -1,0 +1,19 @@
+[seed]
+name = "rattle_async_fs"
+version = "0.4.0"
+edition = "2026"
+kind = "lib"
+description = "IPv6 TCP, Unix domain sockets, pure-Rattle RFC-1035 async DNS, async filesystem, and signal helpers for rattle-async."
+license = "Apache-2.0"
+repository = "https://github.com/danieljohnmorris/rattle-async"
+keywords = ["async", "ipv6", "unix-socket", "dns", "fs", "signal"]
+
+[toolchain]
+rattle = "0.1.0"
+
+[dependencies]
+rattle_async_core = "^0.4.0"
+rattle_async_sync = "^0.4.0"
+rattle_async_executor = "^0.4.0"
+rattle_async_reactor = "^0.4.0"
+rattle_async_net = "^0.4.0"

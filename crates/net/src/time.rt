@@ -1,157 +1,143 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! Asynchronous real-time timers (`Deadline`, `Sleep`, `Timeout`, `sleep_ms`, `timeout_ms`)
-//! backed by `rattle_async_reactor::ReactorHandle` and AnTT-proved deadline arithmetic.
+//! Asynchronous real-time timers (`Deadline`, `Sleep`, `Timeout`, `Interval`, `MissedTickBehavior`).
 
 use core::future::Future;
 use core::task::{Context, Poll};
 use rattle_async_core::wheel::deadline_remaining;
 use rattle_async_reactor::{ReactorHandle, monotonic_now_ms};
 
-/// Monotonic millisecond deadline.
 #[derive(Clone, Copy, Drop, PartialEq, Eq)]
-pub struct Deadline {
-    pub at_ms: u64,
-}
+pub struct Deadline { pub at_ms: u64 }
 
 impl Deadline {
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn after_ms(duration_ms: u64) -> Deadline {
-        Deadline {
-            at_ms: monotonic_now_ms().saturating_add(duration_ms),
-        }
+        Deadline { at_ms: monotonic_now_ms().saturating_add(duration_ms) }
     }
-
-    #[partial]
-    #[unconfined]
-    pub fn remaining_ms(self) -> u64 {
-        deadline_remaining(monotonic_now_ms(), self.at_ms)
-    }
-
-    #[partial]
-    #[unconfined]
-    pub fn is_expired(self) -> bool {
-        self.remaining_ms() == 0
-    }
+    #[partial] #[unconfined]
+    pub fn remaining_ms(self) -> u64 { deadline_remaining(monotonic_now_ms(), self.at_ms) }
+    #[partial] #[unconfined]
+    pub fn is_expired(self) -> bool { self.remaining_ms() == 0 }
 }
 
-/// Error returned when `timeout_ms` expires before the inner future resolves.
 #[derive(Clone, Copy, Drop, PartialEq, Eq)]
 pub struct Elapsed;
 
-/// Future that completes once the monotonic clock reaches `deadline`.
-pub struct Sleep {
-    reactor: ReactorHandle,
-    deadline: Deadline,
-    token: u64,
-}
+pub struct Sleep { reactor: ReactorHandle, deadline: Deadline, token: u64 }
 
 impl Drop for Sleep {
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     fn drop(&mut self) {
-        if self.token != 0 {
-            self.reactor.cancel_deadline(self.token);
-            self.token = 0;
-        }
+        if self.token != 0 { self.reactor.cancel_deadline(self.token); self.token = 0; }
     }
 }
 
 impl Future for Sleep {
     type Output = ();
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<()> {
         if self.deadline.is_expired() {
-            if self.token != 0 {
-                self.reactor.cancel_deadline(self.token);
-                self.token = 0;
-            }
+            if self.token != 0 { self.reactor.cancel_deadline(self.token); self.token = 0; }
             return Poll::Ready(());
         }
-        if self.token != 0 {
-            self.reactor.cancel_deadline(self.token);
-        }
-        self.token = self
-            .reactor
-            .register_deadline(self.deadline.at_ms, context.waker().clone());
+        if self.token != 0 { self.reactor.cancel_deadline(self.token); }
+        self.token = self.reactor.register_deadline(self.deadline.at_ms, context.waker().clone());
         Poll::Pending
     }
 
-    #[unconfined]
-    fn finish(pin self) {}
+    #[unconfined] fn finish(pin self) {}
 }
 
-/// Sleep until `duration_ms` monotonic milliseconds have elapsed.
-#[partial]
-#[unconfined]
+#[partial] #[unconfined]
 pub fn sleep_ms(reactor: ReactorHandle, duration_ms: u64) -> Sleep {
-    Sleep {
-        reactor,
-        deadline: Deadline::after_ms(duration_ms),
-        token: 0,
-    }
+    Sleep { reactor, deadline: Deadline::after_ms(duration_ms), token: 0 }
 }
 
-/// Sleep until `deadline`.
 pub fn sleep_until(reactor: ReactorHandle, deadline: Deadline) -> Sleep {
-    Sleep {
-        reactor,
-        deadline,
-        token: 0,
-    }
+    Sleep { reactor, deadline, token: 0 }
 }
 
-/// Future racing `F` against a `Sleep` deadline via zero-`unsafe` native `pin` fields.
 #[derive(Drop)]
-pub struct Timeout<F> {
-    pin future: F,
-    pin sleep: Sleep,
-    done: bool,
-}
+pub struct Timeout<F> { pin future: F, pin sleep: Sleep, done: bool }
 
 impl<F: Future + Drop> Future for Timeout<F> {
     type Output = Result<F::Output, Elapsed>;
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Result<F::Output, Elapsed>> {
-        if self.done {
-            return Poll::Pending;
-        }
+        if self.done { return Poll::Pending; }
         match F::poll(&pin mut self.future, context) {
-            Poll::Ready(val) => {
-                self.done = true;
-                Poll::Ready(Ok(val))
-            }
+            Poll::Ready(val) => { self.done = true; Poll::Ready(Ok(val)) }
             Poll::Pending => match Sleep::poll(&pin mut self.sleep, context) {
-                Poll::Ready(()) => {
-                    self.done = true;
-                    Poll::Ready(Err(Elapsed))
-                }
+                Poll::Ready(()) => { self.done = true; Poll::Ready(Err(Elapsed)) }
                 Poll::Pending => Poll::Pending,
             },
         }
     }
 
-    #[unconfined]
-    fn finish(pin self) {}
+    #[unconfined] fn finish(pin self) {}
 }
 
-/// Bound any future by `duration_ms`; cancels and drops `future` in place if the deadline expires.
-#[partial]
-#[unconfined]
-pub fn timeout_ms<F: Future + Drop>(
+#[partial] #[unconfined]
+pub fn timeout_ms<F: Future + Drop>(reactor: ReactorHandle, duration_ms: u64, future: F) -> Timeout<F> {
+    Timeout { future, sleep: sleep_ms(reactor, duration_ms), done: false }
+}
+
+/// Strategy when an `Interval` tick is delayed past its scheduled deadline (matches Tokio).
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum MissedTickBehavior { Burst, Delay, Skip }
+
+/// Periodic real-time async timer (`tokio::time::Interval`).
+#[derive(Drop)]
+pub struct Interval {
     reactor: ReactorHandle,
-    duration_ms: u64,
-    future: F,
-) -> Timeout<F> {
-    Timeout {
-        future,
-        sleep: sleep_ms(reactor, duration_ms),
-        done: false,
+    period_ms: u64,
+    next_ms: u64,
+    behavior: MissedTickBehavior,
+}
+
+impl Interval {
+    #[partial] #[unconfined]
+    pub fn new(reactor: ReactorHandle, period_ms: u64) -> Interval {
+        let p = if period_ms == 0 { 1 } else { period_ms };
+        let now = monotonic_now_ms();
+        Interval { reactor, period_ms: p, next_ms: now.saturating_add(p), behavior: MissedTickBehavior::Burst }
     }
+
+    pub fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) { self.behavior = behavior; }
+    pub fn period_ms(&self) -> u64 { self.period_ms }
+
+    #[partial] #[unconfined]
+    pub async fn tick(&mut self) -> u64 {
+        let target = self.next_ms;
+        sleep_until(self.reactor.clone(), Deadline { at_ms: target }).await;
+        let now = monotonic_now_ms();
+        match self.behavior {
+            MissedTickBehavior::Burst => {
+                self.next_ms = target.saturating_add(self.period_ms);
+            }
+            MissedTickBehavior::Delay => {
+                self.next_ms = now.saturating_add(self.period_ms);
+            }
+            MissedTickBehavior::Skip => {
+                let period = if self.period_ms == 0 { 1 } else { self.period_ms };
+                let mut next = target.saturating_add(period);
+                if next <= now {
+                    let behind = now - next;
+                    let skips = (behind / period).saturating_add(1);
+                    next = next.saturating_add(skips.saturating_mul(period));
+                }
+                self.next_ms = next;
+            }
+        }
+        now
+    }
+}
+
+#[partial] #[unconfined]
+pub fn interval_ms(reactor: ReactorHandle, period_ms: u64) -> Interval {
+    Interval::new(reactor, period_ms)
 }

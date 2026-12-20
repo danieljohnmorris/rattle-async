@@ -1,7 +1,7 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! `rattle_async_net` — Cross-platform asynchronous TCP, UDP, and real-time timers.
+//! `rattle_async_net` — Cross-platform async TCP (with `into_split`), UDP, and real-time timers (`interval_ms`, `sleep_ms`, `timeout_ms`).
 
 pub mod owned;
 pub mod sys;
@@ -11,6 +11,6 @@ pub mod udp;
 
 pub use owned::OwnedMemIo;
 pub use sys::SocketAddrV4;
-pub use tcp::{AcceptFuture, AsyncTcpListener, AsyncTcpStream, ConnectFuture};
-pub use time::{Deadline, Elapsed, Sleep, Timeout, sleep_ms, sleep_until, timeout_ms};
+pub use tcp::{AcceptFuture, AsyncTcpListener, AsyncTcpStream, ConnectFuture, OwnedReadHalf, OwnedWriteHalf};
+pub use time::{Deadline, Elapsed, Interval, MissedTickBehavior, Sleep, Timeout, interval_ms, sleep_ms, sleep_until, timeout_ms};
 pub use udp::{AsyncUdpSocket, UdpRecvFrom, UdpSendTo};

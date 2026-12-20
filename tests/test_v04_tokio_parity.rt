@@ -1,0 +1,339 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Comprehensive Tokio-parity verification suite (`v0.4.0`, `RA-036`):
+//!   1. `broadcast` fanout + exact `Lagged(n)` detection
+//!   2. `watch` latest-state monotonic delivery
+//!   3. `AsyncMutex` (held across `.await`) + `AsyncRwLock` (concurrent readers, exclusive writer) + `Barrier`
+//!   4. `unbounded_channel`, hierarchical `CancellationToken`, and `TaskTracker`
+//!   5. Work-stealing `MultiThreadRuntime` + `JoinSet<T>` completion order + auto-abort on Drop + `CoopBudget`
+//!   6. `Slab<T>` O(1) ABA rejection
+//!   7. `BufReader` (`read_line_bytes`), `BufWriter` (`flush`), `LengthDelimitedCodec`, `io::copy`, `copy_bidirectional`
+//!   8. `AsyncTcpStream::into_split()` (`OwnedReadHalf`/`OwnedWriteHalf`) + `set_nodelay` + `peer_addr`
+//!   9. `time::interval_ms` (`MissedTickBehavior::Skip`)
+//!  10. `AsyncUnixListener` + `AsyncUnixStream` round-trip
+//!  11. Pure-Rattle RFC-1035 DNS encode/parse + `lookup_host_v4("localhost")` + `fs::{write_file, read_file, remove_file}` + `signal::ctrl_c`
+//!  12. 200-connection concurrent TCP scale test
+
+use rattle_async::fs::{read_file, remove_file, write_file};
+use rattle_async::io::{
+    BufReader, BufWriter, LengthDelimitedCodec, SliceReader, VecWriter, copy, copy_bidirectional,
+    flush, read_exact, read_line_bytes, write_all,
+};
+use rattle_async::net::{
+    SocketAddrV4, encode_dns_query_a, lookup_host_v4, parse_dns_response_a, parse_ipv4_str,
+};
+use rattle_async::signal::{SignalHandle, ctrl_c};
+use rattle_async::sync::{
+    AsyncMutex, AsyncRwLock, Barrier, BroadcastRecvError, CancellationToken, TaskTracker,
+    broadcast_channel, unbounded_channel, watch_channel,
+};
+use rattle_async::task::{CoopBudget, JoinSet, yield_now};
+use rattle_async::time::{MissedTickBehavior, monotonic_now_ms};
+use rattle_async::util::Slab;
+use rattle_async::{Runtime, block_on};
+use std::sync::Arc;
+
+#[partial]
+fn test_sync_channels_and_locks() -> bool {
+    block_on(async {
+        // 1. broadcast fanout + Lagged(2)
+        let (btx, mut brx1) = broadcast_channel::<u32>(2);
+        let mut brx2 = btx.subscribe();
+        let _ = btx.send(10);
+        let _ = btx.send(20);
+        let _ = btx.send(30);
+        let _ = btx.send(40);
+        let r1_lag = brx1.recv().await == Err(BroadcastRecvError::Lagged(2));
+        let r1_v1 = brx1.recv().await == Ok(30);
+        let r1_v2 = brx1.recv().await == Ok(40);
+        let r2_lag = brx2.try_recv() == Some(Err(BroadcastRecvError::Lagged(2)));
+        let r2_v1 = brx2.try_recv() == Some(Ok(30));
+
+        // 2. watch
+        let (wtx, mut wrx) = watch_channel::<u32>(1);
+        let w0 = wrx.borrow_cloned() == 1 && !wrx.has_changed();
+        let _ = wtx.send(99);
+        let w1 = wrx.has_changed() && wrx.changed().await.is_ok() && wrx.borrow_cloned() == 99;
+
+        // 3. AsyncMutex + AsyncRwLock
+        let am = AsyncMutex::new(5u32);
+        {
+            let mut g = am.lock().await;
+            yield_now().await;
+            g.set(42);
+        }
+        let am_ok = match am.try_lock() {
+            Some(g) => g.get() == Some(&42),
+            None => false,
+        };
+        let rw = AsyncRwLock::new(7u32);
+        let r_a = rw.read().await;
+        let r_b = rw.read().await;
+        let w_blocked = rw.try_write().is_none();
+        let r_vals = r_a.snapshot == 7 && r_b.snapshot == 7;
+        drop(r_a);
+        drop(r_b);
+        {
+            let mut wg = rw.write().await;
+            wg.value = 123;
+        }
+        let rw_ok = w_blocked && r_vals && rw.read().await.snapshot == 123;
+
+        // 4. unbounded_mpsc + CancellationToken hierarchy + TaskTracker
+        let (utx, mut urx) = unbounded_channel::<u32>();
+        let _ = utx.send(1);
+        let _ = utx.send(2);
+        drop(utx);
+        let u_ok = urx.recv().await == Some(1) && urx.recv().await == Some(2) && urx.recv().await == None;
+
+        let parent = CancellationToken::new();
+        let child = parent.child_token();
+        parent.cancel();
+        child.cancelled().await;
+        let cancel_ok = parent.is_cancelled() && child.is_cancelled();
+
+        let tracker = TaskTracker::new();
+        let tok = tracker.token();
+        tracker.close();
+        drop(tok);
+        tracker.wait().await;
+
+        // 5. Slab ABA protection
+        let mut slab: Slab<u32> = Slab::new();
+        let k1 = slab.insert(100);
+        let rem = slab.remove(k1) == Some(100);
+        let k2 = slab.insert(200);
+        let slab_ok = rem && slab.get(k1).is_none() && slab.get(k2) == Some(&200);
+
+        // 6. CoopBudget
+        let mut budget = CoopBudget::new(2);
+        let coop_ok = budget.consume() && budget.consume() && !budget.consume();
+
+        r1_lag && r1_v1 && r1_v2 && r2_lag && r2_v1 && w0 && w1 && am_ok && rw_ok && u_ok && cancel_ok && slab_ok && coop_ok
+    })
+}
+
+#[partial]
+#[unconfined]
+fn test_io_and_codec() -> bool {
+    block_on(async {
+        // BufReader read_line_bytes
+        let mut br = BufReader::with_capacity(8, SliceReader::new(b"alpha\nbeta\ngamma"));
+        let mut l1: Vec<u8> = Vec::new();
+        let mut l2: Vec<u8> = Vec::new();
+        let mut l3: Vec<u8> = Vec::new();
+        let n1 = read_line_bytes(&pin mut br, &mut l1).await.unwrap_or(0);
+        let n2 = read_line_bytes(&pin mut br, &mut l2).await.unwrap_or(0);
+        let n3 = read_line_bytes(&pin mut br, &mut l3).await.unwrap_or(0);
+        let lines_ok = n1 == 6 && l1.as_slice() == b"alpha\n"
+            && n2 == 5 && l2.as_slice() == b"beta\n"
+            && n3 == 5 && l3.as_slice() == b"gamma";
+
+        // BufWriter + copy
+        let mut src = SliceReader::new(b"hello-tokio-parity-stream");
+        let mut bw = BufWriter::with_capacity(6, VecWriter::new());
+        let copied = copy(&pin mut src, &pin mut bw).await.unwrap_or(0);
+        let _ = flush(&pin mut bw).await;
+        let copy_ok = copied == 25;
+
+        // LengthDelimitedCodec
+        let codec = LengthDelimitedCodec::new(1024);
+        let mut wire: Vec<u8> = Vec::new();
+        let _ = codec.encode(b"frame-one", &mut wire);
+        let _ = codec.encode(b"frame-two!", &mut wire);
+        let d1 = codec.decode(&mut wire).ok().flatten();
+        let d2 = codec.decode(&mut wire).ok().flatten();
+        let codec_ok = match (d1, d2) {
+            (Some(a), Some(b)) => a.as_slice() == b"frame-one" && b.as_slice() == b"frame-two!" && wire.is_empty(),
+            _ => false,
+        };
+
+        lines_ok && copy_ok && codec_ok
+    })
+}
+
+#[partial]
+#[unconfined]
+fn test_runtime_net_unix_fs_dns_scale() -> bool {
+    let Ok(rt) = Runtime::new_multi_thread(4) else { return false; };
+    println!("  backend = {}", rt.backend_kind().name());
+
+    rt.block_on_with(|h| async move {
+        // 1. JoinSet + Barrier across 4 work-stealing workers
+        let bar = Arc::new(Barrier::new(4));
+        let mut js: JoinSet<u32> = JoinSet::new();
+        let mut i: u32 = 0;
+        while i < 4 {
+            let b = bar.clone();
+            let v = i + 1;
+            let _ = js.spawn(&h.executor, async move {
+                let res = b.wait().await;
+                if res.is_leader { v + 100 } else { v }
+            });
+            i += 1;
+        }
+        let mut sum: u32 = 0;
+        let mut count: u32 = 0;
+        while let Some(Ok(v)) = js.join_next().await {
+            sum += v;
+            count += 1;
+        }
+        let joinset_ok = count == 4 && sum == 110; // (1+2+3+4) + 100 from exactly 1 leader!
+        if !joinset_ok { println!("  FAIL: JoinSet/Barrier count={count} sum={sum}"); return false; }
+
+        // 2. Interval (MissedTickBehavior::Skip)
+        let t0 = monotonic_now_ms();
+        let mut iv = h.interval_ms(12);
+        iv.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let _ = iv.tick().await;
+        let _ = iv.tick().await;
+        let iv_ok = (monotonic_now_ms() - t0) >= 18;
+        if !iv_ok { println!("  FAIL: Interval"); return false; }
+
+        // 3. AsyncTcpStream::into_split() + set_nodelay + peer_addr + copy_bidirectional proxy
+        let Ok(backend_l) = h.tcp_bind(SocketAddrV4::localhost(0)) else { return false; };
+        let Ok(backend_addr) = backend_l.local_addr() else { return false; };
+        let Ok(proxy_l) = h.tcp_bind(SocketAddrV4::localhost(0)) else { return false; };
+        let Ok(proxy_addr) = proxy_l.local_addr() else { return false; };
+
+        let srv = h.spawn(async move {
+            let Ok((mut s, _)) = backend_l.accept().await else { return false; };
+            let _ = s.set_nodelay(true);
+            let peer_ok = s.peer_addr().is_ok();
+            let (mut rh, mut wh) = s.into_split();
+            let mut buf = [0u8; 16];
+            if read_exact(&pin mut rh, &mut buf).await.is_err() { return false; }
+            if write_all(&pin mut wh, &buf).await.is_err() { return false; }
+            let _ = wh.shutdown();
+            peer_ok
+        });
+
+        let ph = h.clone();
+        let proxy = h.spawn(async move {
+            let Ok((mut inbound, _)) = proxy_l.accept().await else { return false; };
+            let Ok(mut outbound) = ph.tcp_connect(backend_addr).await else { return false; };
+            match copy_bidirectional(&pin mut inbound, &pin mut outbound).await {
+                Ok((ab, ba)) => ab == 16 && ba == 16,
+                Err(_) => false,
+            }
+        });
+
+        let Ok(mut client) = h.tcp_connect(proxy_addr).await else { return false; };
+        let _ = client.set_nodelay(true);
+        let (mut cr, mut cw) = client.into_split();
+        let writer = h.spawn(async move {
+            let ok = write_all(&pin mut cw, b"split-bidi-ok!01").await.is_ok();
+            let _ = cw.shutdown();
+            ok
+        });
+        let mut reply = [0u8; 16];
+        let rd_ok = read_exact(&pin mut cr, &mut reply).await.is_ok() && reply.as_slice() == b"split-bidi-ok!01";
+        let split_bidi_ok = writer.await == Ok(true) && rd_ok && proxy.await == Ok(true) && srv.await == Ok(true);
+        if !split_bidi_ok { println!("  FAIL: into_split + copy_bidirectional"); return false; }
+
+        // 4. Unix Domain Socket round-trip
+        let sock_path = "/tmp/rattle_async_v04_test.sock";
+        let Ok(ul) = h.unix_bind(sock_path) else { println!("  FAIL: unix_bind"); return false; };
+        let usrv = h.spawn(async move {
+            let Ok(mut conn) = ul.accept().await else { return false; };
+            let mut b = [0u8; 11];
+            if read_exact(&pin mut conn, &mut b).await.is_err() { return false; }
+            write_all(&pin mut conn, &b).await.is_ok()
+        });
+        let Ok(mut ucli) = h.unix_connect(sock_path) else { println!("  FAIL: unix_connect"); return false; };
+        let u_write = write_all(&pin mut ucli, b"unix-uds-ok").await.is_ok();
+        let mut urep = [0u8; 11];
+        let u_read = read_exact(&pin mut ucli, &mut urep).await.is_ok() && urep.as_slice() == b"unix-uds-ok";
+        let unix_ok = u_write && u_read && usrv.await == Ok(true);
+        let _ = remove_file(&h.executor, String::from(sock_path)).await;
+        if !unix_ok { println!("  FAIL: Unix domain socket"); return false; }
+
+        // 5. Async fs + DNS wire codec + localhost + SignalHandle ctrl_c
+        let fpath = String::from("/tmp/rattle_async_v04_fs.txt");
+        let wfs = write_file(&h.executor, fpath.clone(), b"async-fs-ok".to_vec()).await.is_ok();
+        let rfs = match read_file(&h.executor, fpath.clone()).await {
+            Ok(b) => b.as_slice() == b"async-fs-ok",
+            Err(_) => false,
+        };
+        let _ = remove_file(&h.executor, fpath).await;
+        let q = encode_dns_query_a(0x1234, "example.com");
+        // Build minimal synthetic DNS A response echoing the question + 1 answer (93.184.216.34)
+        let mut resp = q.clone();
+        resp[2] = 0x81; resp[3] = 0x80; resp[7] = 1;
+        resp.extend_from_slice(&[0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 60, 0, 4, 93, 184, 216, 34]);
+        let dns_parse = parse_dns_response_a(resp.as_slice(), 0x1234) == Some([93, 184, 216, 34]);
+        let dns_local = lookup_host_v4(h.reactor.clone(), "localhost", 8080, None).await.ok() == Some(SocketAddrV4::localhost(8080));
+        let ip_lit = parse_ipv4_str("10.0.0.1") == Some([10, 0, 0, 1]);
+
+        let sig = SignalHandle::new();
+        let sig_t = sig.clone();
+        let _ = h.spawn(async move { sig_t.trigger(); });
+        ctrl_c(&sig).await;
+        if !(wfs && rfs && dns_parse && dns_local && ip_lit && sig.is_triggered()) {
+            println!("  FAIL: fs/dns/signal");
+            return false;
+        }
+
+        // 6. 200-connection concurrent TCP scale test (O(1) fd table + work-stealing!)
+        let Ok(scale_l) = h.tcp_bind(SocketAddrV4::localhost(0)) else { return false; };
+        let Ok(scale_addr) = scale_l.local_addr() else { return false; };
+        let scale_n: usize = 200;
+        let sh = h.clone();
+        let scale_srv = h.spawn(async move {
+            let mut accepted: usize = 0;
+            while accepted < scale_n {
+                let Ok((mut c, _)) = scale_l.accept().await else { break; };
+                let _ = sh.spawn(async move {
+                    let mut b = [0u8; 8];
+                    if read_exact(&pin mut c, &mut b).await.is_ok() {
+                        let _ = write_all(&pin mut c, &b).await;
+                    }
+                });
+                accepted += 1;
+            }
+            accepted == scale_n
+        });
+        let mut cset: JoinSet<bool> = JoinSet::new();
+        let mut c: usize = 0;
+        while c < scale_n {
+            let ch = h.clone();
+            let _ = cset.spawn(&h.executor, async move {
+                let Ok(mut s) = ch.tcp_connect(scale_addr).await else { return false; };
+                if write_all(&pin mut s, b"scale200").await.is_err() { return false; }
+                let mut b = [0u8; 8];
+                read_exact(&pin mut s, &mut b).await.is_ok() && b.as_slice() == b"scale200"
+            });
+            c += 1;
+        }
+        let mut ok_conns: usize = 0;
+        while let Some(Ok(ok)) = cset.join_next().await {
+            if ok { ok_conns += 1; }
+        }
+        let srv_done = scale_srv.await == Ok(true);
+        println!("  scale_200_conns: {ok_conns}/{scale_n} passed (srv={srv_done})");
+        ok_conns == scale_n && srv_done
+    })
+}
+
+#[partial]
+#[unconfined]
+fn main() -> u8 {
+    if !test_sync_channels_and_locks() {
+        println!("FAIL: sync_channels_and_locks");
+        return 1;
+    }
+    println!("  [1/3] broadcast + watch + AsyncMutex + AsyncRwLock + unbounded + CancelToken + TaskTracker + Slab + CoopBudget PASS");
+    if !test_io_and_codec() {
+        println!("FAIL: io_and_codec");
+        return 2;
+    }
+    println!("  [2/3] BufReader + read_line_bytes + BufWriter + copy + LengthDelimitedCodec PASS");
+    if !test_runtime_net_unix_fs_dns_scale() {
+        println!("FAIL: runtime_net_unix_fs_dns_scale");
+        return 3;
+    }
+    println!("  [3/3] Work-stealing + JoinSet + Barrier + Interval + into_split + copy_bidirectional + Unix sockets + fs + DNS + signal + 200-conn scale PASS");
+    println!("PASS: rattle-async v0.4.0 full Tokio-parity suite");
+    0
+}

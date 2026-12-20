@@ -1,48 +1,88 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shared deadline timer queue for all reactor backends.
+//! 64-slot Hashed Timing Wheel (`RA-034`, matches AnTT-proved `verify_scale.rt` `wheel_place`).
 
 use core::task::Waker;
 use rattle_async_core::wheel::{clamp_poll_timeout, deadline_remaining};
 
-#[derive(Drop)]
-struct TimerEntry { token: u64, deadline_ms: u64, waker: Waker }
+const WHEEL_SLOTS: usize = 64;
 
 #[derive(Drop)]
-pub(crate) struct TimerQueue { timers: Vec<TimerEntry>, next_token: u64 }
+struct TimerEntry {
+    token: u64,
+    deadline_ms: u64,
+    waker: Waker,
+}
+
+#[derive(Drop)]
+pub(crate) struct TimerQueue {
+    buckets: Vec<Vec<TimerEntry>>,
+    next_token: u64,
+    active: usize,
+}
 
 impl TimerQueue {
-    pub(crate) fn new() -> TimerQueue { TimerQueue { timers: Vec::new(), next_token: 1 } }
+    #[partial]
+    pub(crate) fn new() -> TimerQueue {
+        let mut buckets: Vec<Vec<TimerEntry>> = Vec::with_capacity(WHEEL_SLOTS);
+        let mut i: usize = 0;
+        while i < WHEEL_SLOTS {
+            buckets.push(Vec::new());
+            i += 1;
+        }
+        TimerQueue { buckets, next_token: 1, active: 0 }
+    }
 
     pub(crate) fn insert(&mut self, deadline_ms: u64, waker: Waker) -> u64 {
         let token = self.next_token;
         self.next_token = self.next_token.wrapping_add(1);
-        self.timers.push(TimerEntry { token, deadline_ms, waker });
+        if self.next_token == 0 { self.next_token = 1; }
+        let b = (deadline_ms & ((WHEEL_SLOTS as u64) - 1)) as usize;
+        if b < self.buckets.len() {
+            self.buckets[b].push(TimerEntry { token, deadline_ms, waker });
+            self.active = self.active.saturating_add(1);
+        }
         token
     }
 
     pub(crate) fn cancel(&mut self, token: u64) -> Option<Waker> {
-        if token == 0 { return None; }
-        let mut i: usize = 0;
-        while i < self.timers.len() {
-            if self.timers[i].token == token { return Some(self.timers.swap_remove(i).waker); }
-            i += 1;
+        if token == 0 || self.active == 0 { return None; }
+        let mut b: usize = 0;
+        while b < self.buckets.len() {
+            let bucket = &mut self.buckets[b];
+            let mut i: usize = 0;
+            while i < bucket.len() {
+                if bucket[i].token == token {
+                    if self.active > 0 { self.active -= 1; }
+                    return Some(bucket.swap_remove(i).waker);
+                }
+                i += 1;
+            }
+            b += 1;
         }
         None
     }
 
     pub(crate) fn collect_due(&mut self, now: u64, max_wait_ms: u32, out: &mut Vec<Waker>) -> u32 {
+        if self.active == 0 { return max_wait_ms; }
         let mut wait = max_wait_ms;
-        let mut i: usize = 0;
-        while i < self.timers.len() {
-            let rem = deadline_remaining(now, self.timers[i].deadline_ms);
-            if rem == 0 { out.push(self.timers.swap_remove(i).waker); }
-            else {
-                let c = clamp_poll_timeout(rem);
-                if c < wait { wait = c; }
-                i += 1;
+        let mut b: usize = 0;
+        while b < self.buckets.len() {
+            let bucket = &mut self.buckets[b];
+            let mut i: usize = 0;
+            while i < bucket.len() {
+                let rem = deadline_remaining(now, bucket[i].deadline_ms);
+                if rem == 0 {
+                    if self.active > 0 { self.active -= 1; }
+                    out.push(bucket.swap_remove(i).waker);
+                } else {
+                    let c = clamp_poll_timeout(rem);
+                    if c < wait { wait = c; }
+                    i += 1;
+                }
             }
+            b += 1;
         }
         wait
     }

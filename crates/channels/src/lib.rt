@@ -1,0 +1,616 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle_async_channels` — Tokio-parity multi-consumer channels & async locks (`RA-031`):
+//!   - `broadcast`: multi-producer multi-consumer ring channel with exact lag detection
+//!   - `watch`: single-value latest-state channel with monotonic version tracking
+//!   - `AsyncMutex<T>`: async mutex holdable across `.await` points
+//!   - `AsyncRwLock<T>`: async reader/writer lock with AnTT-proved exclusivity model
+//!   - `Barrier`: N-task async synchronization barrier with leader election
+
+use core::future::Future;
+use core::task::{Context, Poll, Waker};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+// ============================================================================
+// 1. Broadcast Channel (MPMC ring with exact lag reporting — matches verify_channels.rt)
+// ============================================================================
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum BroadcastRecvError {
+    Closed,
+    Lagged(u64),
+}
+
+#[derive(Drop)]
+struct BcastInner<T> {
+    slots: Vec<Option<T>>,
+    cap: usize,
+    tail: u64,
+    senders: usize,
+    waiters: VecDeque<Waker>,
+}
+
+#[derive(Drop)]
+struct BcastShared<T> { state: Mutex<BcastInner<T>> }
+
+pub struct BroadcastSender<T> { shared: Arc<BcastShared<T>> }
+
+impl<T: Clone + Drop> Clone for BroadcastSender<T> {
+    #[partial]
+    fn clone(&self) -> BroadcastSender<T> {
+        let mut g = self.shared.state.lock();
+        g.senders = g.senders.saturating_add(1);
+        g.unlock();
+        BroadcastSender { shared: self.shared.clone() }
+    }
+}
+
+impl<T: Clone + Drop> Drop for BroadcastSender<T> {
+    #[partial]
+    fn drop(&mut self) {
+        let mut g = self.shared.state.lock();
+        if g.senders > 0 { g.senders -= 1; }
+        let mut ws = if g.senders == 0 {
+            core::mem::replace(&mut g.waiters, VecDeque::new())
+        } else {
+            VecDeque::new()
+        };
+        g.unlock();
+        while let Some(w) = ws.pop_front() { w.wake(); }
+    }
+}
+
+impl<T: Clone + Drop> BroadcastSender<T> {
+    #[partial]
+    pub fn send(&self, value: T) -> usize {
+        let mut g = self.shared.state.lock();
+        let cap = g.cap;
+        let idx = if cap > 0 { (g.tail % (cap as u64)) as usize } else { 0 };
+        let old = if idx < g.slots.len() { g.slots[idx].replace(value) } else { None };
+        g.tail = g.tail.wrapping_add(1);
+        let mut ws = core::mem::replace(&mut g.waiters, VecDeque::new());
+        let woken = ws.len();
+        g.unlock();
+        drop(old);
+        while let Some(w) = ws.pop_front() { w.wake(); }
+        woken
+    }
+
+    #[partial]
+    pub fn subscribe(&self) -> BroadcastReceiver<T> {
+        let g = self.shared.state.lock();
+        let cursor = g.tail;
+        g.unlock();
+        BroadcastReceiver { shared: self.shared.clone(), cursor }
+    }
+}
+
+#[derive(Drop)]
+pub struct BroadcastReceiver<T> {
+    shared: Arc<BcastShared<T>>,
+    cursor: u64,
+}
+
+impl<T: Clone + Drop> BroadcastReceiver<T> {
+    #[partial]
+    pub fn try_recv(&mut self) -> Option<Result<T, BroadcastRecvError>> {
+        let mut g = self.shared.state.lock();
+        let tail = g.tail;
+        let cap = g.cap as u64;
+        if self.cursor == tail {
+            let closed = g.senders == 0;
+            g.unlock();
+            return if closed { Some(Err(BroadcastRecvError::Closed)) } else { None };
+        }
+        let diff = tail.wrapping_sub(self.cursor);
+        if diff > cap {
+            let oldest = tail.wrapping_sub(cap);
+            let lagged = oldest.wrapping_sub(self.cursor);
+            self.cursor = oldest;
+            g.unlock();
+            return Some(Err(BroadcastRecvError::Lagged(lagged)));
+        }
+        let idx = if g.cap > 0 { (self.cursor % (g.cap as u64)) as usize } else { 0 };
+        let val = if idx < g.slots.len() { g.slots[idx].clone() } else { None };
+        self.cursor = self.cursor.wrapping_add(1);
+        g.unlock();
+        match val { Some(v) => Some(Ok(v)), None => Some(Err(BroadcastRecvError::Closed)) }
+    }
+
+    pub fn recv(&mut self) -> BroadcastRecvFuture<'_, T> { BroadcastRecvFuture { rx: self } }
+}
+
+pub struct BroadcastRecvFuture<'a, T: Clone + Drop> { rx: &'a mut BroadcastReceiver<T> }
+impl<'a, T: Clone + Drop> Drop for BroadcastRecvFuture<'a, T> { fn drop(&mut self) {} }
+
+impl<'a, T: Clone + Drop> Future for BroadcastRecvFuture<'a, T> {
+    type Output = Result<T, BroadcastRecvError>;
+
+    #[partial]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<Result<T, BroadcastRecvError>> {
+        let wc = cx.waker().clone();
+        let mut g = self.rx.shared.state.lock();
+        let tail = g.tail;
+        let cap = g.cap as u64;
+        if self.rx.cursor < tail {
+            let diff = tail.wrapping_sub(self.rx.cursor);
+            if diff > cap {
+                let oldest = tail.wrapping_sub(cap);
+                let lagged = oldest.wrapping_sub(self.rx.cursor);
+                self.rx.cursor = oldest;
+                g.unlock();
+                drop(wc);
+                return Poll::Ready(Err(BroadcastRecvError::Lagged(lagged)));
+            }
+            let idx = if g.cap > 0 { (self.rx.cursor % (g.cap as u64)) as usize } else { 0 };
+            let val = if idx < g.slots.len() { g.slots[idx].clone() } else { None };
+            self.rx.cursor = self.rx.cursor.wrapping_add(1);
+            g.unlock();
+            drop(wc);
+            return match val {
+                Some(v) => Poll::Ready(Ok(v)),
+                None => Poll::Ready(Err(BroadcastRecvError::Closed)),
+            };
+        }
+        if g.senders == 0 {
+            g.unlock();
+            drop(wc);
+            return Poll::Ready(Err(BroadcastRecvError::Closed));
+        }
+        g.waiters.push_back(wc);
+        g.unlock();
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+#[partial]
+pub fn broadcast_channel<T: Clone + Drop>(capacity: usize) -> (BroadcastSender<T>, BroadcastReceiver<T>) {
+    let cap = if capacity == 0 { 1 } else if capacity > 4096 { 4096 } else { capacity };
+    let mut slots: Vec<Option<T>> = Vec::with_capacity(cap);
+    let mut i: usize = 0;
+    while i < cap { slots.push(None); i += 1; }
+    let shared = Arc::new(BcastShared {
+        state: Mutex::new(BcastInner {
+            slots, cap, tail: 0, senders: 1, waiters: VecDeque::new(),
+        }),
+    });
+    (BroadcastSender { shared: shared.clone() }, BroadcastReceiver { shared, cursor: 0 })
+}
+
+// ============================================================================
+// 2. Watch Channel (monotonic latest-value state — matches verify_channels.rt)
+// ============================================================================
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct WatchRecvError;
+
+#[derive(Drop)]
+struct WatchInner<T> {
+    value: T,
+    version: u64,
+    closed: bool,
+    waiters: VecDeque<Waker>,
+}
+
+#[derive(Drop)]
+struct WatchShared<T> { state: Mutex<WatchInner<T>> }
+
+pub struct WatchSender<T> { shared: Arc<WatchShared<T>> }
+
+impl<T: Clone + Drop> Drop for WatchSender<T> {
+    #[partial]
+    fn drop(&mut self) {
+        let mut g = self.shared.state.lock();
+        g.closed = true;
+        let mut ws = core::mem::replace(&mut g.waiters, VecDeque::new());
+        g.unlock();
+        while let Some(w) = ws.pop_front() { w.wake(); }
+    }
+}
+
+impl<T: Clone + Drop> WatchSender<T> {
+    #[partial]
+    pub fn send(&self, value: T) -> Result<(), T> {
+        let mut g = self.shared.state.lock();
+        let old = core::mem::replace(&mut g.value, value);
+        g.version = g.version.wrapping_add(1);
+        let mut ws = core::mem::replace(&mut g.waiters, VecDeque::new());
+        g.unlock();
+        drop(old);
+        while let Some(w) = ws.pop_front() { w.wake(); }
+        Ok(())
+    }
+
+    #[partial]
+    pub fn borrow_cloned(&self) -> T {
+        let g = self.shared.state.lock();
+        let v = g.value.clone();
+        g.unlock();
+        v
+    }
+
+    #[partial]
+    pub fn subscribe(&self) -> WatchReceiver<T> {
+        let g = self.shared.state.lock();
+        let seen = g.version;
+        g.unlock();
+        WatchReceiver { shared: self.shared.clone(), seen }
+    }
+}
+
+#[derive(Clone, Drop)]
+pub struct WatchReceiver<T> {
+    shared: Arc<WatchShared<T>>,
+    seen: u64,
+}
+
+impl<T: Clone + Drop> WatchReceiver<T> {
+    #[partial]
+    pub fn borrow_cloned(&self) -> T {
+        let g = self.shared.state.lock();
+        let v = g.value.clone();
+        g.unlock();
+        v
+    }
+
+    #[partial]
+    pub fn borrow_and_update_cloned(&mut self) -> T {
+        let g = self.shared.state.lock();
+        self.seen = g.version;
+        let v = g.value.clone();
+        g.unlock();
+        v
+    }
+
+    #[partial]
+    pub fn has_changed(&self) -> bool {
+        let g = self.shared.state.lock();
+        let diff = g.version != self.seen;
+        g.unlock();
+        diff
+    }
+
+    pub fn changed(&mut self) -> WatchChangedFuture<'_, T> { WatchChangedFuture { rx: self } }
+}
+
+pub struct WatchChangedFuture<'a, T: Clone + Drop> { rx: &'a mut WatchReceiver<T> }
+impl<'a, T: Clone + Drop> Drop for WatchChangedFuture<'a, T> { fn drop(&mut self) {} }
+
+impl<'a, T: Clone + Drop> Future for WatchChangedFuture<'a, T> {
+    type Output = Result<(), WatchRecvError>;
+
+    #[partial]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<Result<(), WatchRecvError>> {
+        let wc = cx.waker().clone();
+        let mut g = self.rx.shared.state.lock();
+        if g.version != self.rx.seen {
+            self.rx.seen = g.version;
+            g.unlock();
+            drop(wc);
+            return Poll::Ready(Ok(()));
+        }
+        if g.closed {
+            g.unlock();
+            drop(wc);
+            return Poll::Ready(Err(WatchRecvError));
+        }
+        g.waiters.push_back(wc);
+        g.unlock();
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+pub fn watch_channel<T: Clone + Drop>(init: T) -> (WatchSender<T>, WatchReceiver<T>) {
+    let shared = Arc::new(WatchShared {
+        state: Mutex::new(WatchInner { value: init, version: 0, closed: false, waiters: VecDeque::new() }),
+    });
+    (WatchSender { shared: shared.clone() }, WatchReceiver { shared, seen: 0 })
+}
+
+// ============================================================================
+// 3. AsyncMutex<T> (holdable across .await points)
+// ============================================================================
+
+#[derive(Drop)]
+struct AsyncMutexInner<T> {
+    locked: bool,
+    value: Option<T>,
+    waiters: VecDeque<Waker>,
+}
+
+#[derive(Drop)]
+pub struct AsyncMutex<T> { state: Mutex<AsyncMutexInner<T>> }
+
+impl<T: Drop> AsyncMutex<T> {
+    pub fn new(value: T) -> AsyncMutex<T> {
+        AsyncMutex {
+            state: Mutex::new(AsyncMutexInner {
+                locked: false, value: Some(value), waiters: VecDeque::new(),
+            }),
+        }
+    }
+
+    #[partial]
+    pub fn try_lock(&self) -> Option<AsyncMutexGuard<'_, T>> {
+        let mut g = self.state.lock();
+        if g.locked { g.unlock(); return None; }
+        let val = g.value.take();
+        if let Some(v) = val {
+            g.locked = true;
+            g.unlock();
+            Some(AsyncMutexGuard { mutex: self, value: Some(v) })
+        } else {
+            g.unlock();
+            None
+        }
+    }
+
+    pub fn lock(&self) -> AsyncMutexLockFuture<'_, T> { AsyncMutexLockFuture { mutex: self } }
+}
+
+pub struct AsyncMutexGuard<'a, T: Drop> {
+    mutex: &'a AsyncMutex<T>,
+    value: Option<T>,
+}
+
+impl<'a, T: Drop> AsyncMutexGuard<'a, T> {
+    pub fn get(&self) -> Option<&T> { self.value.as_ref() }
+    pub fn get_mut(&mut self) -> Option<&mut T> { self.value.as_mut() }
+    pub fn set(&mut self, v: T) { let old = self.value.replace(v); drop(old); }
+}
+
+impl<'a, T: Drop> Drop for AsyncMutexGuard<'a, T> {
+    #[partial]
+    fn drop(&mut self) {
+        let v = self.value.take();
+        let mut g = self.mutex.state.lock();
+        let old = core::mem::replace(&mut g.value, v);
+        g.locked = false;
+        let w = g.waiters.pop_front();
+        g.unlock();
+        drop(old);
+        if let Some(waker) = w { waker.wake(); }
+    }
+}
+
+pub struct AsyncMutexLockFuture<'a, T: Drop> { mutex: &'a AsyncMutex<T> }
+impl<'a, T: Drop> Drop for AsyncMutexLockFuture<'a, T> { fn drop(&mut self) {} }
+
+impl<'a, T: Drop> Future for AsyncMutexLockFuture<'a, T> {
+    type Output = AsyncMutexGuard<'a, T>;
+
+    #[partial]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<AsyncMutexGuard<'a, T>> {
+        let wc = cx.waker().clone();
+        let mut g = self.mutex.state.lock();
+        if !g.locked {
+            if let Some(v) = g.value.take() {
+                g.locked = true;
+                g.unlock();
+                drop(wc);
+                return Poll::Ready(AsyncMutexGuard { mutex: self.mutex, value: Some(v) });
+            }
+        }
+        g.waiters.push_back(wc);
+        g.unlock();
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+// ============================================================================
+// 4. AsyncRwLock<T> (reader/writer exclusivity — matches verify_channels.rt)
+// ============================================================================
+
+#[derive(Drop)]
+struct AsyncRwInner<T> {
+    readers: usize,
+    writer: bool,
+    value: T,
+    waiters: VecDeque<Waker>,
+}
+
+#[derive(Drop)]
+pub struct AsyncRwLock<T> { state: Mutex<AsyncRwInner<T>> }
+
+impl<T: Clone + Drop> AsyncRwLock<T> {
+    pub fn new(value: T) -> AsyncRwLock<T> {
+        AsyncRwLock {
+            state: Mutex::new(AsyncRwInner { readers: 0, writer: false, value, waiters: VecDeque::new() }),
+        }
+    }
+
+    #[partial]
+    pub fn try_read(&self) -> Option<AsyncRwReadGuard<'_, T>> {
+        let mut g = self.state.lock();
+        if g.writer { g.unlock(); return None; }
+        g.readers = g.readers.saturating_add(1);
+        let snap = g.value.clone();
+        g.unlock();
+        Some(AsyncRwReadGuard { lock: self, snapshot: snap })
+    }
+
+    #[partial]
+    pub fn try_write(&self) -> Option<AsyncRwWriteGuard<'_, T>> {
+        let mut g = self.state.lock();
+        if g.writer || g.readers > 0 { g.unlock(); return None; }
+        g.writer = true;
+        let snap = g.value.clone();
+        g.unlock();
+        Some(AsyncRwWriteGuard { lock: self, value: snap })
+    }
+
+    pub fn read(&self) -> AsyncRwReadFuture<'_, T> { AsyncRwReadFuture { lock: self } }
+    pub fn write(&self) -> AsyncRwWriteFuture<'_, T> { AsyncRwWriteFuture { lock: self } }
+}
+
+pub struct AsyncRwReadGuard<'a, T: Clone + Drop> {
+    lock: &'a AsyncRwLock<T>,
+    pub snapshot: T,
+}
+
+impl<'a, T: Clone + Drop> Drop for AsyncRwReadGuard<'a, T> {
+    #[partial]
+    fn drop(&mut self) {
+        let mut g = self.lock.state.lock();
+        if g.readers > 0 { g.readers -= 1; }
+        let mut ws = if g.readers == 0 {
+            core::mem::replace(&mut g.waiters, VecDeque::new())
+        } else {
+            VecDeque::new()
+        };
+        g.unlock();
+        while let Some(w) = ws.pop_front() { w.wake(); }
+    }
+}
+
+pub struct AsyncRwWriteGuard<'a, T: Clone + Drop> {
+    lock: &'a AsyncRwLock<T>,
+    pub value: T,
+}
+
+impl<'a, T: Clone + Drop> Drop for AsyncRwWriteGuard<'a, T> {
+    #[partial]
+    fn drop(&mut self) {
+        let updated = self.value.clone();
+        let mut g = self.lock.state.lock();
+        let old = core::mem::replace(&mut g.value, updated);
+        g.writer = false;
+        let mut ws = core::mem::replace(&mut g.waiters, VecDeque::new());
+        g.unlock();
+        drop(old);
+        while let Some(w) = ws.pop_front() { w.wake(); }
+    }
+}
+
+pub struct AsyncRwReadFuture<'a, T: Clone + Drop> { lock: &'a AsyncRwLock<T> }
+impl<'a, T: Clone + Drop> Drop for AsyncRwReadFuture<'a, T> { fn drop(&mut self) {} }
+
+impl<'a, T: Clone + Drop> Future for AsyncRwReadFuture<'a, T> {
+    type Output = AsyncRwReadGuard<'a, T>;
+
+    #[partial]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<AsyncRwReadGuard<'a, T>> {
+        let wc = cx.waker().clone();
+        let mut g = self.lock.state.lock();
+        if !g.writer {
+            g.readers = g.readers.saturating_add(1);
+            let snap = g.value.clone();
+            g.unlock();
+            drop(wc);
+            return Poll::Ready(AsyncRwReadGuard { lock: self.lock, snapshot: snap });
+        }
+        g.waiters.push_back(wc);
+        g.unlock();
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+pub struct AsyncRwWriteFuture<'a, T: Clone + Drop> { lock: &'a AsyncRwLock<T> }
+impl<'a, T: Clone + Drop> Drop for AsyncRwWriteFuture<'a, T> { fn drop(&mut self) {} }
+
+impl<'a, T: Clone + Drop> Future for AsyncRwWriteFuture<'a, T> {
+    type Output = AsyncRwWriteGuard<'a, T>;
+
+    #[partial]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<AsyncRwWriteGuard<'a, T>> {
+        let wc = cx.waker().clone();
+        let mut g = self.lock.state.lock();
+        if !g.writer && g.readers == 0 {
+            g.writer = true;
+            let snap = g.value.clone();
+            g.unlock();
+            drop(wc);
+            return Poll::Ready(AsyncRwWriteGuard { lock: self.lock, value: snap });
+        }
+        g.waiters.push_back(wc);
+        g.unlock();
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+// ============================================================================
+// 5. Async Barrier (N-task rendezvous with leader election)
+// ============================================================================
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct BarrierWaitResult { pub is_leader: bool }
+
+#[derive(Drop)]
+struct BarrierInner {
+    parties: usize,
+    arrived: usize,
+    generation: u64,
+    waiters: VecDeque<Waker>,
+}
+
+#[derive(Drop)]
+pub struct Barrier { state: Mutex<BarrierInner> }
+
+impl Barrier {
+    pub fn new(n: usize) -> Barrier {
+        let parties = if n == 0 { 1 } else { n };
+        Barrier {
+            state: Mutex::new(BarrierInner { parties, arrived: 0, generation: 0, waiters: VecDeque::new() }),
+        }
+    }
+
+    pub fn wait(&self) -> BarrierWaitFuture<'_> {
+        BarrierWaitFuture { barrier: self, joined_gen: None }
+    }
+}
+
+pub struct BarrierWaitFuture<'a> {
+    barrier: &'a Barrier,
+    joined_gen: Option<u64>,
+}
+
+impl<'a> Drop for BarrierWaitFuture<'a> { fn drop(&mut self) {} }
+
+impl<'a> Future for BarrierWaitFuture<'a> {
+    type Output = BarrierWaitResult;
+
+    #[partial]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<BarrierWaitResult> {
+        let wc = cx.waker().clone();
+        let mut g = self.barrier.state.lock();
+        if let Some(gen_id) = self.joined_gen {
+            if g.generation != gen_id {
+                g.unlock();
+                drop(wc);
+                return Poll::Ready(BarrierWaitResult { is_leader: false });
+            }
+            g.waiters.push_back(wc);
+            g.unlock();
+            return Poll::Pending;
+        }
+        let cur_gen = g.generation;
+        g.arrived = g.arrived.saturating_add(1);
+        if g.arrived >= g.parties {
+            g.arrived = 0;
+            g.generation = g.generation.wrapping_add(1);
+            let mut ws = core::mem::replace(&mut g.waiters, VecDeque::new());
+            g.unlock();
+            drop(wc);
+            while let Some(w) = ws.pop_front() { w.wake(); }
+            return Poll::Ready(BarrierWaitResult { is_leader: true });
+        }
+        self.joined_gen = Some(cur_gen);
+        g.waiters.push_back(wc);
+        g.unlock();
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}

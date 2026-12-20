@@ -1,0 +1,17 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle_async_fs` — IPv6, Unix Domain Sockets, Pure-Rattle Async DNS, Async Filesystem, and Signals (`RA-035`).
+
+pub mod net_ext;
+pub mod services;
+
+pub use net_ext::{
+    AcceptV6Future, AsyncTcpListenerV6, AsyncTcpStreamV6, AsyncUnixListener, AsyncUnixStream,
+    SocketAddr, SocketAddrV6, UnixAcceptFuture, decode_sockaddr_in6, encode_sockaddr_in6,
+    encode_sockaddr_un,
+};
+pub use services::{
+    SignalHandle, ctrl_c, encode_dns_query_a, lookup_host_v4, parse_dns_response_a, parse_ipv4_str,
+    probe_linux_signalfd, read_file, remove_file, write_file,
+};

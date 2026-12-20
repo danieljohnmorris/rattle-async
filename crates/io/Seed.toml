@@ -1,0 +1,15 @@
+[seed]
+name = "rattle_async_io"
+version = "0.4.0"
+edition = "2026"
+kind = "lib"
+description = "Tokio-parity buffered async I/O (BufReader, BufWriter, read_until, read_line_bytes), io::copy, io::copy_bidirectional, and LengthDelimitedCodec with zero unsafe."
+license = "Apache-2.0"
+repository = "https://github.com/danieljohnmorris/rattle-async"
+keywords = ["async", "io", "buffered", "codec", "proxy", "zero-unsafe"]
+
+[toolchain]
+rattle = "0.1.0"
+
+[dependencies]
+rattle_async_core = "^0.4.0"

@@ -1,0 +1,325 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! IPv6 (`SocketAddrV6`, `SocketAddr`) and Unix Domain Sockets (`AsyncUnixListener`, `AsyncUnixStream`).
+
+use core::future::Future;
+use core::task::{Context, Poll};
+use rattle_async_core::traits::{AsyncRead, AsyncWrite, INTEREST_READ, INTEREST_WRITE};
+use rattle_async_net::sys::{SocketAddrV4, close_fd, map_errno, shutdown_write, try_recv, try_send};
+use rattle_async_reactor::{ReactorHandle, has_darwin_kqueue, is_linux_kernel};
+use std::io;
+use std::os::linux;
+
+const AF_UNIX: u32 = 1;
+const AF_INET6_LINUX: u32 = 10;
+const AF_INET6_DARWIN: u32 = 30;
+const SOCK_STREAM: u32 = 1;
+const SOCK_NONBLOCK_CLOEXEC: u32 = 0x8_0800;
+const SOL_SOCKET: u32 = 1;
+const SO_REUSEADDR: u32 = 2;
+const FIONBIO_LINUX: u32 = 0x5421;
+const EAGAIN: isize = -11;
+const EINPROGRESS: isize = -115;
+const EINTR: isize = -4;
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct SocketAddrV6 { pub ip: [u8; 16], pub port: u16 }
+
+impl SocketAddrV6 {
+    pub fn new(ip: [u8; 16], port: u16) -> SocketAddrV6 { SocketAddrV6 { ip, port } }
+    pub fn localhost(port: u16) -> SocketAddrV6 {
+        SocketAddrV6 { ip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], port }
+    }
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum SocketAddr { V4(SocketAddrV4), V6(SocketAddrV6) }
+
+pub fn encode_sockaddr_in6(addr: SocketAddrV6, is_linux: bool) -> [u8; 28] {
+    let p = addr.port.to_be_bytes();
+    let mut sa = [0u8; 28];
+    if is_linux { sa[0] = 10; sa[1] = 0; } else { sa[0] = 28; sa[1] = 30; }
+    sa[2] = p[0]; sa[3] = p[1];
+    let mut i: usize = 0;
+    while i < 16 { sa[8 + i] = addr.ip[i]; i += 1; }
+    sa
+}
+
+pub fn decode_sockaddr_in6(buf: &[u8]) -> SocketAddrV6 {
+    if buf.len() < 24 { return SocketAddrV6::localhost(0); }
+    let port = u16::from_be_bytes([buf[2], buf[3]]);
+    let mut ip = [0u8; 16];
+    let mut i: usize = 0;
+    while i < 16 { ip[i] = buf[8 + i]; i += 1; }
+    SocketAddrV6 { ip, port }
+}
+
+pub fn encode_sockaddr_un(path: &[u8], is_linux: bool) -> ([u8; 110], u32) {
+    let mut sa = [0u8; 110];
+    let max_len = if path.len() > 100 { 100 } else { path.len() };
+    let total = 2 + max_len + 1;
+    if is_linux { sa[0] = 1; sa[1] = 0; } else { sa[0] = total as u8; sa[1] = 1; }
+    let mut i: usize = 0;
+    while i < max_len { sa[2 + i] = path[i]; i += 1; }
+    (sa, total as u32)
+}
+
+#[partial] #[unconfined]
+fn create_unix_sock() -> io::Result<u32> {
+    let is_linux = is_linux_kernel();
+    let ty = if is_linux { SOCK_STREAM | SOCK_NONBLOCK_CLOEXEC } else { SOCK_STREAM };
+    let rc = linux::socket(AF_UNIX, ty, 0);
+    if rc < 0 || rc >= 0x8000_0000 { return Err(map_errno(rc)); }
+    let fd = rc as u32;
+    if !is_linux && has_darwin_kqueue() { let one = [1u8, 0, 0, 0]; let _ = linux::ioctl_fionbio(fd, FIONBIO_LINUX, Some(&one)); }
+    Ok(fd)
+}
+
+#[partial] #[unconfined]
+fn create_tcp6_sock() -> io::Result<u32> {
+    let is_linux = is_linux_kernel();
+    let ty = if is_linux { SOCK_STREAM | SOCK_NONBLOCK_CLOEXEC } else { SOCK_STREAM };
+    let rc = linux::socket(AF_INET6_LINUX, ty, 0);
+    if rc < 0 || rc >= 0x8000_0000 { return Err(map_errno(rc)); }
+    let fd = rc as u32;
+    let one = [1u8, 0, 0, 0];
+    let _ = linux::setsockopt_reuseaddr(fd, SOL_SOCKET, SO_REUSEADDR, Some(&one), 4);
+    if !is_linux && has_darwin_kqueue() { let _ = linux::ioctl_fionbio(fd, FIONBIO_LINUX, Some(&one)); }
+    Ok(fd)
+}
+
+#[partial] #[unconfined]
+fn darwin_has_read(fd: u32) -> bool {
+    let f = fd.to_le_bytes();
+    let mut pfd = [f[0], f[1], f[2], f[3], 1, 0, 0, 0];
+    if linux::poll(&mut pfd, 1, 0) <= 0 { return false; }
+    (i16::from_le_bytes([pfd[6], pfd[7]]) & 1) != 0
+}
+
+#[partial] #[unconfined]
+fn try_accept_raw(fd: u32, addr_buf: &mut [u8]) -> io::Result<Option<u32>> {
+    if addr_buf.len() != 128 { return Err(io::Error::from(io::ErrorKind::InvalidInput)); }
+    let is_linux = is_linux_kernel();
+    let nb = is_linux || has_darwin_kqueue();
+    if !nb && !darwin_has_read(fd) { return Ok(None); }
+    let mut len_buf = [128u8, 0, 0, 0];
+    let rc = linux::accept(fd, addr_buf, &mut len_buf);
+    if rc == EAGAIN || rc == EINTR { return Ok(None); }
+    if rc < 0 || rc >= 0x8000_0000 { return Err(map_errno(rc)); }
+    let cfd = rc as u32;
+    if nb { let one = [1u8, 0, 0, 0]; let _ = linux::ioctl_fionbio(cfd, FIONBIO_LINUX, Some(&one)); }
+    Ok(Some(cfd))
+}
+
+/// Asynchronous Unix Domain Socket listener (`tokio::net::UnixListener`).
+pub struct AsyncUnixListener { fd: u32, reactor: ReactorHandle }
+
+impl AsyncUnixListener {
+    #[partial] #[unconfined]
+    pub fn bind(reactor: ReactorHandle, path: &str) -> io::Result<AsyncUnixListener> {
+        let _ = std::fs::remove_file(path);
+        let fd = create_unix_sock()?;
+        let (sa, len) = encode_sockaddr_un(path.as_bytes(), is_linux_kernel());
+        let lim = if (len as usize) >= 3 && (len as usize) <= sa.len() { len as usize } else { 3 };
+        if linux::bind(fd, Some(&sa[..lim]), lim as u32) < 0 { close_fd(fd); return Err(io::Error::from(io::ErrorKind::Other)); }
+        if linux::listen(fd, 128) < 0 { close_fd(fd); return Err(io::Error::from(io::ErrorKind::Other)); }
+        Ok(AsyncUnixListener { fd, reactor })
+    }
+
+    pub fn accept(&self) -> UnixAcceptFuture<'_> { UnixAcceptFuture { listener: self } }
+}
+
+impl Drop for AsyncUnixListener {
+    #[partial] #[unconfined]
+    fn drop(&mut self) { self.reactor.deregister_fd_u32(self.fd); close_fd(self.fd); }
+}
+
+pub struct UnixAcceptFuture<'a> { listener: &'a AsyncUnixListener }
+impl<'a> Drop for UnixAcceptFuture<'a> { fn drop(&mut self) {} }
+
+impl<'a> Future for UnixAcceptFuture<'a> {
+    type Output = io::Result<AsyncUnixStream>;
+
+    #[partial] #[unconfined]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<io::Result<AsyncUnixStream>> {
+        let mut ab = [0u8; 128];
+        match try_accept_raw(self.listener.fd, &mut ab) {
+            Ok(Some(cfd)) => Poll::Ready(Ok(AsyncUnixStream { fd: cfd, reactor: self.listener.reactor.clone() })),
+            Ok(None) => {
+                if let Err(e) = self.listener.reactor.register_fd(self.listener.fd, INTEREST_READ, cx.waker().clone()) {
+                    return Poll::Ready(Err(e));
+                }
+                match try_accept_raw(self.listener.fd, &mut ab) {
+                    Ok(Some(cfd)) => Poll::Ready(Ok(AsyncUnixStream { fd: cfd, reactor: self.listener.reactor.clone() })),
+                    Ok(None) => Poll::Pending,
+                    Err(e) => Poll::Ready(Err(e)),
+                }
+            }
+            Err(e) => Poll::Ready(Err(e)),
+        }
+    }
+
+    #[unconfined] fn finish(pin self) {}
+}
+
+/// Asynchronous Unix Domain Socket stream (`tokio::net::UnixStream`).
+pub struct AsyncUnixStream { fd: u32, reactor: ReactorHandle }
+
+impl AsyncUnixStream {
+    #[partial] #[unconfined]
+    pub fn connect(reactor: ReactorHandle, path: &str) -> io::Result<AsyncUnixStream> {
+        let fd = create_unix_sock()?;
+        let (sa, len) = encode_sockaddr_un(path.as_bytes(), is_linux_kernel());
+        let lim = if (len as usize) >= 3 && (len as usize) <= sa.len() { len as usize } else { 3 };
+        let rc = linux::connect(fd, Some(&sa[..lim]), lim as u32);
+        if rc < 0 && rc != EINPROGRESS && rc != EAGAIN { close_fd(fd); return Err(map_errno(rc)); }
+        Ok(AsyncUnixStream { fd, reactor })
+    }
+    #[partial] #[unconfined]
+    pub fn shutdown(&self) -> io::Result<()> { shutdown_write(self.fd) }
+}
+
+impl Drop for AsyncUnixStream {
+    #[partial] #[unconfined]
+    fn drop(&mut self) { self.reactor.deregister_fd_u32(self.fd); close_fd(self.fd); }
+}
+
+impl AsyncRead for AsyncUnixStream {
+    #[partial] #[unconfined]
+    fn poll_read(&pin mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
+        if buf.is_empty() { return Poll::Ready(Ok(0)); }
+        match try_recv(self.fd, buf) {
+            Ok(Some(n)) => Poll::Ready(Ok(n)),
+            Ok(None) => {
+                if let Err(e) = self.reactor.register_fd(self.fd, INTEREST_READ, cx.waker().clone()) { return Poll::Ready(Err(e)); }
+                match try_recv(self.fd, buf) { Ok(Some(n)) => Poll::Ready(Ok(n)), Ok(None) => Poll::Pending, Err(e) => Poll::Ready(Err(e)) }
+            }
+            Err(e) => Poll::Ready(Err(e)),
+        }
+    }
+}
+
+impl AsyncWrite for AsyncUnixStream {
+    #[partial] #[unconfined]
+    fn poll_write(&pin mut self, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        if bytes.is_empty() { return Poll::Ready(Ok(0)); }
+        match try_send(self.fd, bytes) {
+            Ok(Some(n)) => Poll::Ready(Ok(n)),
+            Ok(None) => {
+                if let Err(e) = self.reactor.register_fd(self.fd, INTEREST_WRITE, cx.waker().clone()) { return Poll::Ready(Err(e)); }
+                match try_send(self.fd, bytes) { Ok(Some(n)) => Poll::Ready(Ok(n)), Ok(None) => Poll::Pending, Err(e) => Poll::Ready(Err(e)) }
+            }
+            Err(e) => Poll::Ready(Err(e)),
+        }
+    }
+    fn poll_flush(&pin mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(Ok(())) }
+    #[partial] #[unconfined]
+    fn poll_shutdown(&pin mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(shutdown_write(self.fd)) }
+}
+
+/// Asynchronous IPv6 TCP listener (`[::1]`).
+pub struct AsyncTcpListenerV6 { fd: u32, reactor: ReactorHandle }
+
+impl AsyncTcpListenerV6 {
+    #[partial] #[unconfined]
+    pub fn bind(reactor: ReactorHandle, addr: SocketAddrV6) -> io::Result<AsyncTcpListenerV6> {
+        let fd = create_tcp6_sock()?;
+        let sa = encode_sockaddr_in6(addr, is_linux_kernel());
+        if linux::bind(fd, Some(&sa), 28) < 0 { close_fd(fd); return Err(io::Error::from(io::ErrorKind::Other)); }
+        if linux::listen(fd, 128) < 0 { close_fd(fd); return Err(io::Error::from(io::ErrorKind::Other)); }
+        Ok(AsyncTcpListenerV6 { fd, reactor })
+    }
+    #[partial] #[unconfined]
+    pub fn local_addr(&self) -> io::Result<SocketAddrV6> {
+        let mut ab = [0u8; 128];
+        let mut lb = [128u8, 0, 0, 0];
+        let rc = linux::getsockname(self.fd, &mut ab, &mut lb);
+        if rc < 0 { Err(map_errno(rc)) } else { Ok(decode_sockaddr_in6(&ab)) }
+    }
+    pub fn accept(&self) -> AcceptV6Future<'_> { AcceptV6Future { listener: self } }
+}
+
+impl Drop for AsyncTcpListenerV6 {
+    #[partial] #[unconfined]
+    fn drop(&mut self) { self.reactor.deregister_fd_u32(self.fd); close_fd(self.fd); }
+}
+
+pub struct AcceptV6Future<'a> { listener: &'a AsyncTcpListenerV6 }
+impl<'a> Drop for AcceptV6Future<'a> { fn drop(&mut self) {} }
+
+impl<'a> Future for AcceptV6Future<'a> {
+    type Output = io::Result<(AsyncTcpStreamV6, SocketAddrV6)>;
+
+    #[partial] #[unconfined]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut ab = [0u8; 128];
+        match try_accept_raw(self.listener.fd, &mut ab) {
+            Ok(Some(cfd)) => Poll::Ready(Ok((AsyncTcpStreamV6 { fd: cfd, reactor: self.listener.reactor.clone() }, decode_sockaddr_in6(&ab)))),
+            Ok(None) => {
+                if let Err(e) = self.listener.reactor.register_fd(self.listener.fd, INTEREST_READ, cx.waker().clone()) { return Poll::Ready(Err(e)); }
+                match try_accept_raw(self.listener.fd, &mut ab) {
+                    Ok(Some(cfd)) => Poll::Ready(Ok((AsyncTcpStreamV6 { fd: cfd, reactor: self.listener.reactor.clone() }, decode_sockaddr_in6(&ab)))),
+                    Ok(None) => Poll::Pending,
+                    Err(e) => Poll::Ready(Err(e)),
+                }
+            }
+            Err(e) => Poll::Ready(Err(e)),
+        }
+    }
+
+    #[unconfined] fn finish(pin self) {}
+}
+
+pub struct AsyncTcpStreamV6 { fd: u32, reactor: ReactorHandle }
+
+impl AsyncTcpStreamV6 {
+    #[partial] #[unconfined]
+    pub fn connect(reactor: ReactorHandle, addr: SocketAddrV6) -> io::Result<AsyncTcpStreamV6> {
+        let fd = create_tcp6_sock()?;
+        let sa = encode_sockaddr_in6(addr, is_linux_kernel());
+        let rc = linux::connect(fd, Some(&sa), 28);
+        if rc < 0 && rc != EINPROGRESS && rc != EAGAIN { close_fd(fd); return Err(map_errno(rc)); }
+        Ok(AsyncTcpStreamV6 { fd, reactor })
+    }
+    #[partial] #[unconfined]
+    pub fn shutdown(&self) -> io::Result<()> { shutdown_write(self.fd) }
+}
+
+impl Drop for AsyncTcpStreamV6 {
+    #[partial] #[unconfined]
+    fn drop(&mut self) { self.reactor.deregister_fd_u32(self.fd); close_fd(self.fd); }
+}
+
+impl AsyncRead for AsyncTcpStreamV6 {
+    #[partial] #[unconfined]
+    fn poll_read(&pin mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
+        if buf.is_empty() { return Poll::Ready(Ok(0)); }
+        match try_recv(self.fd, buf) {
+            Ok(Some(n)) => Poll::Ready(Ok(n)),
+            Ok(None) => {
+                if let Err(e) = self.reactor.register_fd(self.fd, INTEREST_READ, cx.waker().clone()) { return Poll::Ready(Err(e)); }
+                match try_recv(self.fd, buf) { Ok(Some(n)) => Poll::Ready(Ok(n)), Ok(None) => Poll::Pending, Err(e) => Poll::Ready(Err(e)) }
+            }
+            Err(e) => Poll::Ready(Err(e)),
+        }
+    }
+}
+
+impl AsyncWrite for AsyncTcpStreamV6 {
+    #[partial] #[unconfined]
+    fn poll_write(&pin mut self, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        if bytes.is_empty() { return Poll::Ready(Ok(0)); }
+        match try_send(self.fd, bytes) {
+            Ok(Some(n)) => Poll::Ready(Ok(n)),
+            Ok(None) => {
+                if let Err(e) = self.reactor.register_fd(self.fd, INTEREST_WRITE, cx.waker().clone()) { return Poll::Ready(Err(e)); }
+                match try_send(self.fd, bytes) { Ok(Some(n)) => Poll::Ready(Ok(n)), Ok(None) => Poll::Pending, Err(e) => Poll::Ready(Err(e)) }
+            }
+            Err(e) => Poll::Ready(Err(e)),
+        }
+    }
+    fn poll_flush(&pin mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(Ok(())) }
+    #[partial] #[unconfined]
+    fn poll_shutdown(&pin mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(shutdown_write(self.fd)) }
+}

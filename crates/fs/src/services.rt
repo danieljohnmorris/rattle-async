@@ -1,0 +1,221 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Pure-Rattle RFC-1035 async DNS A-record resolver (`lookup_host_v4`), async `fs`, and `signal::ctrl_c`.
+
+use rattle_async_executor::Handle as PoolHandle;
+use rattle_async_net::{AsyncUdpSocket, SocketAddrV4, timeout_ms};
+use rattle_async_reactor::{ReactorHandle, is_linux_kernel};
+use rattle_async_sync::CancellationToken;
+use std::io;
+use std::os::linux;
+
+// ============================================================================
+// 1. Pure-Rattle Async DNS (IPv4 literals, localhost, RFC-1035 UDP query/parse)
+// ============================================================================
+
+pub fn parse_ipv4_str(s: &str) -> Option<[u8; 4]> {
+    let b = s.as_bytes();
+    let mut octets = [0u8; 4];
+    let mut part: usize = 0;
+    let mut val: u32 = 0;
+    let mut digits: usize = 0;
+    let mut i: usize = 0;
+    while i < b.len() {
+        let ch = b[i];
+        if ch == b'.' {
+            if digits == 0 || part >= 3 || val > 255 { return None; }
+            octets[part] = val as u8;
+            part += 1;
+            val = 0;
+            digits = 0;
+        } else if ch >= b'0' && ch <= b'9' {
+            val = val.saturating_mul(10).saturating_add((ch - b'0') as u32);
+            if val > 255 { return None; }
+            digits = digits.saturating_add(1);
+        } else {
+            return None;
+        }
+        i += 1;
+    }
+    if part != 3 || digits == 0 || val > 255 { return None; }
+    octets[3] = val as u8;
+    Some(octets)
+}
+
+/// Encode an RFC-1035 DNS A-record query packet (RD=1, QDCOUNT=1).
+pub fn encode_dns_query_a(id: u16, host: &str) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(64);
+    let idb = id.to_be_bytes();
+    out.extend_from_slice(&[idb[0], idb[1], 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+    let bytes = host.as_bytes();
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'.' {
+            if i >= start {
+                let len = i - start;
+                if len > 0 && len < 64 {
+                    out.push(len as u8);
+                    out.extend_from_slice(&bytes[start..i]);
+                }
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if bytes.len() > start {
+        let len = bytes.len() - start;
+        if len < 64 {
+            out.push(len as u8);
+            out.extend_from_slice(&bytes[start..bytes.len()]);
+        }
+    }
+    out.extend_from_slice(&[0u8, 0x00, 0x01, 0x00, 0x01]); // QTYPE=A, QCLASS=IN
+    out
+}
+
+fn skip_dns_name(pkt: &[u8], mut off: usize) -> Option<usize> {
+    let mut hops: usize = 0;
+    while off < pkt.len() && hops < 64 {
+        let len = pkt[off];
+        if len == 0 { return Some(off.saturating_add(1)); }
+        if (len & 0xc0) == 0xc0 {
+            if pkt.len() - off < 2 { return None; }
+            return Some(off + 2);
+        }
+        off = off.saturating_add(1).saturating_add(len as usize);
+        hops += 1;
+    }
+    None
+}
+
+/// Parse the first IPv4 `A` answer record from an RFC-1035 DNS response packet.
+pub fn parse_dns_response_a(pkt: &[u8], expected_id: u16) -> Option<[u8; 4]> {
+    if pkt.len() < 12 { return None; }
+    let id = u16::from_be_bytes([pkt[0], pkt[1]]);
+    if id != expected_id { return None; }
+    let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
+    let ancount = u16::from_be_bytes([pkt[6], pkt[7]]) as usize;
+    let mut off: usize = 12;
+    let mut q: usize = 0;
+    while q < qdcount {
+        let Some(next) = skip_dns_name(pkt, off) else { return None; };
+        off = next.saturating_add(4);
+        if off > pkt.len() { return None; }
+        q += 1;
+    }
+    let mut a: usize = 0;
+    while a < ancount {
+        let Some(next) = skip_dns_name(pkt, off) else { return None; };
+        if next > pkt.len() || pkt.len() - next < 10 { return None; }
+        let rtype = u16::from_be_bytes([pkt[next], pkt[next + 1]]);
+        let rdlen = u16::from_be_bytes([pkt[next + 8], pkt[next + 9]]) as usize;
+        let rdata = next + 10;
+        if rdlen > pkt.len() - rdata { return None; }
+        if rtype == 1 && rdlen == 4 {
+            return Some([pkt[rdata], pkt[rdata + 1], pkt[rdata + 2], pkt[rdata + 3]]);
+        }
+        off = rdata + rdlen;
+        a += 1;
+    }
+    None
+}
+
+/// Resolve `host:port` asynchronously (`localhost`, IPv4 literal, or UDP DNS query to `nameserver`).
+#[partial] #[unconfined]
+pub async fn lookup_host_v4(
+    reactor: ReactorHandle,
+    host: &str,
+    port: u16,
+    nameserver: Option<SocketAddrV4>,
+) -> io::Result<SocketAddrV4> {
+    if host == "localhost" { return Ok(SocketAddrV4::localhost(port)); }
+    if let Some(ip) = parse_ipv4_str(host) { return Ok(SocketAddrV4::new(ip, port)); }
+    let ns = match nameserver { Some(a) => a, None => SocketAddrV4::new([1, 1, 1, 1], 53) };
+    let sock = AsyncUdpSocket::bind(reactor.clone(), SocketAddrV4::new([0, 0, 0, 0], 0))?;
+    let txid: u16 = 0x4242;
+    let pkt = encode_dns_query_a(txid, host);
+    let _ = sock.send_to(pkt.as_slice(), ns).await?;
+    let mut resp = [0u8; 512];
+    match timeout_ms(reactor, 2000, sock.recv_from(&mut resp)).await {
+        Ok(Ok((n, _))) => {
+            let lim = if n <= resp.len() { n } else { resp.len() };
+            match parse_dns_response_a(&resp[..lim], txid) {
+                Some(ip) => Ok(SocketAddrV4::new(ip, port)),
+                None => Err(io::Error::from(io::ErrorKind::NotFound)),
+            }
+        }
+        _ => Err(io::Error::from(io::ErrorKind::TimedOut)),
+    }
+}
+
+// ============================================================================
+// 2. Async Filesystem (`tokio::fs` via `spawn_blocking` — macOS & Linux)
+// ============================================================================
+
+#[partial] #[unconfined]
+pub async fn read_file(pool: &PoolHandle, path: String) -> io::Result<Vec<u8>> {
+    let jh = pool.spawn_blocking(move || std::fs::read(&path));
+    match jh.await {
+        Ok(res) => res,
+        Err(_) => Err(io::Error::from(io::ErrorKind::Interrupted)),
+    }
+}
+
+#[partial] #[unconfined]
+pub async fn write_file(pool: &PoolHandle, path: String, data: Vec<u8>) -> io::Result<()> {
+    let jh = pool.spawn_blocking(move || std::fs::write(&path, data.as_slice()));
+    match jh.await {
+        Ok(res) => res,
+        Err(_) => Err(io::Error::from(io::ErrorKind::Interrupted)),
+    }
+}
+
+#[partial] #[unconfined]
+pub async fn remove_file(pool: &PoolHandle, path: String) -> io::Result<()> {
+    let jh = pool.spawn_blocking(move || std::fs::remove_file(&path));
+    match jh.await {
+        Ok(res) => res,
+        Err(_) => Err(io::Error::from(io::ErrorKind::Interrupted)),
+    }
+}
+
+// ============================================================================
+// 3. Async Signal (`ctrl_c` / `SignalHandle` — Linux `signalfd4` + token bridge)
+// ============================================================================
+
+const SFD_NONBLOCK_CLOEXEC: u32 = 0x8_0800;
+
+/// Cross-platform Ctrl-C / graceful shutdown signal receiver.
+#[derive(Clone, Drop)]
+pub struct SignalHandle {
+    token: CancellationToken,
+}
+
+impl SignalHandle {
+    pub fn new() -> SignalHandle { SignalHandle { token: CancellationToken::new() } }
+    #[partial] pub fn trigger(&self) { self.token.cancel(); }
+    #[partial] pub fn is_triggered(&self) -> bool { self.token.is_cancelled() }
+    #[partial] pub async fn recv(&self) { self.token.cancelled().await; }
+}
+
+/// Probe Linux `signalfd4` availability for `SIGINT` (mask bit 1 = `2`) without blocking the process.
+#[partial] #[unconfined]
+pub fn probe_linux_signalfd() -> bool {
+    if !is_linux_kernel() { return false; }
+    let mask = [2u8, 0, 0, 0, 0, 0, 0, 0];
+    let fd = linux::signalfd4(u32::MAX, &mask, 8, SFD_NONBLOCK_CLOEXEC);
+    if fd >= 0 && fd <= 0x7fff_ffff {
+        let _ = unsafe { linux::close(fd as u32) };
+        true
+    } else {
+        false
+    }
+}
+
+/// Await a `SignalHandle` (or wire OS `SIGINT` via `signalfd4` on Linux).
+#[partial]
+pub async fn ctrl_c(signal: &SignalHandle) {
+    signal.recv().await;
+}

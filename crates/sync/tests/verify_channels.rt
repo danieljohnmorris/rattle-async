@@ -1,0 +1,188 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Standalone `#![total]` AnTT verification target for `v0.4.0` Tokio-parity sync protocols (`RA-030`):
+//!   1. `broadcast` ring sequence & lag detection (`bcast_send`, `bcast_recv`):
+//!      proves slow receivers detect exact `lagged = oldest - rx_cursor` without losing sync.
+//!   2. `watch` monotonic version state machine (`watch_send`, `watch_changed`):
+//!      proves version strictly increases on send and receivers never miss a newer write.
+//!   3. `AsyncRwLock` reader/writer exclusivity (`rw_try_read`, `rw_read_unlock`, `rw_try_write`, `rw_write_unlock`):
+//!      proves `writer == 1` ALWAYS implies `readers == 0` and readers never underflow.
+
+#![total]
+
+struct BcastRing {
+    tail: u32,
+    cap: u32,
+}
+
+struct BcastRecvStep {
+    next_cursor: u32,
+    lagged: u32,
+    status: u8, // 0 = empty, 1 = value, 2 = lagged
+}
+
+fn bcast_send(r: BcastRing) -> BcastRing
+    requires valid { (r.cap > 0) × (r.cap ≤ 1024) × (r.tail < 1000000000) }
+    ensures advanced { (result.tail ≡ r.tail + 1) × (result.cap ≡ r.cap) }
+{
+    let BcastRing { tail, cap } = r;
+    BcastRing { tail: tail + 1, cap }
+}
+
+fn bcast_recv(tail: u32, cap: u32, cursor: u32) -> BcastRecvStep
+    requires valid { (cap > 0) × (cap ≤ 1024) × (cursor ≤ tail) × (tail < 1000000000) }
+    ensures closed { (result.next_cursor ≤ tail) × (result.status ≤ 2) }
+    ensures empty_when_caught_up {
+        (cursor ≡ tail) → (result.status ≡ 0) × (result.next_cursor ≡ cursor) × (result.lagged ≡ 0)
+    }
+    ensures lagged_when_overwritten {
+        (tail - cursor > cap)
+            → (result.status ≡ 2) × (result.lagged ≡ (tail - cap) - cursor) × (result.next_cursor ≡ tail - cap)
+    }
+    ensures delivered_when_in_window {
+        (cursor < tail) × (tail - cursor ≤ cap)
+            → (result.status ≡ 1) × (result.next_cursor ≡ cursor + 1) × (result.lagged ≡ 0)
+    }
+{
+    if cursor == tail {
+        BcastRecvStep { next_cursor: cursor, lagged: 0, status: 0 }
+    } else if tail - cursor > cap {
+        let oldest = tail - cap;
+        BcastRecvStep { next_cursor: oldest, lagged: oldest - cursor, status: 2 }
+    } else {
+        BcastRecvStep { next_cursor: cursor + 1, lagged: 0, status: 1 }
+    }
+}
+
+struct WatchStep {
+    seen: u32,
+    changed: u8,
+}
+
+fn watch_send(ver: u32) -> u32
+    requires bounded { ver < 1000000000 }
+    ensures strictly_monotonic { result ≡ ver + 1 }
+{
+    ver + 1
+}
+
+fn watch_poll(ver: u32, seen: u32) -> WatchStep
+    requires ordered { seen ≤ ver }
+    ensures closed { (result.seen ≤ ver) × (result.changed ≤ 1) }
+    ensures notifies_on_newer { (seen < ver) → (result.changed ≡ 1) × (result.seen ≡ ver) }
+    ensures pending_when_same { (seen ≡ ver) → (result.changed ≡ 0) × (result.seen ≡ seen) }
+{
+    if seen < ver {
+        WatchStep { seen: ver, changed: 1 }
+    } else {
+        WatchStep { seen, changed: 0 }
+    }
+}
+
+struct RwState {
+    readers: u32,
+    writer: u8,
+}
+
+struct RwStep {
+    next: RwState,
+    ok: u8,
+}
+
+fn rw_try_read(s: RwState) -> RwStep
+    requires inv { (s.writer ≤ 1) × (s.writer ≡ 1 → s.readers ≡ 0) × (s.readers < 1000000000) }
+    ensures inv {
+        (result.next.writer ≤ 1)
+            × (result.next.writer ≡ 1 → result.next.readers ≡ 0)
+            × (result.ok ≤ 1)
+    }
+    ensures acquires_when_unwritten {
+        s.writer ≡ 0 → (result.ok ≡ 1) × (result.next.readers ≡ s.readers + 1) × (result.next.writer ≡ 0)
+    }
+    ensures blocks_when_writer_active {
+        s.writer ≡ 1 → (result.ok ≡ 0) × (result.next.readers ≡ 0) × (result.next.writer ≡ 1)
+    }
+{
+    let RwState { readers, writer } = s;
+    if writer == 0 {
+        RwStep { next: RwState { readers: readers + 1, writer: 0 }, ok: 1 }
+    } else {
+        RwStep { next: RwState { readers: 0, writer: 1 }, ok: 0 }
+    }
+}
+
+fn rw_read_unlock(s: RwState) -> RwState
+    requires inv { (s.writer ≡ 0) × (s.readers > 0) }
+    ensures inv { (result.writer ≡ 0) × (result.readers + 1 ≡ s.readers) }
+{
+    let RwState { readers, writer } = s;
+    RwState { readers: readers - 1, writer }
+}
+
+fn rw_try_write(s: RwState) -> RwStep
+    requires inv { (s.writer ≤ 1) × (s.writer ≡ 1 → s.readers ≡ 0) }
+    ensures inv {
+        (result.next.writer ≤ 1)
+            × (result.next.writer ≡ 1 → result.next.readers ≡ 0)
+            × (result.ok ≤ 1)
+    }
+    ensures acquires_only_when_idle {
+        (s.writer ≡ 0) × (s.readers ≡ 0)
+            → (result.ok ≡ 1) × (result.next.writer ≡ 1) × (result.next.readers ≡ 0)
+    }
+    ensures rejects_when_readers_present {
+        (s.readers > 0)
+            → (result.ok ≡ 0) × (result.next.writer ≡ 0) × (result.next.readers ≡ s.readers)
+    }
+{
+    let RwState { readers, writer } = s;
+    if writer == 0 && readers == 0 {
+        RwStep { next: RwState { readers: 0, writer: 1 }, ok: 1 }
+    } else {
+        RwStep { next: RwState { readers, writer }, ok: 0 }
+    }
+}
+
+fn rw_write_unlock(s: RwState) -> RwState
+    requires inv { (s.writer ≡ 1) × (s.readers ≡ 0) }
+    ensures inv { (result.writer ≡ 0) × (result.readers ≡ 0) }
+{
+    let RwState { readers: _, writer: _ } = s;
+    RwState { readers: 0, writer: 0 }
+}
+
+fn main() -> u8
+    ensures ok { result ≡ 0 }
+{
+    let b0 = BcastRing { tail: 0, cap: 2 };
+    let b1 = bcast_send(b0);
+    let b2 = bcast_send(b1);
+    let b3 = bcast_send(b2);
+    let BcastRing { tail: bt, cap: bc } = b3;
+    let BcastRecvStep { next_cursor: c1, lagged: lg, status: st1 } = bcast_recv(bt, bc, 0);
+    let BcastRecvStep { next_cursor: c2, lagged: _, status: st2 } = bcast_recv(bt, bc, c1);
+
+    let v1 = watch_send(0);
+    let WatchStep { seen: s1, changed: ch1 } = watch_poll(v1, 0);
+    let WatchStep { seen: _, changed: ch2 } = watch_poll(v1, s1);
+
+    let rw0 = RwState { readers: 0, writer: 0 };
+    let RwStep { next: rw1, ok: r_ok } = rw_try_read(rw0);
+    let RwStep { next: rw2, ok: w_blocked } = rw_try_write(rw1);
+    let rw3 = rw_read_unlock(rw2);
+    let RwStep { next: rw4, ok: w_ok } = rw_try_write(rw3);
+    let RwStep { next: rw5, ok: r_blocked } = rw_try_read(rw4);
+    let rw6 = rw_write_unlock(rw5);
+    let RwState { readers: end_r, writer: end_w } = rw6;
+
+    if st1 == 2 && lg == 1 && c1 == 1 && st2 == 1 && c2 == 2
+        && ch1 == 1 && ch2 == 0
+        && r_ok == 1 && w_blocked == 0 && w_ok == 1 && r_blocked == 0
+        && end_r == 0 && end_w == 0
+    {
+        0
+    } else {
+        1
+    }
+}

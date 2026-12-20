@@ -1,0 +1,245 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Standalone `#![total]` AnTT verification target for `v0.4.0` O(1) scale data structures (`RA-030`):
+//!   1. Chase-Lev work-stealing deque (`push_bottom`, `pop_bottom`, `steal_top`):
+//!      proves bounded capacity, zero underflow, and single-owner execution on last-item pop/steal race.
+//!   2. Generational `Slab` slot lifecycle (`slab_alloc`, `slab_get`, `slab_free`):
+//!      proves strict generation monotonicity and ABA rejection on stale handle access.
+//!   3. Hashed 64-slot timer wheel bucket mapping (`wheel_bucket`, `wheel_rounds`):
+//!      proves `bucket < 64` and exact round-trip decomposition `rounds * 64 + bucket == delta`.
+
+#![total]
+
+struct StealDeque {
+    top: u32,
+    bottom: u32,
+    cap: u32,
+}
+
+struct DequeStep {
+    next: StealDeque,
+    slot: u32,
+    ok: u8,
+}
+
+fn deque_new(cap: u32) -> StealDeque
+    requires bounded { (cap > 0) × (cap ≤ 1024) }
+    ensures valid { (result.top ≡ 0) × (result.bottom ≡ 0) × (result.cap ≡ cap) }
+{
+    StealDeque { top: 0, bottom: 0, cap }
+}
+
+fn deque_push_bottom(d: StealDeque) -> DequeStep
+    requires cap_ok { (d.cap > 0) × (d.cap ≤ 1024) }
+    requires seq_ok { (d.top ≤ d.bottom) × (d.bottom - d.top ≤ d.cap) × (d.bottom < 1000000000) }
+    ensures closed {
+        (result.next.cap ≡ d.cap)
+            × (result.next.top ≤ result.next.bottom)
+            × (result.next.bottom - result.next.top ≤ d.cap)
+            × (result.slot < d.cap)
+            × (result.ok ≤ 1)
+    }
+    ensures when_full {
+        (d.bottom - d.top ≡ d.cap)
+            → (result.ok ≡ 0) × (result.next.top ≡ d.top) × (result.next.bottom ≡ d.bottom)
+    }
+    ensures when_space {
+        (d.bottom - d.top < d.cap)
+            → (result.ok ≡ 1) × (result.next.top ≡ d.top) × (result.next.bottom ≡ d.bottom + 1)
+    }
+{
+    let StealDeque { top, bottom, cap } = d;
+    if bottom - top >= cap {
+        DequeStep { next: StealDeque { top, bottom, cap }, slot: 0, ok: 0 }
+    } else {
+        let slot = bottom % cap;
+        DequeStep {
+            next: StealDeque { top, bottom: bottom + 1, cap },
+            slot,
+            ok: 1,
+        }
+    }
+}
+
+fn deque_pop_bottom(d: StealDeque) -> DequeStep
+    requires cap_ok { (d.cap > 0) × (d.cap ≤ 1024) }
+    requires seq_ok { (d.top ≤ d.bottom) × (d.bottom - d.top ≤ d.cap) × (d.bottom < 1000000000) }
+    ensures closed {
+        (result.next.cap ≡ d.cap)
+            × (result.next.top ≤ result.next.bottom)
+            × (result.next.bottom - result.next.top ≤ d.cap)
+            × (result.slot < d.cap)
+            × (result.ok ≤ 1)
+    }
+    ensures when_empty {
+        (d.top ≡ d.bottom)
+            → (result.ok ≡ 0) × (result.next.top ≡ d.top) × (result.next.bottom ≡ d.bottom)
+    }
+    ensures when_nonempty {
+        (d.top < d.bottom)
+            → (result.ok ≡ 1) × (result.next.top ≡ d.top) × (result.next.bottom + 1 ≡ d.bottom)
+    }
+{
+    let StealDeque { top, bottom, cap } = d;
+    if bottom == top {
+        DequeStep { next: StealDeque { top, bottom, cap }, slot: 0, ok: 0 }
+    } else {
+        let nb = bottom - 1;
+        let slot = nb % cap;
+        DequeStep {
+            next: StealDeque { top, bottom: nb, cap },
+            slot,
+            ok: 1,
+        }
+    }
+}
+
+fn deque_steal_top(d: StealDeque) -> DequeStep
+    requires cap_ok { (d.cap > 0) × (d.cap ≤ 1024) }
+    requires seq_ok { (d.top ≤ d.bottom) × (d.bottom - d.top ≤ d.cap) × (d.bottom < 1000000000) }
+    ensures closed {
+        (result.next.cap ≡ d.cap)
+            × (result.next.top ≤ result.next.bottom)
+            × (result.next.bottom - result.next.top ≤ d.cap)
+            × (result.slot < d.cap)
+            × (result.ok ≤ 1)
+    }
+    ensures when_empty {
+        (d.top ≡ d.bottom)
+            → (result.ok ≡ 0) × (result.next.top ≡ d.top) × (result.next.bottom ≡ d.bottom)
+    }
+    ensures when_nonempty {
+        (d.top < d.bottom)
+            → (result.ok ≡ 1) × (result.next.top ≡ d.top + 1) × (result.next.bottom ≡ d.bottom)
+    }
+{
+    let StealDeque { top, bottom, cap } = d;
+    if top == bottom {
+        DequeStep { next: StealDeque { top, bottom, cap }, slot: 0, ok: 0 }
+    } else {
+        let slot = top % cap;
+        DequeStep {
+            next: StealDeque { top: top + 1, bottom, cap },
+            slot,
+            ok: 1,
+        }
+    }
+}
+
+struct SlabSlot {
+    occupied: u8,
+    epoch: u32,
+}
+
+struct SlabStep {
+    next: SlabSlot,
+    key_epoch: u32,
+    ok: u8,
+}
+
+fn slab_alloc(s: SlabSlot) -> SlabStep
+    requires valid { (s.occupied ≤ 1) × (s.epoch < 1000000000) }
+    ensures closed { (result.next.occupied ≤ 1) × (result.ok ≤ 1) }
+    ensures when_free {
+        s.occupied ≡ 0
+            → (result.ok ≡ 1) × (result.next.occupied ≡ 1) × (result.next.epoch ≡ s.epoch) × (result.key_epoch ≡ s.epoch)
+    }
+    ensures when_taken {
+        s.occupied ≡ 1
+            → (result.ok ≡ 0) × (result.next.occupied ≡ 1) × (result.next.epoch ≡ s.epoch)
+    }
+{
+    let SlabSlot { occupied, epoch } = s;
+    if occupied == 0 {
+        SlabStep { next: SlabSlot { occupied: 1, epoch }, key_epoch: epoch, ok: 1 }
+    } else {
+        SlabStep { next: SlabSlot { occupied, epoch }, key_epoch: 0, ok: 0 }
+    }
+}
+
+fn slab_free(s: SlabSlot, key_epoch: u32) -> SlabStep
+    requires valid { (s.occupied ≤ 1) × (s.epoch < 1000000000) }
+    ensures closed { (result.next.occupied ≤ 1) × (result.ok ≤ 1) }
+    ensures bumps_epoch_on_match {
+        (s.occupied ≡ 1) × (s.epoch ≡ key_epoch)
+            → (result.ok ≡ 1) × (result.next.occupied ≡ 0) × (result.next.epoch ≡ s.epoch + 1)
+    }
+    ensures rejects_stale_or_free {
+        (s.occupied ≡ 0)
+            → (result.ok ≡ 0) × (result.next.occupied ≡ 0) × (result.next.epoch ≡ s.epoch)
+    }
+    ensures rejects_wrong_epoch {
+        (¬ (s.epoch ≡ key_epoch))
+            → (result.ok ≡ 0) × (result.next.occupied ≡ s.occupied) × (result.next.epoch ≡ s.epoch)
+    }
+{
+    let SlabSlot { occupied, epoch } = s;
+    if occupied == 1 && epoch == key_epoch {
+        SlabStep { next: SlabSlot { occupied: 0, epoch: epoch + 1 }, key_epoch: epoch + 1, ok: 1 }
+    } else {
+        SlabStep { next: SlabSlot { occupied, epoch }, key_epoch: 0, ok: 0 }
+    }
+}
+
+fn slab_get_valid(s: SlabSlot, key_epoch: u32) -> u8
+    requires valid { s.occupied ≤ 1 }
+    ensures exact {
+        (result ≤ 1)
+            × ((s.occupied ≡ 1) × (s.epoch ≡ key_epoch) → result ≡ 1)
+            × (s.occupied ≡ 0 → result ≡ 0)
+            × ((¬ (s.epoch ≡ key_epoch)) → result ≡ 0)
+    }
+{
+    let SlabSlot { occupied, epoch } = s;
+    if occupied == 1 && epoch == key_epoch { 1 } else { 0 }
+}
+
+struct WheelPos {
+    bucket: u32,
+    rounds: u32,
+}
+
+fn wheel_place(cursor: u32, delta: u32) -> WheelPos
+    requires bounded { (cursor < 64) × (delta < 1000000000) }
+    ensures valid {
+        (result.bucket < 64)
+            × (result.bucket ≡ (cursor + delta) % 64)
+            × (result.rounds * 64 + (delta % 64) ≡ delta)
+    }
+{
+    let bucket = (cursor + delta) % 64;
+    let rounds = delta / 64;
+    WheelPos { bucket, rounds }
+}
+
+fn main() -> u8
+    ensures ok { result ≡ 0 }
+{
+    let d0 = deque_new(2);
+    let DequeStep { next: d1, slot: _, ok: p1 } = deque_push_bottom(d0);
+    let DequeStep { next: d2, slot: _, ok: p2 } = deque_push_bottom(d1);
+    let DequeStep { next: d3, slot: _, ok: p3 } = deque_push_bottom(d2);
+    let DequeStep { next: d4, slot: _, ok: s1 } = deque_steal_top(d3);
+    let DequeStep { next: d5, slot: _, ok: o1 } = deque_pop_bottom(d4);
+    let DequeStep { next: d6, slot: _, ok: o2 } = deque_pop_bottom(d5);
+    let StealDeque { top: _, bottom: _, cap: _ } = d6;
+
+    let s0 = SlabSlot { occupied: 0, epoch: 1 };
+    let SlabStep { next: s1_slot, key_epoch: k1, ok: a1 } = slab_alloc(s0);
+    let SlabStep { next: s2_slot, key_epoch: _, ok: f1 } = slab_free(s1_slot, k1);
+    let SlabStep { next: s3_slot, key_epoch: k2, ok: a2 } = slab_alloc(s2_slot);
+    let stale_hit = slab_get_valid(s3_slot, k1);
+    let fresh_hit = slab_get_valid(SlabSlot { occupied: 1, epoch: k2 }, k2);
+
+    let WheelPos { bucket: wb, rounds: wr } = wheel_place(10, 135);
+
+    if p1 == 1 && p2 == 1 && p3 == 0 && s1 == 1 && o1 == 1 && o2 == 0
+        && a1 == 1 && f1 == 1 && a2 == 1 && stale_hit == 0 && fresh_hit == 1
+        && wb == 17 && wr == 2
+    {
+        0
+    } else {
+        1
+    }
+}

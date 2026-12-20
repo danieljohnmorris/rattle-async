@@ -1,0 +1,284 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Unbounded MPSC channel, hierarchical `CancellationToken`, and `TaskTracker`.
+
+use core::future::Future;
+use core::task::{Context, Poll, Waker};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use crate::SendError;
+
+#[derive(Drop)]
+struct UnboundedInner<T> {
+    queue: VecDeque<T>,
+    senders: usize,
+    rx_closed: bool,
+    recv_waker: Option<Waker>,
+}
+
+#[derive(Drop)]
+struct UnboundedShared<T> { state: Mutex<UnboundedInner<T>> }
+
+pub struct UnboundedSender<T> { shared: Arc<UnboundedShared<T>> }
+
+impl<T: Drop> Clone for UnboundedSender<T> {
+    #[partial]
+    fn clone(&self) -> UnboundedSender<T> {
+        let mut g = self.shared.state.lock();
+        g.senders = g.senders.saturating_add(1);
+        g.unlock();
+        UnboundedSender { shared: self.shared.clone() }
+    }
+}
+
+impl<T: Drop> Drop for UnboundedSender<T> {
+    #[partial]
+    fn drop(&mut self) {
+        let mut g = self.shared.state.lock();
+        if g.senders > 0 { g.senders -= 1; }
+        let w = if g.senders == 0 { g.recv_waker.take() } else { None };
+        g.unlock();
+        if let Some(waker) = w { waker.wake(); }
+    }
+}
+
+impl<T: Drop> UnboundedSender<T> {
+    #[partial]
+    pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+        let mut g = self.shared.state.lock();
+        if g.rx_closed { g.unlock(); return Err(SendError(value)); }
+        g.queue.push_back(value);
+        let w = g.recv_waker.take();
+        g.unlock();
+        if let Some(waker) = w { waker.wake(); }
+        Ok(())
+    }
+
+    #[partial]
+    pub fn is_closed(&self) -> bool {
+        let g = self.shared.state.lock();
+        let c = g.rx_closed;
+        g.unlock();
+        c
+    }
+}
+
+pub struct UnboundedReceiver<T> { shared: Arc<UnboundedShared<T>> }
+
+impl<T: Drop> Drop for UnboundedReceiver<T> {
+    #[partial]
+    fn drop(&mut self) {
+        let mut g = self.shared.state.lock();
+        g.rx_closed = true;
+        let old = g.recv_waker.take();
+        g.unlock();
+        drop(old);
+    }
+}
+
+impl<T: Drop> UnboundedReceiver<T> {
+    #[partial]
+    pub fn try_recv(&mut self) -> Option<T> {
+        let mut g = self.shared.state.lock();
+        let v = g.queue.pop_front();
+        g.unlock();
+        v
+    }
+
+    pub fn recv(&mut self) -> UnboundedRecvFuture<'_, T> { UnboundedRecvFuture { receiver: self } }
+}
+
+pub struct UnboundedRecvFuture<'a, T: Drop> { receiver: &'a mut UnboundedReceiver<T> }
+
+impl<'a, T: Drop> Drop for UnboundedRecvFuture<'a, T> { fn drop(&mut self) {} }
+
+impl<'a, T: Drop> Future for UnboundedRecvFuture<'a, T> {
+    type Output = Option<T>;
+
+    #[partial]
+    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Option<T>> {
+        let wc = context.waker().clone();
+        let mut g = self.receiver.shared.state.lock();
+        if let Some(v) = g.queue.pop_front() { g.unlock(); drop(wc); return Poll::Ready(Some(v)); }
+        if g.senders == 0 { g.unlock(); drop(wc); return Poll::Ready(None); }
+        let old = g.recv_waker.replace(wc);
+        g.unlock();
+        drop(old);
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+pub fn unbounded_channel<T: Drop>() -> (UnboundedSender<T>, UnboundedReceiver<T>) {
+    let shared = Arc::new(UnboundedShared {
+        state: Mutex::new(UnboundedInner {
+            queue: VecDeque::new(), senders: 1, rx_closed: false, recv_waker: None,
+        }),
+    });
+    (UnboundedSender { shared: shared.clone() }, UnboundedReceiver { shared })
+}
+
+#[derive(Drop)]
+struct CancelInner { cancelled: bool, waiters: VecDeque<Waker>, children: Vec<Arc<CancelShared>> }
+
+#[derive(Drop)]
+struct CancelShared { state: Mutex<CancelInner> }
+
+#[derive(Clone, Drop)]
+pub struct CancellationToken { shared: Arc<CancelShared> }
+
+impl CancellationToken {
+    pub fn new() -> CancellationToken {
+        CancellationToken {
+            shared: Arc::new(CancelShared {
+                state: Mutex::new(CancelInner {
+                    cancelled: false, waiters: VecDeque::new(), children: Vec::new(),
+                }),
+            }),
+        }
+    }
+
+    #[partial]
+    pub fn is_cancelled(&self) -> bool {
+        let g = self.shared.state.lock();
+        let c = g.cancelled;
+        g.unlock();
+        c
+    }
+
+    #[partial]
+    pub fn cancel(&self) {
+        let mut stack: Vec<Arc<CancelShared>> = Vec::new();
+        stack.push(self.shared.clone());
+        let mut wake_all: Vec<Waker> = Vec::new();
+        while let Some(node) = stack.pop() {
+            let mut g = node.state.lock();
+            if !g.cancelled {
+                g.cancelled = true;
+                let mut ws = core::mem::replace(&mut g.waiters, VecDeque::new());
+                let ch = core::mem::replace(&mut g.children, Vec::new());
+                g.unlock();
+                while let Some(w) = ws.pop_front() { wake_all.push(w); }
+                for c in ch { stack.push(c); }
+            } else {
+                g.unlock();
+            }
+        }
+        for w in wake_all { w.wake(); }
+    }
+
+    #[partial]
+    pub fn child_token(&self) -> CancellationToken {
+        let child = CancellationToken::new();
+        let mut g = self.shared.state.lock();
+        if g.cancelled { g.unlock(); child.cancel(); return child; }
+        g.children.push(child.shared.clone());
+        g.unlock();
+        child
+    }
+
+    pub fn cancelled(&self) -> CancelledFuture<'_> { CancelledFuture { token: self } }
+}
+
+pub struct CancelledFuture<'a> { token: &'a CancellationToken }
+impl<'a> Drop for CancelledFuture<'a> { fn drop(&mut self) {} }
+
+impl<'a> Future for CancelledFuture<'a> {
+    type Output = ();
+
+    #[partial]
+    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<()> {
+        let wc = context.waker().clone();
+        let mut g = self.token.shared.state.lock();
+        if g.cancelled { g.unlock(); drop(wc); return Poll::Ready(()); }
+        g.waiters.push_back(wc);
+        g.unlock();
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+#[derive(Drop)]
+struct TrackerInner { count: usize, closed: bool, waiters: VecDeque<Waker> }
+
+#[derive(Clone, Drop)]
+pub struct TaskTracker { state: Arc<Mutex<TrackerInner>> }
+
+pub struct TaskTrackerToken { tracker: TaskTracker }
+
+impl Drop for TaskTrackerToken {
+    #[partial]
+    fn drop(&mut self) {
+        let mut g = self.tracker.state.lock();
+        if g.count > 0 { g.count -= 1; }
+        let mut ws = if g.closed && g.count == 0 {
+            core::mem::replace(&mut g.waiters, VecDeque::new())
+        } else {
+            VecDeque::new()
+        };
+        g.unlock();
+        while let Some(w) = ws.pop_front() { w.wake(); }
+    }
+}
+
+impl TaskTracker {
+    pub fn new() -> TaskTracker {
+        TaskTracker {
+            state: Arc::new(Mutex::new(TrackerInner { count: 0, closed: false, waiters: VecDeque::new() })),
+        }
+    }
+
+    #[partial]
+    pub fn token(&self) -> TaskTrackerToken {
+        let mut g = self.state.lock();
+        g.count = g.count.saturating_add(1);
+        g.unlock();
+        TaskTrackerToken { tracker: self.clone() }
+    }
+
+    #[partial]
+    pub fn len(&self) -> usize {
+        let g = self.state.lock();
+        let n = g.count;
+        g.unlock();
+        n
+    }
+
+    #[partial]
+    pub fn close(&self) {
+        let mut g = self.state.lock();
+        g.closed = true;
+        let mut ws = if g.count == 0 {
+            core::mem::replace(&mut g.waiters, VecDeque::new())
+        } else {
+            VecDeque::new()
+        };
+        g.unlock();
+        while let Some(w) = ws.pop_front() { w.wake(); }
+    }
+
+    pub fn wait(&self) -> TaskTrackerWaitFuture<'_> { TaskTrackerWaitFuture { tracker: self } }
+}
+
+pub struct TaskTrackerWaitFuture<'a> { tracker: &'a TaskTracker }
+impl<'a> Drop for TaskTrackerWaitFuture<'a> { fn drop(&mut self) {} }
+
+impl<'a> Future for TaskTrackerWaitFuture<'a> {
+    type Output = ();
+
+    #[partial]
+    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<()> {
+        let wc = context.waker().clone();
+        let mut g = self.tracker.state.lock();
+        if g.closed && g.count == 0 { g.unlock(); drop(wc); return Poll::Ready(()); }
+        g.waiters.push_back(wc);
+        g.unlock();
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
