@@ -2,6 +2,21 @@
 
 All notable changes to `rattle-async` are documented in this file.
 
+## [0.7.0] - 2026-12-20
+
+### Security & Hardening
+- **Owned DMA buffers for `LocalIoUring` (`crates/uring`):** Replaced borrowed slices in `LocalIoUring::queue_recv` / `queue_send` with owned `OwnedBuf` transfers held in `in_flight` until CQE arrival (`take_completed_buf`), closing `ring_fd` before freeing buffers on `Drop`, fixing `pending_sqes` error accounting, and waiting for CQEs if the SQ ring is full with `pending == 0`.
+- **Fixed `Notify::notify_one` lost wakeup (`crates/sync`):** Fixed a concurrency bug caught during Round-2 adversarial review where `notify_one()` woke an already-parked waiter without granting it a permit; switched `permits` to a counted handover (still coalescing stored unconsumed permits to 1 when no waiters exist) with regression coverage in `tests/test_hardening.rt`.
+- **Fixed `IoUringReactor::poll_once` wake re-arm guard (`crates/uring`):** Added `&& !arm_wake` to the early-return check so `wake_efd` can never remain permanently unarmed while `wake_armed == true`.
+- **Safe TCP split fd handling (`crates/net`):** Changed `SharedTcpFd.fd` to `Option<u32>` so fd `0` can never be closed accidentally.
+- **Epoll stride buffer sizing (`crates/reactor`):** Sized `EpollReactor::poll_once` buffer to 768 bytes when `event_stride == 16`.
+- **Adversarial audit ledger:** Added [`docs/security-audit-deepseek.md`](docs/security-audit-deepseek.md) documenting all Round-1 and Round-2 findings, fixes, and filtered false positives.
+
+### Added
+- **Hardened RFC 1035 async DNS (`crates/dns`):** Added bounded CNAME chain chasing (`<= 8` hops, proved in `verify_dns.rt` with a 4th negative mutation -> `22/22` non-dead negative mutations across 7 AnTT kernels), AAAA skipping, RFC 1035 `TC=1` automatic TCP DNS fallback, source-IP/port validation, and splitmix64 `random_txid()` fallback (stock Rattle `0.1.0` compatible with zero `static AtomicU64`).
+- **Hardening stress suite (`tests/test_hardening.rt`):** 10,000-timer insert/cancel storm, 32-peer abrupt disconnect storm, 200-connection `SimCluster` chaos (25% drops + mid-flight partition/heal + crash/restart), and `Notify::notify_one` parked-waiter regression.
+- **Redesigned documentation:** Rewrote `README.md` and `site/` in a clean, understated developer-docs layout; moved deep proof and comparison tables to `docs/proofs.md` and `docs/comparisons.md`.
+
 ## [0.6.0] - 2026-12-20
 
 ### Added

@@ -3,33 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>rattle-async v0.6.0 — Formally Verified 6-Mode Async Runtime for Rattle</title>
-  <meta name="description" content="Pure-Rattle, zero-C, AnTT-verified 6-mode async runtime with inline same-thread reactor parking, lock-free deque, LocalIoUring, and SimCluster.">
-  <meta property="og:title" content="rattle-async v0.6.0">
-  <meta property="og:description" content="6-mode, inline-reactor, formally verified async runtime for Rattle.">
+  <title>rattle-async — Async Runtime for Rattle</title>
+  <meta name="description" content="Pure-Rattle async runtime with inline OS reactors, deterministic network simulation, and seven AnTT-verified kernels.">
+  <meta property="og:title" content="rattle-async">
+  <meta property="og:description" content="Pure-Rattle async runtime with inline OS reactors, SimCluster, and AnTT-verified concurrency kernels.">
   <meta property="og:image" content="https://danieljohnmorris.github.io/rattle-async/assets/social-preview.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="stack-bar">
-    <div class="stack-bar-inner">
-      <span class="stack-brand">Rattle Verified Stack</span>
-      <nav class="stack-links" aria-label="Rattle Verified Stack">
-        <a href="https://danieljohnmorris.github.io/rattle-async/" class="active">rattle-async</a>
-        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://maraca.dev">maraca.dev</a>
-      </nav>
-    </div>
-  </div>
-
   <header class="site-header">
     <div class="header-inner">
       <a class="logo" href="index.html">
         <span>rattle-async</span>
-        <span class="logo-ver">v0.6.0</span>
+        <span class="logo-ver">0.7.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="index.html" class="current">Overview</a>
@@ -37,7 +26,9 @@
         <a href="from-tokio.html">From Tokio</a>
         <a href="architecture.html">Architecture</a>
         <a href="benchmarks.html">Benchmarks</a>
-        <a href="https://github.com/danieljohnmorris/rattle-async" class="nav-cta">GitHub</a>
+        <span class="nav-sep" aria-hidden="true"></span>
+        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
       </nav>
     </div>
   </header>
@@ -46,96 +37,91 @@
     <section class="hero">
       <div class="container hero-grid">
         <div>
-          <h1>Async networking in Rattle, proved in AnTT.</h1>
-          <p class="lead">
-            A pure-Rattle, zero-C async runtime pairing Tokio ergonomics with inline same-thread reactor parking,
-            a lock-free atomic worker deque, ring-per-thread <code>LocalIoUring</code>, built-in
-            <code>SimCluster</code> fault simulation, and 6 AnTT-verified kernels executed directly in production code.
+          <h1>Async networking in Rattle, verified in AnTT.</h1>
+          <p class="hero-sub">
+            Native OS reactors, six execution modes, deterministic fault simulation, and seven proved concurrency kernels with zero C dependencies.
           </p>
           <div class="hero-actions">
             <div class="install-cmd">
               <span>$ maraca add rattle_async</span>
               <button type="button" data-copy="maraca add rattle_async">Copy</button>
             </div>
-            <a class="btn-secondary" href="tutorial.html">Tutorial</a>
-            <a class="btn-secondary" href="benchmarks.html">Benchmarks</a>
+            <div class="hero-btns">
+              <a class="btn-primary" href="tutorial.html">Get started</a>
+              <a class="btn-secondary" href="benchmarks.html">Benchmarks</a>
+            </div>
           </div>
         </div>
 
-        <ul class="ledger" aria-label="Verification and architecture facts">
-          <li>
-            <span class="ledger-key">AnTT Proofs</span>
-            <span class="ledger-val"><strong>6 kernels · 21/21 verdicts</strong> · 0 axioms · 0 holes · 18 negative mutations rejected</span>
-          </li>
-          <li>
-            <span class="ledger-key">maraca.dev</span>
-            <span class="ledger-val"><strong>13/13 base crates VERIFIED: yes</strong> on stock Rattle 0.1.0 (each ≤ 991 LOC)</span>
-          </li>
-          <li>
-            <span class="ledger-key">Safety Rules</span>
-            <span class="ledger-val">Zero C · zero <code>unsafe</code> pinning (native <code>pin</code>) · zero <code>Waker::from_raw</code></span>
-          </li>
-          <li>
-            <span class="ledger-key">6 Modes</span>
-            <span class="ledger-val"><code>CurrentThread</code> · <code>LocalSet</code> · <code>MultiThread</code> · <code>ThreadPerCore</code> · <code>LocalIoUring</code> · <code>SimCluster</code></span>
-          </li>
-          <li>
-            <span class="ledger-key">Targets</span>
-            <span class="ledger-val"><code>arm64-macos</code> (Inline Kqueue) · <code>aarch64-linux</code> (0 LSE, <code>FROM scratch</code>) · <code>x86_64-linux</code></span>
-          </li>
-        </ul>
-      </div>
-    </section>
-
-    <div class="container">
-      <h2>One builder, all six execution models</h2>
-      <p class="lead">Switch between single-thread inline parking, work-stealing multi-thread, share-nothing per-core, ring-per-thread <code>io_uring</code>, and deterministic virtual-network simulation without rewriting application tasks.</p>
-
-      <div class="code-tabs">
-        <div class="tab-bar" role="tablist">
-          <button class="tab-btn" role="tab" aria-selected="true" data-tab="mt">MultiThread (Inline Driver)</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="tpc">ThreadPerCore (SO_REUSEPORT)</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="uring">LocalIoUring (Linux)</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="sim">SimCluster (Fault Lab)</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="metrics">Metrics &amp; TaskDump</button>
-        </div>
-
-        <div class="tab-panel active" data-panel="mt">
-<pre>use rattle_async::io::{read_exact, write_all};
-use rattle_async::net::SocketAddrV4;
-use rattle_async::RuntimeBuilder;
-
-#[partial] #[unconfined]
-fn main() -> u8 {
-    // Zero background reactor thread: idle workers drive Kqueue/Epoll inline via driver_lock.
-    let Ok(rt) = RuntimeBuilder::new_multi_thread()
-        .worker_threads(4)
-        .max_blocking_threads(8)
-        .event_interval(61)
-        .lifo_slot(true)
-        .build() else { return 1; };
-
-    rt.block_on_with(|h| async move {
-        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(8080)) else { return; };
-        while let Ok((mut stream, _peer)) = listener.accept().await {
-            let _ = h.spawn_named("echo-conn", async move {
-                let mut buf = [0u8; 64];
-                if read_exact(&amp;pin mut stream, &amp;mut buf).await.is_ok() {
-                    let _ = write_all(&amp;pin mut stream, &amp;buf).await;
-                }
-            });
-        }
-    });
-    0
-}</pre>
-        </div>
-
-        <div class="tab-panel" data-panel="tpc">
+        <div class="code-box">
+          <div class="code-box-head">
+            <span>examples/tcp_echo/src/main.rt</span>
+            <span>multi-thread inline driver</span>
+          </div>
 <pre>use rattle_async::io::{read, write_all};
 use rattle_async::net::SocketAddrV4;
 use rattle_async::RuntimeBuilder;
 
-// 4 share-nothing OS threads: 1 inline reactor + 1 LocalRuntime per core, 0 cross-core locks.
+#[partial]
+#[unconfined]
+fn main() -&gt; u8 {
+    let Ok(rt) = RuntimeBuilder::new_multi_thread()
+        .worker_threads(4)
+        .max_blocking_threads(16)
+        .build() else { return 1; };
+
+    rt.block_on_with(|h| async move {
+        let addr = SocketAddrV4::localhost(8080);
+        let Ok(l) = h.tcp_bind(addr) else { return 1; };
+        while let Ok((mut s, _)) = l.accept().await {
+            let _ = h.spawn_named("echo", async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = read(&amp;pin mut s, &amp;mut buf).await {
+                    if n == 0 { break; }
+                    let r = write_all(&amp;pin mut s, &amp;buf[..n]).await;
+                    if r.is_err() { break; }
+                }
+            });
+        }
+        0
+    })
+}</pre>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <div class="feature-grid">
+        <div>
+          <h3>Inline OS reactors</h3>
+          <p><code>kqueue</code> on macOS and <code>epoll</code> or <code>io_uring</code> on Linux park directly on worker threads with zero dedicated reactor thread.</p>
+        </div>
+        <div>
+          <h3>Deterministic fault testing</h3>
+          <p><code>SimRuntime</code> and <code>SimCluster</code> run multi-host TCP topologies with seeded latency, packet drops, partitions, and crashes in milliseconds.</p>
+        </div>
+        <div>
+          <h3>Direct proof-to-code laws</h3>
+          <p>Seven <code>#![total]</code> AnTT kernels prove lifecycle, sync, channel, slab, scheduler, DMA, and DNS invariants with zero axioms and zero holes.</p>
+        </div>
+      </div>
+
+      <h2>Six execution modes under one builder</h2>
+      <p>Switch between single-thread inline parking, work-stealing, share-nothing thread-per-core, Linux <code>io_uring</code>, and deterministic simulation without changing task code.</p>
+
+      <div class="code-tabs">
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn" role="tab" aria-selected="true" data-tab="tpc">ThreadPerCore</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="uring">LocalIoUring</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="sim">SimCluster</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="dns">Async DNS</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="metrics">Metrics &amp; TaskDump</button>
+        </div>
+        <div class="tab-panel active" data-panel="tpc">
+<pre>use rattle_async::io::{read, write_all};
+use rattle_async::net::SocketAddrV4;
+use rattle_async::RuntimeBuilder;
+
 RuntimeBuilder::new_thread_per_core(4).run(|_core_id, h| async move {
     let Ok(listener) = h.tcp_bind_reuseport(SocketAddrV4::localhost(8080)) else { return; };
     while let Ok((mut sock, _)) = listener.accept().await {
@@ -148,11 +134,10 @@ RuntimeBuilder::new_thread_per_core(4).run(|_core_id, h| async move {
     }
 });</pre>
         </div>
-
         <div class="tab-panel" data-panel="uring">
 <pre>use rattle_async_uring::run_thread_per_core_uring;
 
-// Ring-per-thread !Send LocalIoUring: ZERO Mutex, ZERO eventfd, batched io_uring_enter.
+// Single-thread !Send LocalIoUring per core: zero Mutex, zero eventfd, owned DMA buffers.
 run_thread_per_core_uring(4, 256, |_core_id, res| {
     let Ok(mut ring) = res else { return; };
     let mut cqes = Vec::with_capacity(64);
@@ -161,12 +146,9 @@ run_thread_per_core_uring(4, 256, |_core_id, res| {
     let _ = ring.submit_and_wait(64, &amp;mut cqes);
 });</pre>
         </div>
-
         <div class="tab-panel" data-panel="sim">
-<pre>use rattle_async::io::{read_exact, write_all};
-use rattle_async::RuntimeBuilder;
+<pre>use rattle_async::RuntimeBuilder;
 
-// Deterministic multi-host virtual TCP network: partitions, jitter, drops, host crashes in &lt;2ms wall time.
 let cluster = RuntimeBuilder::new_sim_cluster(0xdead_beef_42).build_sim_cluster();
 cluster.block_on_with(|c| async move {
     c.add_host("client");
@@ -174,13 +156,16 @@ cluster.block_on_with(|c| async move {
     c.set_latency_ms(3, 12);
     c.set_drop_rate_pct(25);
     c.partition("client", "server");
-    // ... same seed produces bit-for-bit identical trace_hash on every run!
+    // Same seed produces bit-for-bit identical trace_hash on every run.
 });</pre>
         </div>
-
+        <div class="tab-panel" data-panel="dns">
+<pre>// Pure-Rattle RFC 1035 async DNS with CNAME chaining (&lt;= 8 hops) and TC=1 TCP fallback.
+let ip = h.lookup_ipv4("api.github.com").await?;
+let stream = h.tcp_connect_host("example.com", 443).await?;</pre>
+        </div>
         <div class="tab-panel" data-panel="metrics">
-<pre>// Built-in lock-free RuntimeMetrics &amp; live TaskDump — no external tokio-console daemon required.
-let snap = h.metrics().snapshot();
+<pre>let snap = h.metrics().snapshot();
 println!(
     "workers={} polls={} lt_100us={} steals={} lifo_hits={} wakeups={}",
     snap.num_workers, snap.polls_total, snap.bucket_lt_100us,
@@ -190,69 +175,21 @@ println!("{}", h.format_task_dump());</pre>
         </div>
       </div>
 
-      <h2>Architecture at a glance</h2>
-      <div class="diagram-frame">
-        <img src="assets/banner.svg" alt="rattle-async v0.6.0 layered architecture diagram showing RuntimeBuilder, executor, sync, sim, uring, reactor, and AnTT-proved rattle_async_core">
-        <div class="diagram-caption">All 13 crates stay strictly ≤ 991 LOC with plain <code>.rt</code> roots; <code>rattle_async_core::laws</code> is proved in AnTT and called directly by live runtime crates.</div>
-      </div>
-
-      <h2>Formal proof ledger (0 axioms, 0 holes)</h2>
-      <p>Every proved kernel is checked across all three targets (<code>arm64-macos</code>, <code>aarch64-linux</code>, <code>x86_64-linux</code>) and guarded by automated negative mutation tests verifying that breaking any invariant causes AnTT to reject the build with zero binary emitted.</p>
-
+      <h2>Formal proof summary</h2>
+      <p>All seven <code>#![total]</code> AnTT kernels pass <code>rattle theorem</code> and <code>rattle verdict</code> across <code>arm64-macos</code>, <code>aarch64-linux</code> (<code>FROM scratch</code>, zero LSE opcodes), and <code>x86_64-linux</code>, with 22/22 negative invariant mutations rejected.</p>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr>
-              <th>AnTT Kernel</th>
-              <th>Proved Properties</th>
-              <th>Live Runtime Wiring</th>
-              <th class="num">Verdicts</th>
-              <th class="num">Neg Mutations</th>
-            </tr>
+            <tr><th>Kernel</th><th>Proved properties</th><th class="num">Verdicts</th><th class="num">Neg tests</th></tr>
           </thead>
           <tbody>
-            <tr>
-              <td><code>verify_core.rt</code></td>
-              <td>6-state task lifecycle (single-poller exclusivity, no lost wakeups, terminal finality), ring &amp; timer wheel math</td>
-              <td><code>waker.rt</code>, <code>sync/lib.rt</code>, <code>timers.rt</code></td>
-              <td class="num"><span class="badge-ok">3/3 PASS</span></td>
-              <td class="num">3/3 rejected</td>
-            </tr>
-            <tr>
-              <td><code>verify_sync.rt</code></td>
-              <td>Oneshot single-delivery, MPSC FIFO/close invariants, Semaphore permit conservation, Notify broadcast epoch</td>
-              <td><code>crates/sync</code></td>
-              <td class="num"><span class="badge-ok">3/3 PASS</span></td>
-              <td class="num">3/3 rejected</td>
-            </tr>
-            <tr>
-              <td><code>verify_uring.rt</code></td>
-              <td>4-state <code>io_uring</code> in-flight DMA ownership: cancelling a future never frees buffer before kernel CQE</td>
-              <td><code>crates/uring/src/lib.rt</code></td>
-              <td class="num"><span class="badge-ok">3/3 PASS</span></td>
-              <td class="num">3/3 rejected</td>
-            </tr>
-            <tr>
-              <td><code>verify_scale.rt</code></td>
-              <td>Generational slab ABA epoch safety, 64-slot hashed timer wheel placement, bounded deque invariants</td>
-              <td><code>crates/reactor/src/slab.rt</code></td>
-              <td class="num"><span class="badge-ok">3/3 PASS</span></td>
-              <td class="num">3/3 rejected</td>
-            </tr>
-            <tr>
-              <td><code>verify_channels.rt</code></td>
-              <td>Broadcast lag &amp; cursor wraparound, watch version monotonicity, AsyncRwLock writer/reader exclusivity</td>
-              <td><code>crates/channels/src/lib.rt</code></td>
-              <td class="num"><span class="badge-ok">3/3 PASS</span></td>
-              <td class="num">3/3 rejected</td>
-            </tr>
-            <tr>
-              <td><code>verify_laws.rt</code></td>
-              <td>LIFO starvation cap (≤3), half-steal task conservation, blocking pool permit cap, CoopBudget=128 termination</td>
-              <td><code>pool.rt</code>, <code>blocking.rt</code>, <code>tcp.rt</code></td>
-              <td class="num"><span class="badge-ok">3/3 PASS</span></td>
-              <td class="num">3/3 rejected</td>
-            </tr>
+            <tr><td><code>verify_core.rt</code></td><td>6-state task lifecycle, ring buffer wraparound, timer wheel math</td><td class="num">3/3</td><td class="num">3/3</td></tr>
+            <tr><td><code>verify_sync.rt</code></td><td><code>oneshot</code> single delivery, bounded <code>mpsc</code> FIFO/close, <code>Semaphore</code> permits, <code>Notify</code> epoch</td><td class="num">3/3</td><td class="num">3/3</td></tr>
+            <tr><td><code>verify_uring.rt</code></td><td>4-state <code>io_uring</code> in-flight DMA buffer ownership on cancel/CQE</td><td class="num">3/3</td><td class="num">3/3</td></tr>
+            <tr><td><code>verify_scale.rt</code></td><td>Generational <code>Slab</code> ABA epoch safety, 64-slot wheel placement, deque bounds</td><td class="num">3/3</td><td class="num">3/3</td></tr>
+            <tr><td><code>verify_channels.rt</code></td><td><code>broadcast</code> lag/wraparound, <code>watch</code> monotonicity, <code>AsyncRwLock</code> exclusivity</td><td class="num">3/3</td><td class="num">3/3</td></tr>
+            <tr><td><code>verify_runtime_laws.rt</code></td><td>LIFO starvation cap (&lt;= 3), half-steal conservation, blocking pool cap, coop budget (128)</td><td class="num">3/3</td><td class="num">3/3</td></tr>
+            <tr><td><code>verify_dns.rt</code></td><td>RFC 1035 compression pointer termination, label/QNAME/RDLENGTH bounds, TXID match, CNAME hops (&lt;= 8)</td><td class="num">3/3</td><td class="num">4/4</td></tr>
           </tbody>
         </table>
       </div>
@@ -261,11 +198,14 @@ println!("{}", h.format_task_dump());</pre>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <div><strong>rattle-async v0.6.0</strong> · Apache-2.0 · Part of the Rattle Verified Stack</div>
-      <div class="footer-stack">
-        <a href="https://danieljohnmorris.github.io/rattle-async/">rattle-async</a>
+      <div>rattle-async 0.7.0 · Apache-2.0</div>
+      <div class="footer-links">
+        <a href="tutorial.html">Tutorial</a>
+        <a href="from-tokio.html">From Tokio</a>
+        <a href="architecture.html">Architecture</a>
+        <a href="benchmarks.html">Benchmarks</a>
         <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/SECURITY.md">Security &amp; Proof Boundary</a>
+        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
       </div>
     </div>
   </footer>

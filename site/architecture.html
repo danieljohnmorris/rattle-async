@@ -3,97 +3,71 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Architecture &amp; Proofs — rattle-async v0.6.0</title>
+  <title>Architecture — rattle-async</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="stack-bar">
-    <div class="stack-bar-inner">
-      <span class="stack-brand">Rattle Verified Stack</span>
-      <nav class="stack-links">
-        <a href="https://danieljohnmorris.github.io/rattle-async/" class="active">rattle-async</a>
-        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://maraca.dev">maraca.dev</a>
-      </nav>
-    </div>
-  </div>
   <header class="site-header">
     <div class="header-inner">
-      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">v0.6.0</span></a>
-      <nav class="nav-links">
+      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">0.7.0</span></a>
+      <nav class="nav-links" aria-label="Primary">
         <a href="index.html">Overview</a>
         <a href="tutorial.html">Tutorial</a>
         <a href="from-tokio.html">From Tokio</a>
         <a href="architecture.html" class="current">Architecture</a>
         <a href="benchmarks.html">Benchmarks</a>
-        <a href="https://github.com/danieljohnmorris/rattle-async" class="nav-cta">GitHub</a>
+        <span class="nav-sep" aria-hidden="true"></span>
+        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
       </nav>
     </div>
   </header>
 
-  <main class="container prose">
-    <section class="hero">
-      <h1>Inside the v0.6.0 inline, lock-free engine</h1>
-      <p class="lead">Thirteen focused crates (each ≤ 991 LOC), zero background reactor threads, direct proof-to-code transitions, and an explicit formal verification boundary.</p>
-    </section>
+  <main class="container doc-page">
+    <h1>Architecture and workspace layout</h1>
+    <p>Every crate in <code>rattle-async</code> uses a plain <code>.rt</code> root, stays at or under <code>1,000 LOC</code>, and contains zero C code and zero <code>unsafe</code> pinning. All 13 base crates compile on stock Rattle <code>0.1.0</code> and publish to <code>maraca.dev</code>; Linux <code>io_uring</code> lives in a decoupled 14th crate (<code>rattle_async_uring</code>) wired through <code>CustomReactorBackend</code>.</p>
 
-    <h2>Inline same-thread reactor parking (0 background threads)</h2>
-    <p>Prior to <code>v0.6.0</code>, every runtime spawned a dedicated background OS thread looping on <code>epoll_wait</code> or <code>kevent</code>. In <code>v0.6.0</code>, <code>Reactor::new_inline()</code> spawns zero background threads:</p>
-    <ul>
-      <li><strong><code>LocalRuntime</code> &amp; <code>ThreadPerCore</code>:</strong> Runs on exactly 1 OS thread per core. When the local run queue empties, the thread sets <code>ReadyQueue::parked = true</code> (<code>SeqCst</code>), re-checks readiness, and calls <code>reactor.poll_once(50)</code> directly. Any cross-thread waker sees <code>parked == true</code> and writes the self-pipe/eventfd via <code>ParkWaker</code>.</li>
-      <li><strong><code>MultiThreadRuntime</code>:</strong> Idle workers race on a single atomic <code>driver_lock</code>. The winner parks inside <code>IoDriver::poll_once(50)</code>; siblings park on the scheduler condvar. Busy workers run a non-blocking <code>poll_once(0)</code> every <code>event_interval</code> (61) ticks so I/O and timers are never starved.</li>
-    </ul>
-
-    <h2>Lock-free Vyukov worker deque &amp; <code>num_searching</code></h2>
-    <p>Each worker owns a bounded 256-slot sequence-numbered <code>WorkerRing&lt;Arc&lt;PoolTask&gt;&gt;</code> plus a private LIFO slot. Empty-queue checks inspect only atomics (zero mutexes). Batch half-stealing invokes the AnTT-proved <code>rattle_async_core::laws::steal_half</code> function directly, while <code>num_searching ≤ (workers + 1) / 2</code> prevents cross-worker thundering-herd wakeups.</p>
-
-    <h2>Direct proof-to-code wiring</h2>
-    <p>Instead of maintaining parallel proof models that can drift from runtime code, <code>crates/core/src/laws.rt</code> exports pure <code>#![total]</code> functions checked by AnTT and invoked directly on live runtime paths:</p>
-    <ul>
-      <li><code>lifo_step(has_lifo, streak, fifo_nonempty)</code> → called in <code>crates/executor/src/pool.rt</code> (proves ≤3 consecutive LIFO polls).</li>
-      <li><code>steal_half(victim_len, thief_len, cap)</code> → called in <code>crates/executor/src/pool.rt</code> (proves task count conservation).</li>
-      <li><code>coop_consume(remaining)</code> → called in <code>MpscReceiver</code>, <code>UnboundedReceiver</code>, <code>BroadcastReceiver</code>, <code>AsyncTcpStream</code>, and <code>CoopBudget</code>.</li>
-      <li><code>broadcast_lag(cursor, tail, cap)</code> → called in <code>BroadcastReceiver::recv</code>.</li>
-      <li><code>slab_slot_valid(occupied, slot_epoch, key_epoch)</code> → called in <code>crates/reactor/src/slab.rt</code>.</li>
-      <li><code>uring_op_on_drop</code> / <code>uring_op_on_cqe</code> → called in <code>crates/uring/src/lib.rt</code> (proves zero use-after-free on cancelled in-flight DMA buffers).</li>
-    </ul>
-
-    <h2>Workspace crate map (all ≤ 1,000 LOC)</h2>
+    <h2>Workspace crates</h2>
     <div class="table-wrap">
       <table>
         <thead>
-          <tr><th>Crate</th><th>Role</th><th class="num">LOC</th><th>maraca.dev</th></tr>
+          <tr><th>Crate</th><th>Role</th><th class="num">LOC</th></tr>
         </thead>
         <tbody>
-          <tr><td><code>rattle_async_core</code></td><td>Zero-OS-dep traits, native-<code>pin</code> combinators, proved <code>lifecycle</code>/<code>ring</code>/<code>wheel</code>/<code>laws</code></td><td class="num">915</td><td><span class="badge-ok">VERIFIED</span></td></tr>
-          <tr><td><code>rattle_async_sync</code></td><td><code>oneshot</code>, bounded &amp; unbounded <code>mpsc</code>, <code>Notify</code>, <code>Semaphore</code>, <code>CancellationToken</code>, <code>TaskTracker</code></td><td class="num">968</td><td><span class="badge-ok">VERIFIED</span></td></tr>
-          <tr><td><code>rattle_async_channels</code></td><td><code>broadcast</code>, <code>watch</code>, <code>AsyncMutex</code>, <code>AsyncRwLock</code>, <code>Barrier</code></td><td class="num">627</td><td><span class="badge-ok">VERIFIED</span></td></tr>
-          <tr><td><code>rattle_async_metrics</code></td><td><code>RuntimeMetrics</code>, <code>TaskRegistry</code>, reusable <code>BlockingPool</code>, lock-free <code>WorkerRing</code>, <code>CoopBudget</code></td><td class="num">689</td><td><span class="badge-ok">VERIFIED</span></td></tr>
-          <tr><td><code>rattle_async_executor</code></td><td><code>CurrentThreadRuntime</code>, <code>LocalSet</code>, <code>MultiThreadRuntime</code>, <code>JoinSet</code>, 1-word <code>Task</code> wakers</td><td class="num">982</td><td><span class="badge-ok">VERIFIED</span></td></tr>
-          <tr><td><code>rattle_async_reactor</code></td><td>Inline &amp; background <code>EpollReactor</code>, <code>KqueueReactor</code>, <code>PollReactor</code>, 64-slot wheel, <code>Slab</code></td><td class="num">991</td><td><span class="badge-ok">VERIFIED</span></td></tr>
-          <tr><td><code>rattle_async_io</code></td><td><code>BufReader</code>, <code>BufWriter</code>, <code>copy</code>, <code>copy_bidirectional</code>, <code>LengthDelimitedCodec</code></td><td class="num">449</td><td><span class="badge-ok">VERIFIED</span></td></tr>
-          <tr><td><code>rattle_async_net</code></td><td><code>AsyncTcpListener</code> (<code>SO_REUSEPORT</code>), <code>AsyncTcpStream</code> (<code>into_split</code>), <code>AsyncUdpSocket</code>, timers</td><td class="num">985</td><td><span class="badge-ok">VERIFIED</span></td></tr>
-          <tr><td><code>rattle_async_fs</code></td><td>IPv6 TCP, Unix domain sockets, async file I/O, DNS A codec, <code>ctrl_c</code></td><td class="num">563</td><td><span class="badge-ok">VERIFIED</span></td></tr>
-          <tr><td><code>rattle_async_sim</code></td><td><code>SimRuntime</code> deterministic virtual clock &amp; seeded scheduler</td><td class="num">456</td><td><span class="badge-ok">VERIFIED</span></td></tr>
-          <tr><td><code>rattle_async_sim_net</code></td><td><code>SimCluster</code> multi-host virtual TCP, partitions, drops, crashes, bit-for-bit <code>trace_hash</code></td><td class="num">666</td><td><span class="badge-ok">VERIFIED</span></td></tr>
-          <tr><td><code>rattle_async</code></td><td>Batteries-included Tokio-familiar umbrella crate + unified 6-mode <code>RuntimeBuilder</code></td><td class="num">480</td><td><span class="badge-ok">VERIFIED</span></td></tr>
-          <tr><td><code>rattle_async_uring</code></td><td>Decoupled Linux <code>io_uring</code> reactor + lock-free ring-per-thread <code>LocalIoUring</code> (<code>xymoxy/rattle#5</code>)</td><td class="num">975</td><td><span class="badge-accent">Optional Linux</span></td></tr>
+          <tr><td><code>rattle_async_core</code></td><td>Zero-OS-dep traits (<code>AsyncRead</code>, <code>AsyncWrite</code>, <code>Stream</code>, <code>OwnedRead</code>, <code>OwnedWrite</code>), combinators, and <code>#![total]</code> AnTT-proved laws</td><td class="num">915</td></tr>
+          <tr><td><code>rattle_async_sync</code></td><td><code>oneshot</code>, bounded <code>mpsc</code>, <code>unbounded</code>, <code>Notify</code>, <code>Semaphore</code></td><td class="num">968</td></tr>
+          <tr><td><code>rattle_async_channels</code></td><td><code>broadcast</code>, <code>watch</code>, <code>AsyncMutex</code>, <code>AsyncRwLock</code>, <code>Barrier</code></td><td class="num">627</td></tr>
+          <tr><td><code>rattle_async_metrics</code></td><td>Lock-free atomic <code>RuntimeMetrics</code>, poll-latency histograms, and <code>TaskDump</code></td><td class="num">677</td></tr>
+          <tr><td><code>rattle_async_executor</code></td><td><code>CurrentThread</code>, <code>LocalSet</code>, work-stealing <code>MultiThread</code> (Vyukov deque + LIFO slot), bounded <code>BlockingPool</code></td><td class="num">983</td></tr>
+          <tr><td><code>rattle_async_sim</code></td><td><code>SimRuntime</code> deterministic virtual clock and seeded task scheduler</td><td class="num">456</td></tr>
+          <tr><td><code>rattle_async_sim_net</code></td><td><code>SimCluster</code> virtual multi-host TCP with latency, packet drops, partitions, crashes, and strict FIFO chunks</td><td class="num">699</td></tr>
+          <tr><td><code>rattle_async_io</code></td><td><code>BufReader</code>, <code>BufWriter</code>, <code>copy_bidirectional</code>, <code>LengthDelimitedCodec</code></td><td class="num">449</td></tr>
+          <tr><td><code>rattle_async_reactor</code></td><td>Inline <code>KqueueReactor</code>, <code>EpollReactor</code>, <code>PollReactor</code>, generational <code>Slab</code>, 64-slot hashed timer wheel</td><td class="num">992</td></tr>
+          <tr><td><code>rattle_async_net</code></td><td><code>AsyncTcpListener</code>, <code>AsyncTcpStream</code> (split halves), <code>AsyncUdpSocket</code>, <code>sleep</code>, <code>timeout</code></td><td class="num">980</td></tr>
+          <tr><td><code>rattle_async_dns</code></td><td>Pure-Rattle RFC 1035 async DNS (UDP + CNAME chaining + <code>TC=1</code> TCP fallback + AnTT-proved wire bounds)</td><td class="num">609</td></tr>
+          <tr><td><code>rattle_async_fs</code></td><td>Async file helpers, Unix domain sockets, IPv6 helpers, signal hooks</td><td class="num">563</td></tr>
+          <tr><td><code>rattle_async</code></td><td>Umbrella crate exposing unified <code>RuntimeBuilder</code> and re-exports</td><td class="num">541</td></tr>
+          <tr><td><code>rattle_async_uring</code></td><td>Optional Linux <code>io_uring</code> reactor and lock-free ring-per-thread <code>LocalIoUring</code> (owned <code>OwnedBuf</code> DMA transfers)</td><td class="num">982</td></tr>
         </tbody>
       </table>
     </div>
+
+    <h2>Inline reactor parking</h2>
+    <p><code>LocalRuntime</code> and <code>ThreadPerCore</code> park directly inside <code>kevent</code>, <code>epoll_wait</code>, <code>poll</code>, or <code>io_uring_enter</code> on the worker thread itself (1 OS thread per core total). In <code>MultiThreadRuntime</code>, idle workers acquire an atomic <code>driver_lock</code> and poll the reactor inline on <code>event_interval</code> ticks, eliminating the dedicated background reactor thread.</p>
   </main>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <div><strong>rattle-async v0.6.0</strong> · Apache-2.0 · Rattle Verified Stack</div>
-      <div class="footer-stack">
+      <div>rattle-async 0.7.0 · Apache-2.0</div>
+      <div class="footer-links">
         <a href="index.html">Overview</a>
         <a href="tutorial.html">Tutorial</a>
         <a href="from-tokio.html">From Tokio</a>
         <a href="benchmarks.html">Benchmarks</a>
+        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
       </div>
     </div>
   </footer>

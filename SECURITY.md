@@ -1,30 +1,29 @@
-# Security & Formal Verification Policy
+# Security Policy
 
-## Reporting a Vulnerability
+## Verification boundary
 
-If you discover a soundness issue, memory-safety violation, reactor fd bug, proof gap, or denial-of-service vector in `rattle-async`:
+`rattle-async` separates formally proved pure logic from partial runtime and OS syscall glue:
 
-- Open a **Private Security Advisory** on [danieljohnmorris/rattle-async](https://github.com/danieljohnmorris/rattle-async/security/advisories/new) for sensitive reports.
-- For non-sensitive formal proof gaps (e.g., an unverified invariant or missing negative mutation test), open an issue using the **Proof Gap / Verification Issue** template.
-
-We aim to acknowledge reports within 48 hours and provide a verified fix + regression negative-mutation test promptly.
-
-## Explicit AnTT Verification Boundary
-
-Transparency about what is — and is not — formally proved is a core principle of the Rattle Verified Stack:
-
-| Layer | Trust / Verification Status | Details |
+| Layer | Verification level | Notes |
 | :--- | :--- | :--- |
-| **6 `#![total]` AnTT Kernels** (`verify_core`, `verify_sync`, `verify_uring`, `verify_scale`, `verify_channels`, `verify_laws`) | **Formally Proved (`0 axioms`, `0 holes`)** | Machine-checked by AnTT across `arm64-macos`, `aarch64-linux`, and `x86_64-linux` with **18 automated negative mutation tests** proving mutated invariants fail verification with zero binary emitted. |
-| **Direct Proof-to-Code Laws** (`rattle_async_core::laws`, `lifecycle`, `ring`, `wheel`) | **Formally Proved & Executed Live** | Pure `#![total]` transition functions invoked directly by `executor`, `metrics`, `channels`, `sync`, `net`, `reactor`, and `uring`. |
-| **12 Base Crates on `maraca.dev`** | **Server-Verified (`VERIFIED: yes`)** | Every base crate (`core`, `sync`, `channels`, `metrics`, `executor`, `sim`, `sim_net`, `io`, `reactor`, `net`, `fs`, `rattle_async`) passes `maraca.dev` server-side AnTT contract checking with zero C code and zero FFI axioms. |
-| **Executor / Sync / Reactor Glue** (`#[partial]` / `#[unconfined]`) | **Memory-Safe Partial Rattle + OS Syscalls** | Concurrency loops, mutexes, and raw kernel syscalls (`epoll`, `kqueue`, `poll`, `io_uring`, sockets) are checked by Rattle's ownership/pinning/confinement rules and tested live on native macOS & Linux 6.12 Docker (`FROM scratch`, 0 LSE), but kernel syscall correctness and OS thread liveness remain part of the Trusted Computing Base (TCB). |
-| **Decoupled `rattle_async_uring` (`crates/uring`)** | **Kernel-Checked + Proved DMA State Machine** | Uses direct Linux `io_uring_setup`/`io_uring_enter`/`mmap_fd` syscalls and directly invokes AnTT-proved `uring_op_on_drop` / `uring_op_on_cqe` to prevent use-after-free on cancelled in-flight DMA buffers. |
+| 7 `#![total]` AnTT kernels (`verify_core`, `verify_sync`, `verify_uring`, `verify_scale`, `verify_channels`, `verify_runtime_laws`, `verify_dns`) | Formally proved in AnTT (`0 axioms`, `0 holes`) | Checked across `arm64-macos`, `aarch64-linux`, and `x86_64-linux` (21/21 verdicts, 22 non-dead negative mutations). See [docs/proofs.md](docs/proofs.md). |
+| Direct proof-to-code laws (`rattle_async_core::laws`, `lifecycle`, `ring`, `wheel`, `rattle_async_dns::laws`) | Formally proved and called live | Pure `#![total]` functions invoked directly by `executor`, `metrics`, `channels`, `sync`, `net`, `reactor`, `dns`, and `uring`. |
+| 13 base crates on `maraca.dev` | Server-verified (`VERIFIED: yes`) | Stock Rattle `0.1.0` compatible, zero C, zero FFI axioms, every crate `<= 1,000 LOC`. |
+| Executor, sync, and OS reactor glue (`#[partial]` / `#[unconfined]`) | Memory-safe Rattle + OS syscalls | Checked by Rattle's ownership, native `pin`, and confinement rules, plus tested live on macOS and Linux 6.12 Docker (`FROM scratch`, 0 LSE). OS kernels and thread scheduling remain in the TCB. |
+| Optional `rattle_async_uring` (`crates/uring`) | Kernel-checked + proved DMA state machine | Uses owned `OwnedBuf` transfers for `LocalIoUring` and invokes AnTT-proved `uring_op_on_drop` / `uring_op_on_cqe` in `IoUringReactor` to prevent DMA use-after-free on cancelled operations. |
 
-### Supported Versions
+## Audit status
+
+`rattle-async` has been reviewed with multi-round AI-assisted adversarial audits (`DeepSeek-V4.1-Flash-1214-Uncensored`), with all confirmed findings fixed and covered by tests (see [docs/security-audit-deepseek.md](docs/security-audit-deepseek.md)). It has not undergone an independent third-party human security audit.
+
+## Supported versions
 
 | Version | Supported |
-| :--- | :---: |
-| `0.5.x` | Yes |
-| `0.4.x` | Security fixes only |
-| `< 0.4.0` | No |
+| :--- | :--- |
+| `0.7.x` | Yes |
+| `0.6.x` | Security fixes only |
+| `< 0.6.0` | No |
+
+## Reporting a vulnerability
+
+Report security issues privately via [GitHub Security Advisories](https://github.com/danieljohnmorris/rattle-async/security/advisories/new). For non-sensitive formal proof gaps, open an issue using the `Proof Gap` template.

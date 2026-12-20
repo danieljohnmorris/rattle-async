@@ -3,127 +3,67 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>From Tokio to rattle-async — v0.6.0</title>
+  <title>From Tokio — rattle-async</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="stack-bar">
-    <div class="stack-bar-inner">
-      <span class="stack-brand">Rattle Verified Stack</span>
-      <nav class="stack-links">
-        <a href="https://danieljohnmorris.github.io/rattle-async/" class="active">rattle-async</a>
-        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://maraca.dev">maraca.dev</a>
-      </nav>
-    </div>
-  </div>
   <header class="site-header">
     <div class="header-inner">
-      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">v0.6.0</span></a>
-      <nav class="nav-links">
+      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">0.7.0</span></a>
+      <nav class="nav-links" aria-label="Primary">
         <a href="index.html">Overview</a>
         <a href="tutorial.html">Tutorial</a>
         <a href="from-tokio.html" class="current">From Tokio</a>
         <a href="architecture.html">Architecture</a>
         <a href="benchmarks.html">Benchmarks</a>
-        <a href="https://github.com/danieljohnmorris/rattle-async" class="nav-cta">GitHub</a>
+        <span class="nav-sep" aria-hidden="true"></span>
+        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
       </nav>
     </div>
   </header>
 
-  <main class="container prose">
-    <section class="hero">
-      <h1>Coming from Rust's Tokio</h1>
-      <p class="lead">Everything familiar from Tokio is right where you expect it — plus native language <code>pin</code>, explicit prover-friendly handles, share-nothing per-core mode, <code>LocalIoUring</code>, and built-in deterministic simulation.</p>
-    </section>
+  <main class="container doc-page">
+    <h1>Coming from Tokio</h1>
+    <p><code>rattle-async</code> adopts Tokio's builder options, sync primitives, and reactor model while replacing Rust's unsafe pinning, raw wakers, and thread-local runtime lookup with native Rattle constructs.</p>
 
-    <h2>API correspondence table</h2>
+    <h2>API mapping</h2>
     <div class="table-wrap">
       <table>
         <thead>
-          <tr>
-            <th>Tokio (Rust)</th>
-            <th>rattle-async v0.6.0 (Rattle)</th>
-            <th>Key Architectural Advantage</th>
-          </tr>
+          <tr><th>Tokio (Rust)</th><th>rattle-async (Rattle)</th><th>Difference</th></tr>
         </thead>
         <tbody>
-          <tr>
-            <td><code>tokio::runtime::Builder::new_multi_thread()</code></td>
-            <td><code>RuntimeBuilder::new_multi_thread()</code></td>
-            <td>Same knobs (<code>.worker_threads</code>, <code>.max_blocking_threads</code>, <code>.event_interval(61)</code>, <code>.global_queue_interval(31)</code>, <code>.lifo_slot</code>) plus inline <code>IoDriver</code> &amp; proved LIFO/half-steal laws.</td>
-          </tr>
-          <tr>
-            <td><code>tokio::spawn(fut)</code> (TLS global)</td>
-            <td><code>h.spawn(fut)</code> / <code>h.spawn_named("lbl", fut)</code></td>
-            <td>Explicit <code>Handle</code> eliminates <code>thread_local!</code> prover walls while remaining <code>Clone + Send</code>.</td>
-          </tr>
-          <tr>
-            <td><code>tokio::task::LocalSet</code></td>
-            <td><code>LocalSet</code> / <code>RuntimeBuilder::new_local()</code></td>
-            <td>Inline same-thread reactor parking (1 OS thread total).</td>
-          </tr>
-          <tr>
-            <td><code>tokio-uring</code> / <code>monoio</code> (separate runtimes)</td>
-            <td><code>RuntimeBuilder::new_thread_per_core(n)</code> &amp; <code>run_thread_per_core_uring</code></td>
-            <td>Share-nothing per-core + lock-free ring-per-thread <code>LocalIoUring</code> built right into the same monorepo.</td>
-          </tr>
-          <tr>
-            <td><code>tokio::task::JoinSet</code></td>
-            <td><code>rattle_async::task::JoinSet&lt;T&gt;</code></td>
-            <td>Automatic <code>abort_all()</code> on drop for structured concurrency.</td>
-          </tr>
-          <tr>
-            <td><code>tokio::task::spawn_blocking</code> &amp; <code>block_in_place</code></td>
-            <td><code>h.spawn_blocking(f)</code> &amp; <code>h.block_in_place(f)</code></td>
-            <td>Reusable bounded <code>BlockingPool</code> (verified via AnTT <code>ghost pre_ok</code> witness) + sibling worker wakeup before blocking.</td>
-          </tr>
-          <tr>
-            <td><code>tokio::task::coop</code> + <code>unconstrained</code></td>
-            <td>Automatic <code>COOP_BUDGET_LIMIT = 128</code> + <code>.set_unconstrained(true)</code></td>
-            <td>Wired directly into <code>MpscReceiver</code>, <code>UnboundedReceiver</code>, <code>BroadcastReceiver</code>, and <code>AsyncTcpStream</code> via proved <code>coop_consume</code>.</td>
-          </tr>
-          <tr>
-            <td><code>tokio::sync::{oneshot, mpsc, broadcast, watch, Mutex, RwLock, Semaphore, Notify, Barrier}</code></td>
-            <td><code>rattle_async::sync::*</code></td>
-            <td>Backed by 2 AnTT-proved kernels (<code>verify_sync</code>, <code>verify_channels</code>) with wake-outside-lock discipline.</td>
-          </tr>
-          <tr>
-            <td><code>Pin::new_unchecked</code> + <code>pin_project!</code></td>
-            <td>Native <code>pin inner: F</code> &amp; <code>&amp;pin mut self</code></td>
-            <td>Zero <code>unsafe</code> pinning anywhere in the codebase.</td>
-          </tr>
-          <tr>
-            <td><code>tokio-console</code> (external gRPC daemon)</td>
-            <td><code>h.metrics().snapshot()</code> &amp; <code>h.format_task_dump()</code></td>
-            <td>Zero-dependency lock-free atomic metrics, microsecond poll-latency histograms, and live task dumps in one line.</td>
-          </tr>
-          <tr>
-            <td><code>turmoil</code> (separate crate)</td>
-            <td><code>RuntimeBuilder::new_sim_cluster(seed)</code></td>
-            <td>Built-in deterministic multi-host virtual TCP network with partitions, drops, crashes, and bit-for-bit <code>trace_hash</code> replay.</td>
-          </tr>
+          <tr><td><code>tokio::runtime::Builder::new_multi_thread()</code></td><td><code>RuntimeBuilder::new_multi_thread()</code></td><td>Same knobs (<code>worker_threads</code>, <code>max_blocking_threads</code>, <code>event_interval</code>, <code>lifo_slot</code>)</td></tr>
+          <tr><td><code>tokio::spawn(fut)</code></td><td><code>h.spawn(fut)</code> / <code>h.spawn_named("name", fut)</code></td><td>Explicit <code>Handle</code> instead of implicit TLS</td></tr>
+          <tr><td><code>tokio::task::spawn_blocking</code></td><td><code>h.spawn_blocking(f)</code></td><td>Reusable bounded <code>BlockingPool</code></td></tr>
+          <tr><td><code>tokio::task::block_in_place</code></td><td><code>h.block_in_place(f)</code></td><td>Wakes a sibling worker before blocking</td></tr>
+          <tr><td><code>tokio::task::LocalSet</code></td><td><code>LocalSet::new()</code> / <code>RuntimeBuilder::new_local()</code></td><td><code>!Send</code> local tasks with inline reactor parking</td></tr>
+          <tr><td><code>tokio::sync::{oneshot, mpsc, broadcast, watch, Notify, Semaphore, Mutex, RwLock, Barrier}</code></td><td><code>rattle_async::sync::*</code> &amp; <code>rattle_async::channels::*</code></td><td>Backed by AnTT-proved ring and epoch laws</td></tr>
+          <tr><td><code>AsyncReadExt::read(&amp;mut s, buf)</code></td><td><code>rattle_async::io::read(&amp;pin mut s, buf)</code></td><td>Native <code>pin</code> bindings; zero <code>unsafe</code> projection</td></tr>
+          <tr><td><code>turmoil</code> + <code>tokio::time::pause()</code></td><td><code>SimRuntime</code> / <code>SimCluster</code></td><td>Built into the workspace with seeded replay</td></tr>
+          <tr><td><code>tokio-console</code></td><td><code>h.metrics().snapshot()</code> &amp; <code>h.format_task_dump()</code></td><td>Built-in atomic telemetry and live task dump</td></tr>
+          <tr><td><code>glommio</code> / <code>monoio</code> / <code>tokio-uring</code></td><td><code>RuntimeBuilder::new_thread_per_core(n)</code> &amp; <code>LocalIoUring</code></td><td>Share-nothing per-core mode and ring-per-thread <code>io_uring</code></td></tr>
         </tbody>
       </table>
     </div>
 
-    <h2>Why no <code>async fn</code> in traits?</h2>
-    <div class="callout">
-      <strong>Design rule (Locked Decision 2A):</strong> Rattle's AnTT verifier forbids contract clauses on trait <code>async fn</code> and rejects generic <code>async fn</code> bounded by traits with <code>async</code> methods. All I/O traits (<code>AsyncRead</code>, <code>AsyncWrite</code>, <code>OwnedRead</code>, <code>OwnedWrite</code>, <code>Stream</code>) use explicit <code>poll_*(&amp;pin mut self, cx: &amp;mut Context&lt;'_&gt;, ...)</code> paired with free <code>async fn</code> helpers (<code>read_exact</code>, <code>write_all</code>, <code>copy_bidirectional</code>).
-    </div>
+    <h2>Why explicit handles instead of thread-locals</h2>
+    <p>Passing <code>h: Handle</code> makes every task's runtime dependency explicit in its signature. That avoids hidden global state, makes switching a task from real TCP to <code>SimCluster</code> trivial, and keeps AnTT confinement annotations clean.</p>
   </main>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <div><strong>rattle-async v0.6.0</strong> · Apache-2.0 · Rattle Verified Stack</div>
-      <div class="footer-stack">
+      <div>rattle-async 0.7.0 · Apache-2.0</div>
+      <div class="footer-links">
         <a href="index.html">Overview</a>
         <a href="tutorial.html">Tutorial</a>
         <a href="architecture.html">Architecture</a>
         <a href="benchmarks.html">Benchmarks</a>
+        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
       </div>
     </div>
   </footer>
