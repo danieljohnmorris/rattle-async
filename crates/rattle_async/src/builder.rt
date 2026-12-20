@@ -99,7 +99,7 @@ impl RuntimeBuilder {
     }
 
     /// Build a configured `Runtime` using a custom/pluggable `Reactor` (e.g. `start_io_uring_reactor()`).
-    #[partial]
+    #[partial] #[unconfined]
     pub fn build_with_reactor(&self, reactor: Reactor) -> Runtime {
         Runtime::from_config_and_reactor(self.config, reactor, self.flavor)
     }
