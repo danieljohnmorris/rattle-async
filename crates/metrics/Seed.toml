@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_metrics"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2026"
 kind = "lib"
 description = "Built-in zero-dependency RuntimeMetrics telemetry, poll latency histograms, and live TaskDump registry for rattle-async."

@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_executor"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2026"
 kind = "lib"
 description = "Pure-Rattle CurrentThreadRuntime and MultiThreadRuntime executors with 1-word core::task::Task wakers and spawn_blocking."

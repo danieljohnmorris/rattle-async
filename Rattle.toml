@@ -1,7 +1,7 @@
 # shed package manifest for `rattle_async` (umbrella runtime)
 [package]
 name = "rattle_async"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2026"
 license = "Apache-2.0"
 repository = "https://github.com/danieljohnmorris/rattle-async"
@@ -12,16 +12,16 @@ root = "crates/rattle_async/src/lib.rt"
 supported = ["arm64-macos", "aarch64-linux", "x86_64-linux"]
 
 [dependencies]
-rattle_async_core = { path = "crates/core", version = "0.6.0" }
-rattle_async_sync = { path = "crates/sync", version = "0.6.0" }
-rattle_async_channels = { path = "crates/channels", version = "0.6.0" }
-rattle_async_metrics = { path = "crates/metrics", version = "0.6.0" }
-rattle_async_executor = { path = "crates/executor", version = "0.6.0" }
-rattle_async_sim = { path = "crates/sim", version = "0.6.0" }
-rattle_async_sim_net = { path = "crates/sim_net", version = "0.6.0" }
-rattle_async_io = { path = "crates/io", version = "0.6.0" }
-rattle_async_reactor = { path = "crates/reactor", version = "0.6.0" }
-rattle_async_net = { path = "crates/net", version = "0.6.0" }
-rattle_async_dns = { path = "crates/dns", version = "0.6.0" }
-rattle_async_fs = { path = "crates/fs", version = "0.6.0" }
-rattle_async_uring = { path = "crates/uring", version = "0.6.0" }
+rattle_async_core = { path = "crates/core", version = "0.7.0" }
+rattle_async_sync = { path = "crates/sync", version = "0.7.0" }
+rattle_async_channels = { path = "crates/channels", version = "0.7.0" }
+rattle_async_metrics = { path = "crates/metrics", version = "0.7.0" }
+rattle_async_executor = { path = "crates/executor", version = "0.7.0" }
+rattle_async_sim = { path = "crates/sim", version = "0.7.0" }
+rattle_async_sim_net = { path = "crates/sim_net", version = "0.7.0" }
+rattle_async_io = { path = "crates/io", version = "0.7.0" }
+rattle_async_reactor = { path = "crates/reactor", version = "0.7.0" }
+rattle_async_net = { path = "crates/net", version = "0.7.0" }
+rattle_async_dns = { path = "crates/dns", version = "0.7.0" }
+rattle_async_fs = { path = "crates/fs", version = "0.7.0" }
+rattle_async_uring = { path = "crates/uring", version = "0.7.0" }

@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2026"
 kind = "lib"
 description = "6-mode, Tokio-surpassing, pure-Rattle, AnTT-verified async runtime: CurrentThread/LocalSet/MultiThread(LIFO+half-steal)/ThreadPerCore(SO_REUSEPORT)/IoUring/SimCluster, built-in RuntimeMetrics+TaskDump, 6 proved AnTT kernels."

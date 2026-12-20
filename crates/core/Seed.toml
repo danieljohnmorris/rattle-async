@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_core"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2026"
 kind = "lib"
 description = "Zero-OS-dependency, AnTT-verified (0 axioms, 0 holes) async core for Rattle: 6-state lifecycle, FIFO ring & wheel math, zero-unsafe native-pin combinators, AsyncRead/AsyncWrite/Stream."

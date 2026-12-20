@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_channels"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2026"
 kind = "lib"
 description = "Tokio-parity async broadcast, watch, AsyncMutex, AsyncRwLock, and Barrier with AnTT-proved protocol invariants."

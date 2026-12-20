@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_sync"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2026"
 kind = "lib"
 description = "Async synchronization primitives (oneshot, bounded mpsc, Notify, Semaphore) built on AnTT-proved ring math and wake-outside-lock leveled mutexes."
