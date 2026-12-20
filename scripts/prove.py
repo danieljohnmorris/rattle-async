@@ -3,13 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """AnTT formal verification & negative-mutation driver for `rattle-async`.
 
-Reuses the local self-hosted Rattle compiler + embedded `libantt_facade.dylib`
-(via `rattle/bootstrap/macos/prove_macos.py`) to:
-  1. Prove standalone `#![total]` core theorems (`0 axioms`, `0 holes`).
-  2. Emit verified executables via `rattle verdict` for `arm64-macos`, `aarch64-linux`,
-     and `x86_64-linux`.
-  3. Run automated negative proof checks (mutate invariants/code and assert AnTT
-     rejects the broken theorem with exit code != 0 and emits no executable).
+Supports both formally verified kernels (`0 axioms`, `0 holes`):
+  - `core` (`crates/core/tests/verify_core.rt`): 6-state task lifecycle, ring & timer wheel math.
+  - `sync` (`crates/sync/tests/verify_sync.rt`): oneshot, bounded MPSC, Semaphore, and Notify protocols.
 """
 
 import argparse
@@ -21,6 +17,53 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_RATTLE_ROOT = Path(os.environ.get("RATTLE_ROOT", "/Users/dan/code/rattle"))
+
+SUITES = {
+    "core": {
+        "source": ROOT / "crates/core/tests/verify_core.rt",
+        "proof": ROOT / "crates/core/tests/proofs.antt",
+        "crate_name": "rattle_async_verify_core",
+        "mutations": [
+            (
+                "lost-wakeup-during-poll",
+                "Transition { next: STATE_NOTIFIED, flag: 0 }",
+                "Transition { next: STATE_POLLING, flag: 0 }",
+            ),
+            (
+                "ring-push-off-by-one",
+                "RingPush { next: RingState { head, len: len + 1, cap }, slot, ok: 1 }",
+                "RingPush { next: RingState { head, len: len, cap }, slot, ok: 1 }",
+            ),
+            (
+                "deadline-underflow-guard",
+                "if deadline_ms <= now_ms { 0 } else { deadline_ms - now_ms }",
+                "if deadline_ms < now_ms { 1 } else { deadline_ms - now_ms }",
+            ),
+        ],
+    },
+    "sync": {
+        "source": ROOT / "crates/sync/tests/verify_sync.rt",
+        "proof": ROOT / "crates/sync/tests/proofs.antt",
+        "crate_name": "rattle_async_verify_sync",
+        "mutations": [
+            (
+                "oneshot-drop-clobbers-sent",
+                "if state == OS_EMPTY {\n        OsStep { next: OS_CLOSED, status: 1 }",
+                "if state <= OS_SENT {\n        OsStep { next: OS_CLOSED, status: 1 }",
+            ),
+            (
+                "semaphore-permit-leak",
+                "SemModel { permits: permits + 1, max_permits, waiters: waiters - 1 }",
+                "SemModel { permits: permits, max_permits, waiters: waiters - 1 }",
+            ),
+            (
+                "notify-broadcast-missed-epoch",
+                "NotifyModel { permit, epoch: epoch + 1, waiters: 0 }",
+                "NotifyModel { permit, epoch: epoch, waiters: 0 }",
+            ),
+        ],
+    },
+}
 
 
 def run_prove(
@@ -78,26 +121,16 @@ def run_prove(
     return True
 
 
-def run_negative_suite(source: Path, proof: Path, crate_name: str, rattle_root: Path, threads: int) -> None:
+def run_negative_suite(
+    source: Path,
+    proof: Path,
+    crate_name: str,
+    mutations: list[tuple[str, str, str]],
+    rattle_root: Path,
+    threads: int,
+) -> None:
     text = source.read_text(encoding="utf-8")
-    mutations = [
-        (
-            "lost-wakeup-during-poll",
-            "Transition { next: STATE_NOTIFIED, flag: 0 }",
-            "Transition { next: STATE_POLLING, flag: 0 }",
-        ),
-        (
-            "ring-push-off-by-one",
-            "RingPush { next: RingState { head, len: len + 1, cap }, slot, ok: 1 }",
-            "RingPush { next: RingState { head, len: len, cap }, slot, ok: 1 }",
-        ),
-        (
-            "deadline-underflow-guard",
-            "if deadline_ms <= now_ms { 0 } else { deadline_ms - now_ms }",
-            "if deadline_ms < now_ms { 1 } else { deadline_ms - now_ms }",
-        ),
-    ]
-    with tempfile.TemporaryDirectory(prefix="rattle-async-neg-") as tmp:
+    with tempfile.TemporaryDirectory(prefix=f"rattle-async-neg-{crate_name}-") as tmp:
         tmp_dir = Path(tmp)
         for label, old, new in mutations:
             if old not in text:
@@ -109,14 +142,15 @@ def run_negative_suite(source: Path, proof: Path, crate_name: str, rattle_root: 
             ok = run_prove(mutated, proof, out_bin, crate_name, "arm64-macos", rattle_root, threads, expect_fail=True)
             if not ok:
                 raise SystemExit(1)
-    print("[negative-proof] ALL 3 NEGATIVE MUTATIONS REJECTED BY AnTT!")
+    print(f"[negative-proof] ALL {len(mutations)} NEGATIVE MUTATIONS FOR `{crate_name}` REJECTED BY AnTT!")
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Formally prove rattle-async core with AnTT")
-    ap.add_argument("--source", type=Path, default=ROOT / "crates/core/tests/verify_core.rt")
-    ap.add_argument("--proof", type=Path, default=ROOT / "crates/core/tests/proofs.antt")
-    ap.add_argument("--crate-name", default="rattle_async_verify_core")
+    ap = argparse.ArgumentParser(description="Formally prove rattle-async kernels with AnTT")
+    ap.add_argument("--suite", default="core", choices=["core", "sync", "all"])
+    ap.add_argument("--source", type=Path, default=None)
+    ap.add_argument("--proof", type=Path, default=None)
+    ap.add_argument("--crate-name", default=None)
     ap.add_argument("--target", default="arm64-macos", choices=["arm64-macos", "aarch64-linux", "arm64-linux", "x86_64-linux"])
     ap.add_argument("-o", "--output", type=Path, default=None)
     ap.add_argument("--negative", action="store_true", help="Run negative mutation proof tests")
@@ -124,10 +158,16 @@ def main() -> None:
     ap.add_argument("--rattle-root", type=Path, default=DEFAULT_RATTLE_ROOT)
     args = ap.parse_args()
 
-    out = args.output or (ROOT / "build" / f"{args.crate_name}-{args.target}")
-    run_prove(args.source, args.proof, out, args.crate_name, args.target, args.rattle_root, args.threads)
-    if args.negative:
-        run_negative_suite(args.source, args.proof, args.crate_name, args.rattle_root, args.threads)
+    suites = ["core", "sync"] if args.suite == "all" else [args.suite]
+    for s in suites:
+        cfg = SUITES[s]
+        src = args.source or cfg["source"]
+        prf = args.proof or cfg["proof"]
+        cname = args.crate_name or cfg["crate_name"]
+        out = args.output or (ROOT / "build" / f"{cname}-{args.target}")
+        run_prove(src, prf, out, cname, args.target, args.rattle_root, args.threads)
+        if args.negative:
+            run_negative_suite(src, prf, cname, cfg["mutations"], args.rattle_root, args.threads)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,453 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Standalone `#![total]` AnTT Formal Verification Kernel for `rattle_async_sync` (`RA-025`).
+//!
+//! Proves all four async synchronization protocol state machines with 0 axioms and 0 holes:
+//!   1. `oneshot` channel (single delivery, no double-send, dropped-sender value preservation).
+//!   2. Bounded `mpsc` channel (in-bounds FIFO ring slots, backpressure, sender refcount & close).
+//!   3. `Semaphore` (permit conservation, zero underflow/overflow, exact waiter wakeups).
+//!   4. `Notify` (coalesced single-permit delivery & monotonic broadcast epoch).
+
+#![total]
+
+// ---- 1. Oneshot Protocol ----
+
+const OS_EMPTY: u8 = 0;
+const OS_SENT: u8 = 1;
+const OS_CLOSED: u8 = 2;
+const OS_TAKEN: u8 = 3;
+
+struct OsStep {
+    next: u8,
+    status: u8,
+}
+
+fn oneshot_send(state: u8) -> OsStep
+    requires valid { state ≤ 3 }
+    ensures closed { (result.next ≤ 3) × (result.status ≤ 1) }
+    ensures from_empty { state ≡ 0 → (result.next ≡ 1) × (result.status ≡ 1) }
+    ensures no_double_send { (¬ (state ≡ 0)) → (result.next ≡ state) × (result.status ≡ 0) }
+{
+    if state == OS_EMPTY {
+        OsStep { next: OS_SENT, status: 1 }
+    } else {
+        OsStep { next: state, status: 0 }
+    }
+}
+
+fn oneshot_recv(state: u8) -> OsStep
+    requires valid { state ≤ 3 }
+    ensures closed { (result.next ≤ 3) × (result.status ≤ 2) }
+    ensures when_sent { state ≡ 1 → (result.next ≡ 3) × (result.status ≡ 1) }
+    ensures when_closed { state ≡ 2 → (result.next ≡ 2) × (result.status ≡ 2) }
+    ensures when_empty { state ≡ 0 → (result.next ≡ 0) × (result.status ≡ 0) }
+    ensures when_taken { state ≡ 3 → (result.next ≡ 3) × (result.status ≡ 2) }
+{
+    if state == OS_SENT {
+        OsStep { next: OS_TAKEN, status: 1 }
+    } else if state == OS_EMPTY {
+        OsStep { next: OS_EMPTY, status: 0 }
+    } else {
+        OsStep { next: state, status: 2 }
+    }
+}
+
+fn oneshot_drop_sender(state: u8) -> OsStep
+    requires valid { state ≤ 3 }
+    ensures closed { (result.next ≤ 3) × (result.status ≤ 1) }
+    ensures closes_empty { state ≡ 0 → (result.next ≡ 2) × (result.status ≡ 1) }
+    ensures preserves_sent { state ≡ 1 → (result.next ≡ 1) × (result.status ≡ 0) }
+    ensures preserves_other { (2 ≤ state) → (result.next ≡ state) × (result.status ≡ 0) }
+{
+    if state == OS_EMPTY {
+        OsStep { next: OS_CLOSED, status: 1 }
+    } else {
+        OsStep { next: state, status: 0 }
+    }
+}
+
+// ---- 2. Bounded MPSC Protocol ----
+
+struct MpscModel {
+    head: u32,
+    len: u32,
+    cap: u32,
+    senders: u32,
+    rx_closed: u8,
+}
+
+struct MpscOp {
+    next: MpscModel,
+    slot: u32,
+    status: u8, // 0 = full/empty, 1 = ok, 2 = closed/disconnected
+}
+
+fn mpsc_new(cap: u32) -> MpscModel
+    requires valid_cap { (0 < cap) × (cap ≤ 1073741823) }
+    ensures init {
+        (result.head ≡ 0)
+        × (result.len ≡ 0)
+        × (result.cap ≡ cap)
+        × (result.senders ≡ 1)
+        × (result.rx_closed ≡ 0)
+    }
+{
+    MpscModel { head: 0, len: 0, cap, senders: 1, rx_closed: 0 }
+}
+
+fn mpsc_try_send(m: MpscModel) -> MpscOp
+    requires valid {
+        (0 < m.cap)
+        × (m.cap ≤ 1073741823)
+        × (m.head < m.cap)
+        × (m.len ≤ m.cap)
+        × (m.rx_closed ≤ 1)
+    }
+    ensures valid_next {
+        (result.next.cap ≡ m.cap)
+        × (result.next.head < m.cap)
+        × (result.next.len ≤ m.cap)
+        × (result.next.senders ≡ m.senders)
+        × (result.next.rx_closed ≡ m.rx_closed)
+        × (result.slot < m.cap)
+        × (result.status ≤ 2)
+    }
+    ensures when_closed { m.rx_closed ≡ 1 → (result.status ≡ 2) × (result.next.len ≡ m.len) }
+    ensures when_room {
+        (m.rx_closed ≡ 0) × (m.len < m.cap) →
+            (result.status ≡ 1)
+            × (result.next.len ≡ m.len + 1)
+            × (result.next.head ≡ m.head)
+            × (m.head + m.len < m.cap → result.slot ≡ m.head + m.len)
+            × (m.cap ≤ m.head + m.len → result.slot + m.cap ≡ m.head + m.len)
+    }
+    ensures when_full {
+        (m.rx_closed ≡ 0) × (m.len ≡ m.cap) → (result.status ≡ 0) × (result.next.len ≡ m.len) × (result.next.head ≡ m.head)
+    }
+{
+    let MpscModel { head, len, cap, senders, rx_closed } = m;
+    if rx_closed == 1 {
+        MpscOp {
+            next: MpscModel { head, len, cap, senders, rx_closed },
+            slot: head,
+            status: 2,
+        }
+    } else if len < cap {
+        let sum = head + len;
+        let slot = if sum >= cap { sum - cap } else { sum };
+        MpscOp {
+            next: MpscModel { head, len: len + 1, cap, senders, rx_closed },
+            slot,
+            status: 1,
+        }
+    } else {
+        MpscOp {
+            next: MpscModel { head, len, cap, senders, rx_closed },
+            slot: head,
+            status: 0,
+        }
+    }
+}
+
+fn mpsc_try_recv(m: MpscModel) -> MpscOp
+    requires valid {
+        (0 < m.cap)
+        × (m.cap ≤ 1073741823)
+        × (m.head < m.cap)
+        × (m.len ≤ m.cap)
+        × (m.rx_closed ≤ 1)
+    }
+    ensures valid_next {
+        (result.next.cap ≡ m.cap)
+        × (result.next.head < m.cap)
+        × (result.next.len ≤ m.cap)
+        × (result.next.senders ≡ m.senders)
+        × (result.next.rx_closed ≡ m.rx_closed)
+        × (result.slot < m.cap)
+        × (result.status ≤ 2)
+    }
+    ensures when_nonempty {
+        0 < m.len →
+            (result.status ≡ 1)
+            × (result.slot ≡ m.head)
+            × (result.next.len + 1 ≡ m.len)
+            × (m.head + 1 < m.cap → result.next.head ≡ m.head + 1)
+            × (m.head + 1 ≡ m.cap → result.next.head ≡ 0)
+    }
+    ensures when_empty_open {
+        (m.len ≡ 0) × (0 < m.senders) → (result.status ≡ 0) × (result.next.len ≡ 0)
+    }
+    ensures when_disconnected {
+        (m.len ≡ 0) × (m.senders ≡ 0) → (result.status ≡ 2) × (result.next.len ≡ 0)
+    }
+{
+    let MpscModel { head, len, cap, senders, rx_closed } = m;
+    if len > 0 {
+        let next_head = if head + 1 == cap { 0 } else { head + 1 };
+        MpscOp {
+            next: MpscModel { head: next_head, len: len - 1, cap, senders, rx_closed },
+            slot: head,
+            status: 1,
+        }
+    } else if senders == 0 {
+        MpscOp {
+            next: MpscModel { head, len, cap, senders, rx_closed },
+            slot: head,
+            status: 2,
+        }
+    } else {
+        MpscOp {
+            next: MpscModel { head, len, cap, senders, rx_closed },
+            slot: head,
+            status: 0,
+        }
+    }
+}
+
+fn mpsc_drop_sender(m: MpscModel) -> MpscOp
+    requires valid {
+        (0 < m.cap)
+        × (m.cap ≤ 1073741823)
+        × (m.head < m.cap)
+        × (m.len ≤ m.cap)
+        × (m.rx_closed ≤ 1)
+    }
+    ensures valid_next {
+        (result.next.cap ≡ m.cap)
+        × (result.next.head ≡ m.head)
+        × (result.next.len ≡ m.len)
+        × (result.next.rx_closed ≡ m.rx_closed)
+        × (result.status ≤ 1)
+    }
+    ensures wakes_only_on_last {
+        (m.senders ≡ 1 → (result.next.senders ≡ 0) × (result.status ≡ 1))
+        × (2 ≤ m.senders → (result.next.senders + 1 ≡ m.senders) × (result.status ≡ 0))
+        × (m.senders ≡ 0 → (result.next.senders ≡ 0) × (result.status ≡ 0))
+    }
+{
+    let MpscModel { head, len, cap, senders, rx_closed } = m;
+    if senders == 1 {
+        MpscOp {
+            next: MpscModel { head, len, cap, senders: 0, rx_closed },
+            slot: head,
+            status: 1,
+        }
+    } else if senders > 1 {
+        MpscOp {
+            next: MpscModel { head, len, cap, senders: senders - 1, rx_closed },
+            slot: head,
+            status: 0,
+        }
+    } else {
+        MpscOp {
+            next: MpscModel { head, len, cap, senders: 0, rx_closed },
+            slot: head,
+            status: 0,
+        }
+    }
+}
+
+// ---- 3. Semaphore Permit Conservation ----
+
+struct SemModel {
+    permits: u32,
+    max_permits: u32,
+    waiters: u32,
+}
+
+struct SemStep {
+    next: SemModel,
+    flag: u8,
+}
+
+fn sem_try_acquire(s: SemModel) -> SemStep
+    requires valid { (s.permits ≤ s.max_permits) × (s.max_permits ≤ 1073741823) }
+    ensures bounded { (result.next.permits ≤ result.next.max_permits) × (result.next.max_permits ≡ s.max_permits) × (result.flag ≤ 1) }
+    ensures when_avail { 0 < s.permits → (result.flag ≡ 1) × (result.next.permits + 1 ≡ s.permits) × (result.next.waiters ≡ s.waiters) }
+    ensures when_zero { s.permits ≡ 0 → (result.flag ≡ 0) × (result.next.permits ≡ 0) × (result.next.waiters ≡ s.waiters) }
+{
+    let SemModel { permits, max_permits, waiters } = s;
+    if permits > 0 {
+        SemStep {
+            next: SemModel { permits: permits - 1, max_permits, waiters },
+            flag: 1,
+        }
+    } else {
+        SemStep {
+            next: SemModel { permits: 0, max_permits, waiters },
+            flag: 0,
+        }
+    }
+}
+
+fn sem_release(s: SemModel) -> SemStep
+    requires valid { (s.permits < s.max_permits) × (s.max_permits ≤ 1073741823) }
+    ensures conservation {
+        (result.next.permits ≡ s.permits + 1)
+        × (result.next.permits ≤ result.next.max_permits)
+        × (result.next.max_permits ≡ s.max_permits)
+        × (result.flag ≤ 1)
+    }
+    ensures wake_exact {
+        (0 < s.waiters → (result.flag ≡ 1) × (result.next.waiters + 1 ≡ s.waiters))
+        × (s.waiters ≡ 0 → (result.flag ≡ 0) × (result.next.waiters ≡ 0))
+    }
+{
+    let SemModel { permits, max_permits, waiters } = s;
+    if waiters > 0 {
+        SemStep {
+            next: SemModel { permits: permits + 1, max_permits, waiters: waiters - 1 },
+            flag: 1,
+        }
+    } else {
+        SemStep {
+            next: SemModel { permits: permits + 1, max_permits, waiters: 0 },
+            flag: 0,
+        }
+    }
+}
+
+// ---- 4. Notify Permit & Broadcast Epoch Monotonicity ----
+
+struct NotifyModel {
+    permit: u8,
+    epoch: u64,
+    waiters: u32,
+}
+
+struct NotifyStep {
+    next: NotifyModel,
+    woken: u32,
+}
+
+fn notify_one(n: NotifyModel) -> NotifyStep
+    requires valid { n.permit ≤ 1 }
+    ensures preserves { (result.next.permit ≤ 1) × (result.next.epoch ≡ n.epoch) }
+    ensures wakes_waiter { 0 < n.waiters → (result.woken ≡ 1) × (result.next.waiters + 1 ≡ n.waiters) × (result.next.permit ≡ n.permit) }
+    ensures stores_permit { n.waiters ≡ 0 → (result.woken ≡ 0) × (result.next.waiters ≡ 0) × (result.next.permit ≡ 1) }
+{
+    let NotifyModel { permit, epoch, waiters } = n;
+    if waiters > 0 {
+        NotifyStep {
+            next: NotifyModel { permit, epoch, waiters: waiters - 1 },
+            woken: 1,
+        }
+    } else {
+        NotifyStep {
+            next: NotifyModel { permit: 1, epoch, waiters: 0 },
+            woken: 0,
+        }
+    }
+}
+
+fn notify_waiters(n: NotifyModel) -> NotifyStep
+    requires valid { (n.permit ≤ 1) × (n.epoch < 1000000000) }
+    ensures monotonic_broadcast {
+        (result.next.permit ≡ n.permit)
+        × (result.next.epoch ≡ n.epoch + 1)
+        × (result.next.waiters ≡ 0)
+        × (result.woken ≡ n.waiters)
+    }
+{
+    let NotifyModel { permit, epoch, waiters } = n;
+    NotifyStep {
+        next: NotifyModel { permit, epoch: epoch + 1, waiters: 0 },
+        woken: waiters,
+    }
+}
+
+fn notify_poll(n: NotifyModel, seen_epoch: u64) -> NotifyStep
+    requires valid { (n.permit ≤ 1) × (seen_epoch ≤ n.epoch) }
+    ensures valid_next { (result.next.permit ≤ 1) × (result.next.epoch ≡ n.epoch) × (result.next.waiters ≡ n.waiters) × (result.woken ≤ 1) }
+    ensures consumes_permit { n.permit ≡ 1 → (result.woken ≡ 1) × (result.next.permit ≡ 0) }
+    ensures observes_broadcast { (n.permit ≡ 0) × (seen_epoch < n.epoch) → (result.woken ≡ 1) × (result.next.permit ≡ 0) }
+    ensures waits_otherwise { (n.permit ≡ 0) × (seen_epoch ≡ n.epoch) → (result.woken ≡ 0) × (result.next.permit ≡ 0) }
+{
+    let NotifyModel { permit, epoch, waiters } = n;
+    if permit == 1 {
+        NotifyStep {
+            next: NotifyModel { permit: 0, epoch, waiters },
+            woken: 1,
+        }
+    } else if seen_epoch < epoch {
+        NotifyStep {
+            next: NotifyModel { permit: 0, epoch, waiters },
+            woken: 1,
+        }
+    } else {
+        NotifyStep {
+            next: NotifyModel { permit: 0, epoch, waiters },
+            woken: 0,
+        }
+    }
+}
+
+// ---- End-to-End Proved Sync Execution Self-Check ----
+
+fn main() -> u8
+    ensures ok { result ≡ 0 }
+{
+    // 1. Oneshot: send -> double-send rejected -> drop sender preserves value -> recv delivers once
+    let OsStep { next: o1, status: os1 } = oneshot_send(OS_EMPTY);
+    let OsStep { next: o2, status: os2 } = oneshot_send(o1);
+    let OsStep { next: o3, status: os3 } = oneshot_drop_sender(o2);
+    let OsStep { next: o4, status: os4 } = oneshot_recv(o3);
+    let OsStep { next: _o5, status: os5 } = oneshot_recv(o4);
+    let ok_os = os1 == 1 && os2 == 0 && os3 == 0 && os4 == 1 && os5 == 2;
+
+    // 2. Bounded MPSC (cap=2): send, send, full, recv, send (wraps!), drop last sender, drain, disconnected
+    let m0 = mpsc_new(2);
+    let MpscOp { next: m1, slot: ms1, status: st1 } = mpsc_try_send(m0);
+    let MpscOp { next: m2, slot: ms2, status: st2 } = mpsc_try_send(m1);
+    let MpscOp { next: m3, slot: _ms3, status: st3 } = mpsc_try_send(m2);
+    let MpscOp { next: m4, slot: mr1, status: rt1 } = mpsc_try_recv(m3);
+    let MpscOp { next: m5, slot: ms4, status: st4 } = mpsc_try_send(m4);
+    let MpscOp { next: m6, slot: _md, status: dr1 } = mpsc_drop_sender(m5);
+    let MpscOp { next: m7, slot: mr2, status: rt2 } = mpsc_try_recv(m6);
+    let MpscOp { next: m8, slot: mr3, status: rt3 } = mpsc_try_recv(m7);
+    let MpscOp {
+        next: MpscModel { head: _mh, len: final_len, cap: _mc, senders: final_s, rx_closed: _mr },
+        slot: _mr4,
+        status: rt4,
+    } = mpsc_try_recv(m8);
+    let ok_mpsc = st1 == 1 && ms1 == 0
+        && st2 == 1 && ms2 == 1
+        && st3 == 0
+        && rt1 == 1 && mr1 == 0
+        && st4 == 1 && ms4 == 0
+        && dr1 == 1
+        && rt2 == 1 && mr2 == 1
+        && rt3 == 1 && mr3 == 0
+        && rt4 == 2 && final_len == 0 && final_s == 0;
+
+    // 3. Semaphore (max=2): acquire twice, 3rd fails, release wakes 1 waiter and restores permit
+    let s0 = SemModel { permits: 2, max_permits: 2, waiters: 1 };
+    let SemStep { next: s1, flag: sf1 } = sem_try_acquire(s0);
+    let SemStep { next: s2, flag: sf2 } = sem_try_acquire(s1);
+    let SemStep { next: s3, flag: sf3 } = sem_try_acquire(s2);
+    let SemStep {
+        next: SemModel { permits: sp, max_permits: _sm, waiters: sw },
+        flag: sf4,
+    } = sem_release(s3);
+    let ok_sem = sf1 == 1 && sf2 == 1 && sf3 == 0 && sf4 == 1 && sp == 1 && sw == 0;
+
+    // 4. Notify: store permit -> consume -> broadcast epoch 0->1 wakes 3 waiters -> poll observes broadcast
+    let n0 = NotifyModel { permit: 0, epoch: 0, waiters: 0 };
+    let NotifyStep { next: n1, woken: nw1 } = notify_one(n0);
+    let NotifyStep { next: n2, woken: nw2 } = notify_poll(n1, 0);
+    let NotifyModel { permit: np2, epoch: ne2, waiters: _nw2 } = n2;
+    let n3 = NotifyModel { permit: np2, epoch: ne2, waiters: 3 };
+    let NotifyStep { next: n4, woken: nw4 } = notify_waiters(n3);
+    let NotifyStep {
+        next: NotifyModel { permit: _np5, epoch: final_ep, waiters: final_w },
+        woken: nw5,
+    } = notify_poll(n4, 0);
+    let ok_notify = nw1 == 0 && nw2 == 1 && nw4 == 3 && nw5 == 1 && final_ep == 1 && final_w == 0;
+
+    if ok_os && ok_mpsc && ok_sem && ok_notify {
+        0
+    } else {
+        1
+    }
+}
