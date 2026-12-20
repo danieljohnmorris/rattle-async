@@ -1,0 +1,297 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Asynchronous TCP listener and stream implementing `rattle_async_core::traits::{AsyncRead, AsyncWrite}`.
+//!
+//! Uses try-first non-blocking syscalls and registers on `ReactorHandle` only on `WouldBlock`.
+
+use core::future::Future;
+use core::task::{Context, Poll};
+use rattle_async_core::traits::{AsyncRead, AsyncWrite, INTEREST_READ, INTEREST_WRITE};
+use rattle_async_reactor::ReactorHandle;
+use std::io;
+
+use crate::sys::{
+    SocketAddrV4, bind_and_listen, close_fd, create_tcp_socket, getsockname_v4, shutdown_write,
+    start_connect_v4, try_accept_v4, try_recv, try_send,
+};
+
+/// Asynchronous TCP listener bound to an IPv4 socket address.
+pub struct AsyncTcpListener {
+    fd: u32,
+    reactor: ReactorHandle,
+}
+
+impl AsyncTcpListener {
+    #[partial]
+    #[unconfined]
+    pub fn bind(reactor: ReactorHandle, addr: SocketAddrV4) -> io::Result<AsyncTcpListener> {
+        let fd = create_tcp_socket()?;
+        if let Err(e) = bind_and_listen(fd, addr, 128) {
+            close_fd(fd);
+            return Err(e);
+        }
+        Ok(AsyncTcpListener { fd, reactor })
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn local_addr(&self) -> io::Result<SocketAddrV4> {
+        getsockname_v4(self.fd)
+    }
+
+    pub fn accept(&self) -> AcceptFuture<'_> {
+        AcceptFuture { listener: self }
+    }
+}
+
+impl Drop for AsyncTcpListener {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        self.reactor.deregister_fd_u32(self.fd);
+        close_fd(self.fd);
+    }
+}
+
+pub struct AcceptFuture<'a> {
+    listener: &'a AsyncTcpListener,
+}
+
+impl<'a> Drop for AcceptFuture<'a> {
+    fn drop(&mut self) {}
+}
+
+impl<'a> Future for AcceptFuture<'a> {
+    type Output = io::Result<(AsyncTcpStream, SocketAddrV4)>;
+
+    #[partial]
+    #[unconfined]
+    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Self::Output> {
+        match try_accept_v4(self.listener.fd) {
+            Ok(Some((client_fd, peer))) => Poll::Ready(Ok((
+                AsyncTcpStream {
+                    fd: client_fd,
+                    reactor: self.listener.reactor.clone(),
+                },
+                peer,
+            ))),
+            Ok(None) => {
+                if let Err(e) = self.listener.reactor.register_fd(
+                    self.listener.fd,
+                    INTEREST_READ,
+                    context.waker().clone(),
+                ) {
+                    return Poll::Ready(Err(e));
+                }
+                // Re-check after registering to avoid lost edges.
+                match try_accept_v4(self.listener.fd) {
+                    Ok(Some((client_fd, peer))) => Poll::Ready(Ok((
+                        AsyncTcpStream {
+                            fd: client_fd,
+                            reactor: self.listener.reactor.clone(),
+                        },
+                        peer,
+                    ))),
+                    Ok(None) => Poll::Pending,
+                    Err(e) => Poll::Ready(Err(e)),
+                }
+            }
+            Err(e) => Poll::Ready(Err(e)),
+        }
+    }
+
+    fn finish(pin self) {}
+}
+
+/// Asynchronous TCP stream implementing `AsyncRead` and `AsyncWrite`.
+pub struct AsyncTcpStream {
+    fd: u32,
+    reactor: ReactorHandle,
+}
+
+impl AsyncTcpStream {
+    #[partial]
+    #[unconfined]
+    pub fn connect(reactor: ReactorHandle, addr: SocketAddrV4) -> ConnectFuture {
+        ConnectFuture {
+            reactor,
+            addr,
+            fd: None,
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn local_addr(&self) -> io::Result<SocketAddrV4> {
+        getsockname_v4(self.fd)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn shutdown(&self) -> io::Result<()> {
+        shutdown_write(self.fd)
+    }
+}
+
+impl Drop for AsyncTcpStream {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        self.reactor.deregister_fd_u32(self.fd);
+        close_fd(self.fd);
+    }
+}
+
+impl AsyncRead for AsyncTcpStream {
+    #[partial]
+    #[unconfined]
+    fn poll_read(
+        &pin mut self,
+        context: &mut Context<'_>,
+        buffer: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        if buffer.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        match try_recv(self.fd, buffer) {
+            Ok(Some(n)) => Poll::Ready(Ok(n)),
+            Ok(None) => {
+                if let Err(e) =
+                    self.reactor
+                        .register_fd(self.fd, INTEREST_READ, context.waker().clone())
+                {
+                    return Poll::Ready(Err(e));
+                }
+                match try_recv(self.fd, buffer) {
+                    Ok(Some(n)) => Poll::Ready(Ok(n)),
+                    Ok(None) => Poll::Pending,
+                    Err(e) => Poll::Ready(Err(e)),
+                }
+            }
+            Err(e) => Poll::Ready(Err(e)),
+        }
+    }
+}
+
+impl AsyncWrite for AsyncTcpStream {
+    #[partial]
+    #[unconfined]
+    fn poll_write(
+        &pin mut self,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if bytes.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        match try_send(self.fd, bytes) {
+            Ok(Some(n)) => Poll::Ready(Ok(n)),
+            Ok(None) => {
+                if let Err(e) =
+                    self.reactor
+                        .register_fd(self.fd, INTEREST_WRITE, context.waker().clone())
+                {
+                    return Poll::Ready(Err(e));
+                }
+                match try_send(self.fd, bytes) {
+                    Ok(Some(n)) => Poll::Ready(Ok(n)),
+                    Ok(None) => Poll::Pending,
+                    Err(e) => Poll::Ready(Err(e)),
+                }
+            }
+            Err(e) => Poll::Ready(Err(e)),
+        }
+    }
+
+    fn poll_flush(&pin mut self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_shutdown(&pin mut self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(shutdown_write(self.fd))
+    }
+}
+
+/// Future returned by `AsyncTcpStream::connect`.
+pub struct ConnectFuture {
+    reactor: ReactorHandle,
+    addr: SocketAddrV4,
+    fd: Option<u32>,
+}
+
+impl Drop for ConnectFuture {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        if let Some(fd) = self.fd.take() {
+            self.reactor.deregister_fd_u32(fd);
+            close_fd(fd);
+        }
+    }
+}
+
+impl Future for ConnectFuture {
+    type Output = io::Result<AsyncTcpStream>;
+
+    #[partial]
+    #[unconfined]
+    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<io::Result<AsyncTcpStream>> {
+        if let Some(fd) = self.fd {
+            // Woken on POLLOUT after EINPROGRESS — connection attempt completed.
+            let taken = self.fd.take();
+            if let Some(c) = taken {
+                return Poll::Ready(Ok(AsyncTcpStream {
+                    fd: c,
+                    reactor: self.reactor.clone(),
+                }));
+            }
+            let _ = fd;
+        }
+        let fd = match create_tcp_socket() {
+            Ok(f) => f,
+            Err(e) => return Poll::Ready(Err(e)),
+        };
+        match start_connect_v4(fd, self.addr) {
+            Ok(true) => Poll::Ready(Ok(AsyncTcpStream {
+                fd,
+                reactor: self.reactor.clone(),
+            })),
+            Ok(false) => {
+                self.fd = Some(fd);
+                if let Err(e) =
+                    self.reactor
+                        .register_fd(fd, INTEREST_WRITE, context.waker().clone())
+                {
+                    if let Some(f) = self.fd.take() {
+                        close_fd(f);
+                    }
+                    return Poll::Ready(Err(e));
+                }
+                // Check non-blocking poll(POLLOUT, 0) in case handshake finished before register.
+                let f = fd.to_le_bytes();
+                let mut pfd = [f[0], f[1], f[2], f[3], 4, 0, 0, 0];
+                if std::os::linux::poll(&mut pfd, 1, 0) > 0 {
+                    let rev = i16::from_le_bytes([pfd[6], pfd[7]]);
+                    if (rev & 4) != 0 {
+                        if let Some(c) = self.fd.take() {
+                            return Poll::Ready(Ok(AsyncTcpStream {
+                                fd: c,
+                                reactor: self.reactor.clone(),
+                            }));
+                        }
+                    }
+                }
+                Poll::Pending
+            }
+            Err(e) => {
+                close_fd(fd);
+                Poll::Ready(Err(e))
+            }
+        }
+    }
+
+    fn finish(pin self) {}
+}

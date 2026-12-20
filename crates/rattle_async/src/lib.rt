@@ -1,0 +1,273 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle_async` — Tokio-familiar, pure-Rattle, AnTT-verified async runtime umbrella.
+//!
+//! Combines:
+//!   - `rattle_async_core` (zero-OS-dep AnTT-proved lifecycle, ring/wheel math, pin combinators, traits)
+//!   - `rattle_async_sync` (`oneshot`, bounded `mpsc`, `Notify`, `Semaphore`)
+//!   - `rattle_async_executor` (`CurrentThreadRuntime`, `MultiThreadRuntime`, 1-word `TaskWaker`)
+//!   - `rattle_async_sim` (`SimRuntime` deterministic virtual-clock simulator)
+//!   - `rattle_async_reactor` (`PollReactor` + `EpollReactor`)
+//!   - `rattle_async_net` (`AsyncTcpListener`, `AsyncTcpStream`, `AsyncUdpSocket`, `sleep_ms`, `timeout_ms`)
+
+use std::future::Future;
+
+pub use rattle_async_core::{join, select};
+pub use rattle_async_executor::{
+    AbortHandle, CurrentThreadRuntime, Handle as PoolHandle, JoinError, JoinHandle, LocalHandle,
+    MultiThreadRuntime, PoolAbortHandle, PoolJoinHandle, block_on, run_on_threads,
+};
+pub use rattle_async_reactor::{BackendKind, Reactor, ReactorHandle};
+pub use rattle_async_sim::{SimElapsed, SimHandle, SimRuntime, SimSleep, SimTimeout};
+
+/// Asynchronous I/O traits and helpers (`AsyncRead`, `AsyncWrite`, `read_exact`, `write_all`).
+pub mod io {
+    pub use rattle_async_core::traits::{
+        AsyncRead, AsyncWrite, NextFuture, ReadFuture, SliceReader, Stream, VecWriter, WriteFuture,
+        next, read, read_exact, write, write_all,
+    };
+}
+
+/// Core combinators, lifecycle state machine, and driver traits.
+pub mod core {
+    pub use rattle_async_core::*;
+}
+
+/// Task handles and cooperative yield helpers.
+pub mod task {
+    pub use rattle_async_core::combinators::{Either, EitherOut, Fuse, Join, Race, Stage, YieldNow, fuse, join, race, yield_now};
+    pub use rattle_async_executor::{
+        AbortHandle, JoinError, JoinHandle, PoolAbortHandle, PoolJoinHandle,
+    };
+}
+
+/// Async synchronization primitives (`oneshot`, bounded `mpsc`, `Notify`, `Semaphore`).
+pub mod sync {
+    pub use rattle_async_sync::*;
+}
+
+/// Cross-platform asynchronous TCP & UDP sockets.
+pub mod net {
+    pub use rattle_async_net::{
+        AcceptFuture, AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, ConnectFuture,
+        SocketAddrV4, UdpRecvFrom, UdpSendTo,
+    };
+}
+
+/// Monotonic real-time timers (`sleep_ms`, `timeout_ms`, `Deadline`, `Elapsed`).
+pub mod time {
+    pub use rattle_async_net::{
+        Deadline, Elapsed, Sleep, Timeout, sleep_ms, sleep_until, timeout_ms,
+    };
+    pub use rattle_async_reactor::monotonic_now_ms;
+}
+
+/// Cross-platform readiness reactor (`PollReactor` on macOS, `EpollReactor` on Linux).
+pub mod reactor {
+    pub use rattle_async_reactor::*;
+}
+
+/// Deterministic virtual-clock simulation runtime (`SimRuntime`).
+pub mod sim {
+    pub use rattle_async_sim::*;
+}
+
+/// Explicit capability handle passed into `Runtime::block_on_with` for current-thread runtimes.
+#[derive(Clone, Drop)]
+pub struct LocalRuntimeHandle {
+    pub executor: LocalHandle,
+    pub reactor: ReactorHandle,
+}
+
+impl LocalRuntimeHandle {
+    #[partial]
+    pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Drop + 'static,
+        F::Output: Drop + 'static,
+    {
+        self.executor.spawn(future)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn sleep_ms(&self, duration_ms: u64) -> time::Sleep {
+        time::sleep_ms(self.reactor.clone(), duration_ms)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn timeout_ms<F: Future + Drop>(&self, duration_ms: u64, future: F) -> time::Timeout<F> {
+        time::timeout_ms(self.reactor.clone(), duration_ms, future)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn tcp_bind(&self, addr: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> {
+        net::AsyncTcpListener::bind(self.reactor.clone(), addr)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn tcp_connect(&self, addr: net::SocketAddrV4) -> net::ConnectFuture {
+        net::AsyncTcpStream::connect(self.reactor.clone(), addr)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn udp_bind(&self, addr: net::SocketAddrV4) -> std::io::Result<net::AsyncUdpSocket> {
+        net::AsyncUdpSocket::bind(self.reactor.clone(), addr)
+    }
+}
+
+/// Explicit capability handle for multi-threaded runtimes (`Clone + Send + Sync`).
+#[derive(Clone, Drop)]
+pub struct Handle {
+    pub executor: PoolHandle,
+    pub reactor: ReactorHandle,
+}
+
+impl Handle {
+    #[partial]
+    pub fn spawn<F>(&self, future: F) -> PoolJoinHandle<F::Output>
+    where
+        F: Future + Send + Drop + 'static,
+        F::Output: Send + Drop + 'static,
+    {
+        self.executor.spawn(future)
+    }
+
+    #[partial]
+    pub fn spawn_blocking<F, T>(&self, work: F) -> PoolJoinHandle<T>
+    where
+        F: FnOnce() -> T + Send + Drop + 'static,
+        T: Send + Drop + 'static,
+    {
+        self.executor.spawn_blocking(work)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn sleep_ms(&self, duration_ms: u64) -> time::Sleep {
+        time::sleep_ms(self.reactor.clone(), duration_ms)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn timeout_ms<F: Future + Drop>(&self, duration_ms: u64, future: F) -> time::Timeout<F> {
+        time::timeout_ms(self.reactor.clone(), duration_ms, future)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn tcp_bind(&self, addr: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> {
+        net::AsyncTcpListener::bind(self.reactor.clone(), addr)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn tcp_connect(&self, addr: net::SocketAddrV4) -> net::ConnectFuture {
+        net::AsyncTcpStream::connect(self.reactor.clone(), addr)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn udp_bind(&self, addr: net::SocketAddrV4) -> std::io::Result<net::AsyncUdpSocket> {
+        net::AsyncUdpSocket::bind(self.reactor.clone(), addr)
+    }
+}
+
+/// Batteries-included Tokio-familiar runtime (`Runtime::new_current_thread()` or `Runtime::new_multi_thread(n)`).
+#[derive(Drop)]
+pub struct LocalRuntime {
+    executor: CurrentThreadRuntime,
+    reactor: Reactor,
+}
+
+impl LocalRuntime {
+    #[partial]
+    #[unconfined]
+    pub fn new() -> std::io::Result<LocalRuntime> {
+        Ok(LocalRuntime {
+            executor: CurrentThreadRuntime::new(),
+            reactor: Reactor::new()?,
+        })
+    }
+
+    pub fn handle(&self) -> LocalRuntimeHandle {
+        LocalRuntimeHandle {
+            executor: self.executor.handle(),
+            reactor: self.reactor.handle(),
+        }
+    }
+
+    pub fn backend_kind(&self) -> BackendKind {
+        self.reactor.backend_kind()
+    }
+
+    #[partial]
+    pub fn block_on<F: Future + Drop>(&self, future: F) -> F::Output {
+        self.executor.block_on(future)
+    }
+
+    #[partial]
+    pub fn block_on_with<F, Fut>(&self, make: F) -> Fut::Output
+    where
+        F: FnOnce(LocalRuntimeHandle) -> Fut,
+        Fut: Future + Drop,
+    {
+        let fut = make(self.handle());
+        self.executor.block_on(fut)
+    }
+}
+
+/// Multi-threaded Tokio-familiar runtime pairing `MultiThreadRuntime` with `Reactor`.
+#[derive(Drop)]
+pub struct Runtime {
+    executor: MultiThreadRuntime,
+    reactor: Reactor,
+}
+
+impl Runtime {
+    #[partial]
+    #[unconfined]
+    pub fn new_current_thread() -> std::io::Result<LocalRuntime> {
+        LocalRuntime::new()
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn new_multi_thread(workers: usize) -> std::io::Result<Runtime> {
+        Ok(Runtime {
+            executor: MultiThreadRuntime::new(workers),
+            reactor: Reactor::new()?,
+        })
+    }
+
+    pub fn handle(&self) -> Handle {
+        Handle {
+            executor: self.executor.handle(),
+            reactor: self.reactor.handle(),
+        }
+    }
+
+    pub fn backend_kind(&self) -> BackendKind {
+        self.reactor.backend_kind()
+    }
+
+    #[partial]
+    pub fn block_on<F: Future + Drop>(&self, future: F) -> F::Output {
+        self.executor.block_on(future)
+    }
+
+    #[partial]
+    pub fn block_on_with<F, Fut>(&self, make: F) -> Fut::Output
+    where
+        F: FnOnce(Handle) -> Fut,
+        Fut: Future + Drop,
+    {
+        let fut = make(self.handle());
+        self.executor.block_on(fut)
+    }
+}

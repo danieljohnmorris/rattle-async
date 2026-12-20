@@ -1,0 +1,48 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Monotonic millisecond clock and runtime kernel capability probe (Linux epoll vs. Darwin poll).
+
+use core::sync::atomic::{AtomicU8, Ordering};
+use std::os::linux;
+
+const CLOCK_MONOTONIC: u32 = 1;
+const EPOLL_CLOEXEC: u32 = 0x8_0000;
+
+/// 0 = unknown, 1 = Darwin/non-epoll, 2 = Linux (epoll supported).
+static KERNEL_KIND: AtomicU8 = AtomicU8::new(0);
+
+/// Returns `true` if the host kernel supports Linux `epoll_create1`, `false` on Darwin `arm64-macos`.
+#[partial]
+#[unconfined]
+pub fn is_linux_kernel() -> bool {
+    let cached = KERNEL_KIND.load(Ordering::Acquire);
+    if cached != 0 {
+        return cached == 2;
+    }
+    let fd = linux::epoll_create1(EPOLL_CLOEXEC);
+    if fd >= 0 {
+        let _ = unsafe { linux::close(fd as u32) };
+        KERNEL_KIND.store(2, Ordering::Release);
+        true
+    } else {
+        KERNEL_KIND.store(1, Ordering::Release);
+        false
+    }
+}
+
+/// Monotonic elapsed milliseconds via `clock_gettime(CLOCK_MONOTONIC)` (works on Linux & macOS).
+#[partial]
+#[unconfined]
+pub fn monotonic_now_ms() -> u64 {
+    let mut ts = [0u8; 16];
+    let rc = linux::clock_gettime(CLOCK_MONOTONIC, &mut ts);
+    if rc < 0 {
+        return 0;
+    }
+    let sec = i64::from_le_bytes([ts[0], ts[1], ts[2], ts[3], ts[4], ts[5], ts[6], ts[7]]);
+    let nsec = i64::from_le_bytes([ts[8], ts[9], ts[10], ts[11], ts[12], ts[13], ts[14], ts[15]]);
+    let sec_u = if sec < 0 { 0u64 } else { sec as u64 };
+    let nsec_u = if nsec < 0 { 0u64 } else { nsec as u64 };
+    sec_u.saturating_mul(1000).saturating_add(nsec_u / 1_000_000)
+}

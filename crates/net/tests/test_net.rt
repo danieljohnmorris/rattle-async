@@ -1,0 +1,161 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Integration tests for `rattle_async_reactor`, `rattle_async_net`, and `rattle_async` umbrella:
+//!   - Reactor auto-selection (`Poll` on macOS, `Epoll` on Linux) + forced `PollReactor` test
+//!   - Real-time `sleep_ms` and `timeout_ms` (both success and `Elapsed`)
+//!   - `AsyncTcpListener` + `AsyncTcpStream` (`AsyncRead` / `AsyncWrite` + `read_exact` / `write_all`)
+//!   - `AsyncUdpSocket` loopback send/recv round-trip
+
+use rattle_async::io::{read_exact, write_all};
+use rattle_async::net::SocketAddrV4;
+use rattle_async::sync::Notify;
+use rattle_async::time::{Elapsed, monotonic_now_ms};
+use rattle_async::{BackendKind, Reactor, Runtime};
+use std::sync::Arc;
+
+#[partial]
+#[unconfined]
+fn test_timers_and_backend() -> bool {
+    let Ok(rt) = Runtime::new_current_thread() else {
+        return false;
+    };
+    let kind = rt.backend_kind();
+    let kind_name = match kind {
+        BackendKind::Poll => "PollReactor",
+        BackendKind::Epoll => "EpollReactor",
+    };
+    println!("  reactor backend = {kind_name}");
+
+    let timer_ok = rt.block_on_with(|h| async move {
+        let t0 = monotonic_now_ms();
+        h.sleep_ms(30).await;
+        let elapsed = monotonic_now_ms() - t0;
+        println!("  sleep_ms(30) elapsed={elapsed}ms");
+        let sleep_ok = elapsed >= 20;
+
+        let never = Arc::new(Notify::new());
+        let timed_out = h.timeout_ms(25, never.notified()).await;
+        let fast_ok = h.timeout_ms(200, h.sleep_ms(10)).await;
+        println!("  timeout checks done");
+        sleep_ok && timed_out == Err(Elapsed) && fast_ok == Ok(())
+    });
+
+    // Also explicitly test PollReactor constructor on EVERY OS (Linux + macOS).
+    let poll_ok = match Reactor::new_poll() {
+        Ok(r) => r.backend_kind() == BackendKind::Poll,
+        Err(_) => false,
+    };
+    println!("  timers_and_backend ok={timer_ok} poll_ok={poll_ok}");
+
+    timer_ok && poll_ok
+}
+
+#[partial]
+#[unconfined]
+fn test_tcp_and_udp_loopback() -> bool {
+    let Ok(rt) = Runtime::new_multi_thread(2) else {
+        return false;
+    };
+    rt.block_on_with(|h| async move {
+        // 1. TCP loopback bind on ephemeral port 0 + echo
+        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(0)) else {
+            println!("  tcp_bind failed");
+            return false;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            println!("  local_addr failed");
+            return false;
+        };
+        println!("  tcp listening on port {}", addr.port);
+
+        let server = h.spawn(async move {
+            let Ok((mut conn, _peer)) = listener.accept().await else {
+                println!("  accept failed");
+                return false;
+            };
+            println!("  server accepted");
+            let mut buf = [0u8; 16];
+            if read_exact(&pin mut conn, &mut buf).await.is_err() {
+                println!("  server read_exact failed");
+                return false;
+            }
+            if write_all(&pin mut conn, &buf).await.is_err() {
+                println!("  server write_all failed");
+                return false;
+            }
+            println!("  server echoed");
+            true
+        });
+
+        let Ok(mut client) = h.tcp_connect(addr).await else {
+            println!("  tcp_connect failed");
+            return false;
+        };
+        println!("  client connected");
+        let payload = b"rattle-async-tcp";
+        if write_all(&pin mut client, payload).await.is_err() {
+            println!("  client write_all failed");
+            return false;
+        }
+        let mut reply = [0u8; 16];
+        if read_exact(&pin mut client, &mut reply).await.is_err() {
+            println!("  client read_exact failed");
+            return false;
+        }
+        let srv_ok = server.await == Ok(true);
+        let tcp_ok = srv_ok && reply.as_slice() == payload;
+        println!("  tcp_loopback ok={tcp_ok}");
+
+        // 2. UDP loopback round-trip
+        let Ok(sock_a) = h.udp_bind(SocketAddrV4::localhost(0)) else {
+            return false;
+        };
+        let Ok(sock_b) = h.udp_bind(SocketAddrV4::localhost(0)) else {
+            return false;
+        };
+        let Ok(addr_a) = sock_a.local_addr() else {
+            return false;
+        };
+        let Ok(addr_b) = sock_b.local_addr() else {
+            return false;
+        };
+
+        let udp_srv = h.spawn(async move {
+            let mut buf = [0u8; 32];
+            let Ok((n, from)) = sock_b.recv_from(&mut buf).await else {
+                return false;
+            };
+            sock_b.send_to(&buf[..n], from).await.is_ok()
+        });
+
+        let msg = b"udp-ping-ok";
+        if sock_a.send_to(msg, addr_b).await.is_err() {
+            return false;
+        }
+        let mut rbuf = [0u8; 32];
+        let udp_client_ok = match h.timeout_ms(1000, sock_a.recv_from(&mut rbuf)).await {
+            Ok(Ok((n, _from))) => n == msg.len() && &rbuf[..n] == msg,
+            _ => false,
+        };
+        let _ = addr_a;
+        let udp_ok = udp_srv.await == Ok(true) && udp_client_ok;
+
+        tcp_ok && udp_ok
+    })
+}
+
+#[partial]
+#[unconfined]
+fn main() -> u8 {
+    if !test_timers_and_backend() {
+        println!("FAIL: timers_and_backend");
+        return 1;
+    }
+    if !test_tcp_and_udp_loopback() {
+        println!("FAIL: tcp_and_udp_loopback");
+        return 2;
+    }
+    println!("PASS: rattle_async_net + rattle_async_reactor + rattle_async umbrella");
+    0
+}

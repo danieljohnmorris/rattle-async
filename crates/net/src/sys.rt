@@ -1,0 +1,315 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Portable pure-Rattle IPv4 non-blocking socket syscalls for `arm64-macos`, `aarch64-linux`,
+//! and `x86_64-linux`.
+//!
+//! Automatically encodes Linux (`family: u16`) vs. Darwin (`len: u8, family: u8`) `sockaddr_in`
+//! and selects per-OS non-blocking flags (`SOCK_NONBLOCK` + `MSG_DONTWAIT=0x40|MSG_NOSIGNAL` on
+//! Linux; `poll(0)`-guarded `accept` + `MSG_DONTWAIT=0x80` on Darwin `arm64-macos`).
+
+use rattle_async_reactor::is_linux_kernel;
+use std::io;
+use std::os::linux;
+
+const AF_INET: u32 = 2;
+const SOCK_STREAM: u32 = 1;
+const SOCK_DGRAM: u32 = 2;
+const SOCK_NONBLOCK: u32 = 0x800;
+const SOCK_CLOEXEC: u32 = 0x8_0000;
+const SOL_SOCKET_LINUX: u32 = 1;
+const SO_REUSEADDR_LINUX: u32 = 2;
+const FIONBIO_LINUX: u32 = 0x5421;
+
+const MSG_DONTWAIT_LINUX: u32 = 0x40;
+const MSG_NOSIGNAL_LINUX: u32 = 0x4000;
+const MSG_DONTWAIT_DARWIN: u32 = 0x80;
+
+const EAGAIN: isize = -11;
+const EINPROGRESS: isize = -115;
+const EINTR: isize = -4;
+const EPIPE: isize = -32;
+const ECONNRESET: isize = -104;
+const ECONNREFUSED: isize = -111;
+const EADDRINUSE: isize = -98;
+
+const POLLIN: i16 = 0x0001;
+
+/// IPv4 socket address (`ip: [u8; 4]`, `port: u16`).
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct SocketAddrV4 {
+    pub ip: [u8; 4],
+    pub port: u16,
+}
+
+impl SocketAddrV4 {
+    pub fn new(ip: [u8; 4], port: u16) -> SocketAddrV4 {
+        SocketAddrV4 { ip, port }
+    }
+
+    pub fn localhost(port: u16) -> SocketAddrV4 {
+        SocketAddrV4 {
+            ip: [127, 0, 0, 1],
+            port,
+        }
+    }
+}
+
+pub fn encode_sockaddr_in(addr: SocketAddrV4, is_linux: bool) -> [u8; 16] {
+    let p = addr.port.to_be_bytes();
+    if is_linux {
+        [
+            2, 0, p[0], p[1], addr.ip[0], addr.ip[1], addr.ip[2], addr.ip[3], 0, 0, 0, 0, 0, 0, 0, 0,
+        ]
+    } else {
+        [
+            16, 2, p[0], p[1], addr.ip[0], addr.ip[1], addr.ip[2], addr.ip[3], 0, 0, 0, 0, 0, 0, 0, 0,
+        ]
+    }
+}
+
+pub fn decode_sockaddr_in(buf: &[u8]) -> SocketAddrV4 {
+    let port = u16::from_be_bytes([buf[2], buf[3]]);
+    SocketAddrV4 {
+        ip: [buf[4], buf[5], buf[6], buf[7]],
+        port,
+    }
+}
+
+pub fn map_errno(rc: isize) -> io::Error {
+    if rc == EAGAIN {
+        io::Error::from(io::ErrorKind::WouldBlock)
+    } else if rc == EPIPE {
+        io::Error::from(io::ErrorKind::BrokenPipe)
+    } else if rc == ECONNRESET {
+        io::Error::from(io::ErrorKind::ConnectionReset)
+    } else if rc == ECONNREFUSED {
+        io::Error::from(io::ErrorKind::ConnectionRefused)
+    } else if rc == EADDRINUSE {
+        io::Error::from(io::ErrorKind::AddrInUse)
+    } else {
+        io::Error::from(io::ErrorKind::Other)
+    }
+}
+
+#[partial]
+#[unconfined]
+pub fn create_tcp_socket() -> io::Result<u32> {
+    let is_linux = is_linux_kernel();
+    let ty = if is_linux {
+        SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC
+    } else {
+        SOCK_STREAM
+    };
+    let rc = linux::socket(AF_INET, ty, 0);
+    if rc < 0 {
+        return Err(map_errno(rc));
+    }
+    let fd = rc as u32;
+    if is_linux {
+        let one = [1u8, 0, 0, 0];
+        let _ = linux::setsockopt_reuseaddr(fd, SOL_SOCKET_LINUX, SO_REUSEADDR_LINUX, Some(&one), 4);
+    }
+    Ok(fd)
+}
+
+#[partial]
+#[unconfined]
+pub fn create_udp_socket() -> io::Result<u32> {
+    let is_linux = is_linux_kernel();
+    let ty = if is_linux {
+        SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC
+    } else {
+        SOCK_DGRAM
+    };
+    let rc = linux::socket(AF_INET, ty, 0);
+    if rc < 0 {
+        return Err(map_errno(rc));
+    }
+    Ok(rc as u32)
+}
+
+#[partial]
+#[unconfined]
+pub fn bind_and_listen(fd: u32, addr: SocketAddrV4, backlog: u32) -> io::Result<()> {
+    let sa = encode_sockaddr_in(addr, is_linux_kernel());
+    let rc = linux::bind(fd, Some(&sa), 16);
+    if rc < 0 {
+        return Err(map_errno(rc));
+    }
+    let rc2 = linux::listen(fd, backlog);
+    if rc2 < 0 {
+        return Err(map_errno(rc2));
+    }
+    Ok(())
+}
+
+#[partial]
+#[unconfined]
+pub fn bind_only(fd: u32, addr: SocketAddrV4) -> io::Result<()> {
+    let sa = encode_sockaddr_in(addr, is_linux_kernel());
+    let rc = linux::bind(fd, Some(&sa), 16);
+    if rc < 0 {
+        return Err(map_errno(rc));
+    }
+    Ok(())
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockname_v4(fd: u32) -> io::Result<SocketAddrV4> {
+    let mut addr_buf = [0u8; 128];
+    let mut len_buf = [128u8, 0, 0, 0];
+    let rc = linux::getsockname(fd, &mut addr_buf, &mut len_buf);
+    if rc < 0 {
+        return Err(map_errno(rc));
+    }
+    Ok(decode_sockaddr_in(&addr_buf))
+}
+
+#[partial]
+#[unconfined]
+fn darwin_has_pollin(fd: u32) -> bool {
+    let f = fd.to_le_bytes();
+    let e = POLLIN.to_le_bytes();
+    let mut pfd = [f[0], f[1], f[2], f[3], e[0], e[1], 0, 0];
+    let rc = linux::poll(&mut pfd, 1, 0);
+    if rc <= 0 {
+        return false;
+    }
+    let rev = i16::from_le_bytes([pfd[6], pfd[7]]);
+    (rev & POLLIN) != 0
+}
+
+#[partial]
+#[unconfined]
+pub fn try_accept_v4(fd: u32) -> io::Result<Option<(u32, SocketAddrV4)>> {
+    let is_linux = is_linux_kernel();
+    if !is_linux && !darwin_has_pollin(fd) {
+        return Ok(None);
+    }
+    let mut addr_buf = [0u8; 128];
+    let mut len_buf = [128u8, 0, 0, 0];
+    let rc = linux::accept(fd, &mut addr_buf, &mut len_buf);
+    if rc == EAGAIN || rc == EINTR {
+        return Ok(None);
+    }
+    if rc < 0 {
+        return Err(map_errno(rc));
+    }
+    let client_fd = rc as u32;
+    if is_linux {
+        let one = [1u8, 0, 0, 0];
+        let _ = linux::ioctl_fionbio(client_fd, FIONBIO_LINUX, Some(&one));
+    }
+    Ok(Some((client_fd, decode_sockaddr_in(&addr_buf))))
+}
+
+/// Returns `Ok(true)` if connected immediately, `Ok(false)` if `EINPROGRESS` (wait for writable).
+#[partial]
+#[unconfined]
+pub fn start_connect_v4(fd: u32, addr: SocketAddrV4) -> io::Result<bool> {
+    let sa = encode_sockaddr_in(addr, is_linux_kernel());
+    let rc = linux::connect(fd, Some(&sa), 16);
+    if rc == 0 {
+        return Ok(true);
+    }
+    if rc == EINPROGRESS || rc == EAGAIN {
+        return Ok(false);
+    }
+    Err(map_errno(rc))
+}
+
+#[partial]
+#[unconfined]
+pub fn try_recv(fd: u32, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    let flags = if is_linux_kernel() {
+        MSG_DONTWAIT_LINUX
+    } else {
+        MSG_DONTWAIT_DARWIN
+    };
+    let mut addr_buf = [0u8; 128];
+    let mut len_buf = [128u8, 0, 0, 0];
+    let rc = linux::recvfrom(fd, buf, flags, &mut addr_buf, &mut len_buf);
+    if rc == EAGAIN || rc == EINTR {
+        return Ok(None);
+    }
+    if rc < 0 {
+        return Err(map_errno(rc));
+    }
+    Ok(Some(rc as usize))
+}
+
+#[partial]
+#[unconfined]
+pub fn try_send(fd: u32, bytes: &[u8]) -> io::Result<Option<usize>> {
+    let flags = if is_linux_kernel() {
+        MSG_DONTWAIT_LINUX | MSG_NOSIGNAL_LINUX
+    } else {
+        MSG_DONTWAIT_DARWIN
+    };
+    let rc = linux::sendto(fd, bytes, flags, None, 0);
+    if rc == EAGAIN || rc == EINTR {
+        return Ok(None);
+    }
+    if rc < 0 {
+        return Err(map_errno(rc));
+    }
+    Ok(Some(rc as usize))
+}
+
+#[partial]
+#[unconfined]
+pub fn try_recv_from_v4(fd: u32, buf: &mut [u8]) -> io::Result<Option<(usize, SocketAddrV4)>> {
+    let flags = if is_linux_kernel() {
+        MSG_DONTWAIT_LINUX
+    } else {
+        MSG_DONTWAIT_DARWIN
+    };
+    let mut addr_buf = [0u8; 128];
+    let mut len_buf = [128u8, 0, 0, 0];
+    let rc = linux::recvfrom(fd, buf, flags, &mut addr_buf, &mut len_buf);
+    if rc == EAGAIN || rc == EINTR {
+        return Ok(None);
+    }
+    if rc < 0 {
+        return Err(map_errno(rc));
+    }
+    Ok(Some((rc as usize, decode_sockaddr_in(&addr_buf))))
+}
+
+#[partial]
+#[unconfined]
+pub fn try_send_to_v4(fd: u32, bytes: &[u8], addr: SocketAddrV4) -> io::Result<Option<usize>> {
+    let is_linux = is_linux_kernel();
+    let flags = if is_linux {
+        MSG_DONTWAIT_LINUX | MSG_NOSIGNAL_LINUX
+    } else {
+        MSG_DONTWAIT_DARWIN
+    };
+    let sa = encode_sockaddr_in(addr, is_linux);
+    let rc = linux::sendto(fd, bytes, flags, Some(&sa), 16);
+    if rc == EAGAIN || rc == EINTR {
+        return Ok(None);
+    }
+    if rc < 0 {
+        return Err(map_errno(rc));
+    }
+    Ok(Some(rc as usize))
+}
+
+#[partial]
+#[unconfined]
+pub fn shutdown_write(fd: u32) -> io::Result<()> {
+    let rc = linux::shutdown(fd, 1); // SHUT_WR
+    if rc < 0 {
+        return Err(map_errno(rc));
+    }
+    Ok(())
+}
+
+#[partial]
+#[unconfined]
+pub fn close_fd(fd: u32) {
+    let _ = unsafe { linux::close(fd) };
+}

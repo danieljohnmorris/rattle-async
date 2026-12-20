@@ -1,0 +1,231 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle_async_reactor` — Cross-platform readiness & timer reactor (`PollReactor` + `EpollReactor`).
+//!
+//! Auto-selects `EpollReactor` on Linux (`x86_64-linux`, `aarch64-linux`) and `PollReactor` on
+//! Darwin (`arm64-macos`), with a dedicated lightweight background driver thread so BOTH
+//! `CurrentThreadRuntime` and `MultiThreadRuntime` share the exact same I/O & timer driver.
+
+pub mod clock;
+pub mod epoll;
+pub mod poll;
+
+pub use clock::{is_linux_kernel, monotonic_now_ms};
+pub use epoll::EpollReactor;
+pub use poll::PollReactor;
+
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::task::Waker;
+use rattle_async_core::traits::{Interest, ReactorDriver, TimerDriver};
+use std::io;
+use std::sync::Arc;
+use std::thread;
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum BackendKind {
+    Poll,
+    Epoll,
+}
+
+#[derive(Drop)]
+enum InnerBackend {
+    Poll(PollReactor),
+    Epoll(EpollReactor),
+}
+
+#[derive(Drop)]
+struct ReactorCore {
+    backend: InnerBackend,
+    stop: AtomicBool,
+}
+
+impl ReactorCore {
+    fn kind(&self) -> BackendKind {
+        match self.backend {
+            InnerBackend::Poll(_) => BackendKind::Poll,
+            InnerBackend::Epoll(_) => BackendKind::Epoll,
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    fn wake(&self) {
+        match self.backend {
+            InnerBackend::Poll(ref p) => p.wake(),
+            InnerBackend::Epoll(ref e) => e.wake(),
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_once(&self, max_wait_ms: u32) {
+        match self.backend {
+            InnerBackend::Poll(ref p) => p.poll_once(max_wait_ms),
+            InnerBackend::Epoll(ref e) => e.poll_once(max_wait_ms),
+        }
+    }
+}
+
+/// Cloneable, thread-safe handle to a running `Reactor` (implements `ReactorDriver` & `TimerDriver`).
+#[derive(Clone, Drop)]
+pub struct ReactorHandle {
+    core: Arc<ReactorCore>,
+}
+
+impl ReactorHandle {
+    pub fn backend_kind(&self) -> BackendKind {
+        self.core.kind()
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn register_fd(&self, fd: u32, interest: Interest, waker: Waker) -> io::Result<u64> {
+        match self.core.backend {
+            InnerBackend::Poll(ref p) => Ok(p.register_interest(fd, interest, waker)),
+            InnerBackend::Epoll(ref e) => e.register_interest(fd, interest, waker),
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn deregister_fd_u32(&self, fd: u32) {
+        match self.core.backend {
+            InnerBackend::Poll(ref p) => p.deregister(fd),
+            InnerBackend::Epoll(ref e) => e.deregister(fd),
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn now_ms(&self) -> u64 {
+        monotonic_now_ms()
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn register_deadline(&self, deadline_ms: u64, waker: Waker) -> u64 {
+        match self.core.backend {
+            InnerBackend::Poll(ref p) => p.register_timer(deadline_ms, waker),
+            InnerBackend::Epoll(ref e) => e.register_timer(deadline_ms, waker),
+        }
+    }
+
+    #[partial]
+    pub fn cancel_deadline(&self, token: u64) {
+        match self.core.backend {
+            InnerBackend::Poll(ref p) => p.cancel_timer(token),
+            InnerBackend::Epoll(ref e) => e.cancel_timer(token),
+        }
+    }
+}
+
+impl ReactorDriver for ReactorHandle {
+    #[partial]
+    #[unconfined]
+    fn register_interest(&self, fd: i32, interest: Interest, waker: Waker) -> io::Result<u64> {
+        if fd < 0 {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        self.register_fd(fd as u32, interest, waker)
+    }
+
+    #[partial]
+    #[unconfined]
+    fn deregister_fd(&self, fd: i32) -> io::Result<()> {
+        if fd < 0 {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        self.deregister_fd_u32(fd as u32);
+        Ok(())
+    }
+}
+
+impl TimerDriver for ReactorHandle {
+    #[partial]
+    #[unconfined]
+    fn now_ms(&self) -> u64 {
+        monotonic_now_ms()
+    }
+
+    #[partial]
+    #[unconfined]
+    fn register_timer(&self, deadline_ms: u64, waker: Waker) -> u64 {
+        self.register_deadline(deadline_ms, waker)
+    }
+
+    #[partial]
+    fn cancel_timer(&self, token: u64) {
+        self.cancel_deadline(token);
+    }
+}
+
+/// Running OS readiness & timer reactor (cleanly joins its driver thread on `Drop`).
+pub struct Reactor {
+    core: Arc<ReactorCore>,
+    driver: Option<thread::JoinHandle<()>>,
+}
+
+impl Reactor {
+    /// Create the optimal reactor for the running OS (`Epoll` on Linux, `Poll` on macOS).
+    #[partial]
+    #[unconfined]
+    pub fn new() -> io::Result<Reactor> {
+        if is_linux_kernel() {
+            let ep = EpollReactor::new()?;
+            Ok(Reactor::start(InnerBackend::Epoll(ep)))
+        } else {
+            let p = PollReactor::new()?;
+            Ok(Reactor::start(InnerBackend::Poll(p)))
+        }
+    }
+
+    /// Force the portable `PollReactor` backend (useful for testing `Poll` on Linux too).
+    #[partial]
+    #[unconfined]
+    pub fn new_poll() -> io::Result<Reactor> {
+        let p = PollReactor::new()?;
+        Ok(Reactor::start(InnerBackend::Poll(p)))
+    }
+
+    #[partial]
+    #[unconfined]
+    fn start(backend: InnerBackend) -> Reactor {
+        let core = Arc::new(ReactorCore {
+            backend,
+            stop: AtomicBool::new(false),
+        });
+        let bg = core.clone();
+        let driver = thread::spawn(move || {
+            while !bg.stop.load(Ordering::Acquire) {
+                bg.poll_once(50);
+            }
+        });
+        Reactor {
+            core,
+            driver: Some(driver),
+        }
+    }
+
+    pub fn handle(&self) -> ReactorHandle {
+        ReactorHandle {
+            core: self.core.clone(),
+        }
+    }
+
+    pub fn backend_kind(&self) -> BackendKind {
+        self.core.kind()
+    }
+}
+
+impl Drop for Reactor {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        self.core.stop.store(true, Ordering::Release);
+        self.core.wake();
+        if let Some(h) = self.driver.take() {
+            h.join();
+        }
+    }
+}

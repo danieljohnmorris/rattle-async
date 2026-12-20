@@ -1,0 +1,372 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Edge-triggered Linux `EpollReactor` (`epoll_create1` + `epoll_ctl_*` + `epoll_wait` + `eventfd2`).
+//!
+//! Automatically probes whether the active compiler/ABI delivers 12-byte packed `epoll_event`
+//! (`x86_64-linux` and shimmed `aarch64-linux`) or native 16-byte `aarch64` `epoll_event`, so
+//! it works cleanly across all Rattle compiler builds with zero `unsafe` and zero buffer overruns.
+
+use core::task::Waker;
+use rattle_async_core::traits::Interest;
+use rattle_async_core::wheel::{clamp_poll_timeout, deadline_remaining};
+use std::io;
+use std::os::linux;
+use std::sync::{Leveled, Mutex};
+
+use crate::clock::monotonic_now_ms;
+
+const EPOLL_CLOEXEC: u32 = 0x8_0000;
+const EFD_NONBLOCK: u32 = 0x800;
+const EFD_CLOEXEC: u32 = 0x8_0000;
+const EPOLL_CTL_ADD: u32 = 1;
+const EPOLL_CTL_DEL: u32 = 2;
+const EPOLL_CTL_MOD: u32 = 3;
+
+const EPOLLIN: u32 = 0x0001;
+const EPOLLOUT: u32 = 0x0004;
+const EPOLLERR: u32 = 0x0008;
+const EPOLLHUP: u32 = 0x0010;
+const EPOLLRDHUP: u32 = 0x2000;
+const EPOLLET: u32 = 0x8000_0000;
+
+const WAKE_TOKEN: u32 = 0x7fff_fffe;
+const PROBE_TOKEN: u32 = 0x5a5a_a5a5;
+const MAX_EVENTS: u32 = 48;
+
+#[derive(Drop)]
+struct EpollEntry {
+    fd: u32,
+    registered_in_kernel: bool,
+    read_waker: Option<Waker>,
+    write_waker: Option<Waker>,
+}
+
+#[derive(Drop)]
+struct EpollTimer {
+    token: u64,
+    deadline_ms: u64,
+    waker: Waker,
+}
+
+#[derive(Drop)]
+struct EpollState {
+    entries: Vec<EpollEntry>,
+    timers: Vec<EpollTimer>,
+    next_token: u64,
+}
+
+/// High-scale Linux edge-triggered epoll reactor.
+pub struct EpollReactor {
+    epfd: u32,
+    wake_efd: u32,
+    event_stride: usize,
+    data_offset: usize,
+    state: Mutex<EpollState, Leveled>,
+}
+
+/// Encode a 32-bit token into both offset 4 (12-byte packed layout) and offset 8 (16-byte aarch64
+/// layout) inside a 16-byte buffer so passing `&buf[..12]` is valid under both ABIs with zero OOB.
+fn encode_epoll_event_dual(events: u32, token: u32) -> [u8; 16] {
+    let e = events.to_le_bytes();
+    let t = token.to_le_bytes();
+    [
+        e[0], e[1], e[2], e[3], // bytes 0..4: events
+        t[0], t[1], t[2], t[3], // bytes 4..8: data low word (12B ABI) / padding (16B ABI)
+        t[0], t[1], t[2], t[3], // bytes 8..12: data high word (12B ABI) / data low word (16B ABI)
+        0, 0, 0, 0, // bytes 12..16: data high word (16B ABI)
+    ]
+}
+
+impl EpollReactor {
+    #[partial]
+    #[unconfined]
+    pub fn new() -> io::Result<EpollReactor> {
+        let ep = linux::epoll_create1(EPOLL_CLOEXEC);
+        if ep < 0 {
+            return Err(io::Error::from(io::ErrorKind::Unsupported));
+        }
+        let epfd = ep as u32;
+        // Initialize eventfd counter to 1 so we can probe 12B vs 16B event stride in one call.
+        let efd = linux::eventfd2(1, EFD_NONBLOCK | EFD_CLOEXEC);
+        if efd < 0 {
+            let _ = unsafe { linux::close(epfd) };
+            return Err(io::Error::from(io::ErrorKind::Other));
+        }
+        let wake_efd = efd as u32;
+
+        // 1. Probe ABI layout (12-byte packed vs 16-byte native aarch64).
+        let probe_ev = encode_epoll_event_dual(EPOLLIN | EPOLLET, PROBE_TOKEN);
+        let rc = linux::epoll_ctl_add(epfd, EPOLL_CTL_ADD, wake_efd, Some(&probe_ev[..12]));
+        if rc < 0 {
+            let _ = unsafe { linux::close(wake_efd) };
+            let _ = unsafe { linux::close(epfd) };
+            return Err(io::Error::from(io::ErrorKind::Other));
+        }
+        let mut probe_buf = [0u8; 16];
+        let mut event_stride: usize = 12;
+        let mut data_offset: usize = 4;
+        if linux::epoll_wait(epfd, &mut probe_buf[..12], 1, 0) > 0 {
+            let at4 = u32::from_le_bytes([probe_buf[4], probe_buf[5], probe_buf[6], probe_buf[7]]);
+            let at8 = u32::from_le_bytes([probe_buf[8], probe_buf[9], probe_buf[10], probe_buf[11]]);
+            if at4 != PROBE_TOKEN && at8 == PROBE_TOKEN {
+                event_stride = 16;
+                data_offset = 8;
+            }
+        }
+        // Drain initial counter and re-arm with `WAKE_TOKEN`.
+        let mut drain = [0u8; 8];
+        let _ = linux::read(wake_efd, &mut drain);
+        let wake_ev = encode_epoll_event_dual(EPOLLIN | EPOLLET, WAKE_TOKEN);
+        let _ = linux::epoll_ctl_mod(epfd, EPOLL_CTL_MOD, wake_efd, Some(&wake_ev[..12]));
+
+        Ok(EpollReactor {
+            epfd,
+            wake_efd,
+            event_stride,
+            data_offset,
+            state: Mutex::with_level(EpollState {
+                entries: Vec::new(),
+                timers: Vec::new(),
+                next_token: 1,
+            }),
+        })
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn wake(&self) {
+        let one = 1u64.to_le_bytes();
+        let _ = linux::write(self.wake_efd, &one);
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn register_interest(&self, fd: u32, interest: Interest, waker: Waker) -> io::Result<u64> {
+        let mut need_kernel_add = false;
+        let mut old_r: Option<Waker> = None;
+        let mut old_w: Option<Waker> = None;
+
+        {
+            let mut guard = self.state.lock();
+            let mut found = false;
+            let mut i: usize = 0;
+            while i < guard.entries.len() {
+                if guard.entries[i].fd == fd {
+                    if interest.is_readable() {
+                        old_r = guard.entries[i].read_waker.replace(waker.clone());
+                    }
+                    if interest.is_writable() {
+                        old_w = guard.entries[i].write_waker.replace(waker.clone());
+                    }
+                    need_kernel_add = !guard.entries[i].registered_in_kernel;
+                    guard.entries[i].registered_in_kernel = true;
+                    found = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !found {
+                let read_waker = if interest.is_readable() {
+                    Some(waker.clone())
+                } else {
+                    None
+                };
+                let write_waker = if interest.is_writable() {
+                    Some(waker)
+                } else {
+                    None
+                };
+                guard.entries.push(EpollEntry {
+                    fd,
+                    registered_in_kernel: true,
+                    read_waker,
+                    write_waker,
+                });
+                need_kernel_add = true;
+            }
+            guard.unlock();
+        }
+        drop(old_r);
+        drop(old_w);
+
+        if need_kernel_add {
+            let ev = encode_epoll_event_dual(EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET, fd);
+            let rc = linux::epoll_ctl_add(self.epfd, EPOLL_CTL_ADD, fd, Some(&ev[..12]));
+            if rc < 0 && rc != -17 {
+                let rc2 = linux::epoll_ctl_mod(self.epfd, EPOLL_CTL_MOD, fd, Some(&ev[..12]));
+                if rc2 < 0 {
+                    return Err(io::Error::from(io::ErrorKind::Other));
+                }
+            }
+        }
+        Ok(fd as u64)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn deregister(&self, fd: u32) {
+        let _ = linux::epoll_ctl_del(self.epfd, EPOLL_CTL_DEL, fd);
+        let mut guard = self.state.lock();
+        let mut removed: Option<EpollEntry> = None;
+        let mut i: usize = 0;
+        while i < guard.entries.len() {
+            if guard.entries[i].fd == fd {
+                removed = Some(guard.entries.swap_remove(i));
+                break;
+            }
+            i += 1;
+        }
+        guard.unlock();
+        drop(removed);
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn register_timer(&self, deadline_ms: u64, waker: Waker) -> u64 {
+        let mut guard = self.state.lock();
+        let token = guard.next_token;
+        guard.next_token += 1;
+        guard.timers.push(EpollTimer {
+            token,
+            deadline_ms,
+            waker,
+        });
+        guard.unlock();
+        self.wake();
+        token
+    }
+
+    #[partial]
+    pub fn cancel_timer(&self, token: u64) {
+        if token == 0 {
+            return;
+        }
+        let mut guard = self.state.lock();
+        let mut removed: Option<EpollTimer> = None;
+        let mut i: usize = 0;
+        while i < guard.timers.len() {
+            if guard.timers[i].token == token {
+                removed = Some(guard.timers.swap_remove(i));
+                break;
+            }
+            i += 1;
+        }
+        guard.unlock();
+        drop(removed);
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn poll_once(&self, max_wait_ms: u32) {
+        let now = monotonic_now_ms();
+        let mut timeout_ms: u32 = max_wait_ms;
+        let mut due_wakers: Vec<Waker> = Vec::new();
+
+        {
+            let mut guard = self.state.lock();
+            let mut i: usize = 0;
+            while i < guard.timers.len() {
+                let rem = deadline_remaining(now, guard.timers[i].deadline_ms);
+                if rem == 0 {
+                    let expired = guard.timers.swap_remove(i);
+                    due_wakers.push(expired.waker);
+                } else {
+                    let clamped = clamp_poll_timeout(rem);
+                    if clamped < timeout_ms {
+                        timeout_ms = clamped;
+                    }
+                    i += 1;
+                }
+            }
+            guard.unlock();
+        }
+
+        if !due_wakers.is_empty() {
+            for w in due_wakers {
+                w.wake();
+            }
+            return;
+        }
+
+        // 48 * 16 = 768 bytes capacity so BOTH 12-byte (576 B) and 16-byte (768 B) ABIs fit safely.
+        let mut ev_buf = [0u8; 768];
+        let n = linux::epoll_wait(self.epfd, &mut ev_buf[..576], MAX_EVENTS, timeout_ms);
+        let mut ready_wakers: Vec<Waker> = Vec::new();
+
+        if n > 0 {
+            let max_c = MAX_EVENTS as usize;
+            let count = if (n as usize) > max_c { max_c } else { n as usize };
+            let stride = self.event_stride;
+            let d_off = self.data_offset;
+            let mut drain_wake = false;
+            let mut guard = self.state.lock();
+            let mut k: usize = 0;
+            while k < count {
+                let base = k * stride;
+                let events = u32::from_le_bytes([ev_buf[base], ev_buf[base + 1], ev_buf[base + 2], ev_buf[base + 3]]);
+                let token = u32::from_le_bytes([
+                    ev_buf[base + d_off], ev_buf[base + d_off + 1], ev_buf[base + d_off + 2], ev_buf[base + d_off + 3],
+                ]);
+                if token == WAKE_TOKEN {
+                    drain_wake = true;
+                } else {
+                    let fd = token;
+                    let is_err = (events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) != 0;
+                    let mut e: usize = 0;
+                    while e < guard.entries.len() {
+                        if guard.entries[e].fd == fd {
+                            if (events & EPOLLIN) != 0 || is_err {
+                                if let Some(w) = guard.entries[e].read_waker.take() {
+                                    ready_wakers.push(w);
+                                }
+                            }
+                            if (events & EPOLLOUT) != 0 || is_err {
+                                if let Some(w) = guard.entries[e].write_waker.take() {
+                                    ready_wakers.push(w);
+                                }
+                            }
+                            break;
+                        }
+                        e += 1;
+                    }
+                }
+                k += 1;
+            }
+            guard.unlock();
+
+            if drain_wake {
+                let mut drain = [0u8; 8];
+                let _ = linux::read(self.wake_efd, &mut drain);
+            }
+        }
+
+        let after = monotonic_now_ms();
+        {
+            let mut guard = self.state.lock();
+            let mut i: usize = 0;
+            while i < guard.timers.len() {
+                if deadline_remaining(after, guard.timers[i].deadline_ms) == 0 {
+                    let expired = guard.timers.swap_remove(i);
+                    ready_wakers.push(expired.waker);
+                } else {
+                    i += 1;
+                }
+            }
+            guard.unlock();
+        }
+
+        for w in ready_wakers {
+            w.wake();
+        }
+    }
+}
+
+impl Drop for EpollReactor {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        let _ = unsafe { linux::close(self.wake_efd) };
+        let _ = unsafe { linux::close(self.epfd) };
+    }
+}
