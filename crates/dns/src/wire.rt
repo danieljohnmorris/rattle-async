@@ -9,7 +9,16 @@ use crate::laws::{
 };
 
 pub const DNS_TYPE_A: u16 = 1;
+pub const DNS_TYPE_CNAME: u16 = 5;
+pub const DNS_TYPE_AAAA: u16 = 28;
 pub const DNS_CLASS_IN: u16 = 1;
+
+#[derive(Clone, Drop)]
+pub struct DnsAnswer {
+    pub addrs: Vec<[u8; 4]>,
+    pub cname: Option<String>,
+    pub truncated: bool,
+}
 
 fn rd_u16_be(b: &[u8], off: usize) -> Option<u16> {
     let end = off.checked_add(2)?;
@@ -88,6 +97,53 @@ pub fn encode_a_query(txid: u16, host: &str) -> Option<Vec<u8>> {
     Some(pkt)
 }
 
+/// Decode an RFC 1035 wire domain name (with compression pointers `0xC0xx`) into a dotted ASCII
+/// hostname string and next packet offset, guarded by AnTT-proved `dns_ptr_step`, `dns_label_len_ok`,
+/// and `dns_qname_len_ok`.
+#[partial]
+pub fn decode_dns_name(pkt: &[u8], start: usize) -> Option<(String, usize)> {
+    if pkt.len() > 65_535 { return None; }
+    let mut pos = start;
+    let mut jumped = false;
+    let mut end_pos: usize = 0;
+    let mut hops: u8 = 0;
+    let mut steps: u32 = 0;
+    let mut out: Vec<u8> = Vec::new();
+
+    while pos < pkt.len() && steps < 256 {
+        steps = steps.saturating_add(1);
+        let len = pkt[pos];
+        if len == 0 {
+            let after = pos.saturating_add(1);
+            let s = core::str::from_utf8(out.as_slice()).ok()?;
+            return Some((String::from(s), if jumped { end_pos } else { after }));
+        }
+        if (len & 0xc0) == 0xc0 {
+            if pos.saturating_add(1) >= pkt.len() { return None; }
+            let target = ((((len & 0x3f) as u16) << 8) | (pkt[pos.saturating_add(1)] as u16));
+            let cur_u16 = (pos & 0xffff) as u16;
+            let st = dns_ptr_step(target, cur_u16, hops);
+            if st.ok == 0 || (target as usize) >= pkt.len() { return None; }
+            if !jumped {
+                end_pos = pos.saturating_add(2);
+                jumped = true;
+            }
+            hops = st.next_hops;
+            pos = target as usize;
+        } else {
+            if dns_label_len_ok(len) == 0 { return None; }
+            let lstart = pos.checked_add(1)?;
+            let next = lstart.checked_add(len as usize)?;
+            if next > pkt.len() { return None; }
+            if !out.is_empty() { out.push(b'.'); }
+            out.extend_from_slice(&pkt[lstart..next]);
+            if dns_qname_len_ok(out.len().saturating_add(2) as u32) == 0 { return None; }
+            pos = next;
+        }
+    }
+    None
+}
+
 /// Skip an RFC 1035 wire domain name (with compression pointers `0xC0xx`), guarded by
 /// AnTT-proved `dns_ptr_step` so malicious pointer cycles can NEVER loop infinitely.
 #[partial]
@@ -128,10 +184,10 @@ pub fn skip_dns_name(pkt: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-/// Decode all IPv4 `A` records from an RFC 1035 DNS response packet, verifying transaction ID,
-/// `QR=1`, `RCODE=0`, compression pointers, and RR payload bounds via AnTT-proved laws.
+/// Decode full RFC 1035 DNS response: `A` records, `CNAME` target, `TC=1` truncation flag,
+/// safely skipping `AAAA` and unknown RRs while enforcing AnTT-proved pointer & bounds laws.
 #[partial]
-pub fn decode_a_response(pkt: &[u8], expected_txid: u16) -> Option<Vec<[u8; 4]>> {
+pub fn decode_response_full(pkt: &[u8], expected_txid: u16) -> Option<DnsAnswer> {
     if pkt.len() < 12 || pkt.len() > 65_535 { return None; }
     let resp_id = rd_u16_be(pkt, 0)?;
     let flags = rd_u16_be(pkt, 2)?;
@@ -139,6 +195,7 @@ pub fn decode_a_response(pkt: &[u8], expected_txid: u16) -> Option<Vec<[u8; 4]>>
     if dns_txid_match(expected_txid, resp_id, qr_bit) == 0 { return None; }
     let rcode = flags & 0x000f;
     if rcode != 0 { return None; }
+    let truncated = (flags & 0x0200) != 0;
 
     let qdcount = rd_u16_be(pkt, 4)? as usize;
     let ancount = rd_u16_be(pkt, 6)? as usize;
@@ -147,12 +204,13 @@ pub fn decode_a_response(pkt: &[u8], expected_txid: u16) -> Option<Vec<[u8; 4]>>
     let mut q: usize = 0;
     while q < qdcount {
         off = skip_dns_name(pkt, off)?;
-        off = off.checked_add(4)?; // QTYPE + QCLASS
+        off = off.checked_add(4)?;
         if off > pkt.len() { return None; }
         q = q.saturating_add(1);
     }
 
     let mut addrs: Vec<[u8; 4]> = Vec::new();
+    let mut cname: Option<String> = None;
     let pkt_len_u32 = pkt.len() as u32;
     let mut a: usize = 0;
     while a < ancount {
@@ -164,15 +222,27 @@ pub fn decode_a_response(pkt: &[u8], expected_txid: u16) -> Option<Vec<[u8; 4]>>
         if off > 65_536 || dns_rdlen_bounds_ok(off as u32, rdlen as u32, pkt_len_u32) == 0 {
             return None;
         }
-        if rtype == DNS_TYPE_A && rclass == DNS_CLASS_IN && rdlen == 4 {
-            if off.saturating_add(3) < pkt.len() {
-                addrs.push([pkt[off], pkt[off + 1], pkt[off + 2], pkt[off + 3]]);
+        if rclass == DNS_CLASS_IN {
+            if rtype == DNS_TYPE_A && rdlen == 4 {
+                if off.saturating_add(3) < pkt.len() {
+                    addrs.push([pkt[off], pkt[off + 1], pkt[off + 2], pkt[off + 3]]);
+                }
+            } else if rtype == DNS_TYPE_CNAME && cname.is_none() {
+                if let Some((target, _)) = decode_dns_name(pkt, off) {
+                    if !target.is_empty() { cname = Some(target); }
+                }
             }
         }
         off = off.saturating_add(rdlen as usize);
         a = a.saturating_add(1);
     }
-    Some(addrs)
+    Some(DnsAnswer { addrs, cname, truncated })
+}
+
+/// Decode all IPv4 `A` records from an RFC 1035 DNS response packet.
+#[partial]
+pub fn decode_a_response(pkt: &[u8], expected_txid: u16) -> Option<Vec<[u8; 4]>> {
+    Some(decode_response_full(pkt, expected_txid)?.addrs)
 }
 
 #[partial]

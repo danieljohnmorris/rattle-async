@@ -8,6 +8,14 @@
 pub const DNS_MAX_LABEL_LEN: u8 = 63;
 pub const DNS_MAX_QNAME_LEN: u32 = 255;
 pub const DNS_MAX_PTR_HOPS: u8 = 16;
+pub const DNS_MAX_CNAME_HOPS: u8 = 8;
+
+pub fn dns_cname_hop_ok(hops: u8) -> u8
+    ensures is_bool { result ≤ 1 }
+    ensures exact_bound { (result ≡ 1) ↔ (hops < 8) }
+{
+    if hops < DNS_MAX_CNAME_HOPS { 1 } else { 0 }
+}
 
 pub fn dns_label_len_ok(len: u8) -> u8
     ensures is_bool { result ≤ 1 }
@@ -67,8 +75,11 @@ fn main() -> u8 {
     let r2 = dns_rdlen_bounds_ok(42, 4, 44);
     let t1 = dns_txid_match(0x1234, 0x1234, 1);
     let t2 = dns_txid_match(0x1234, 0x1234, 0);
+    let c1 = dns_cname_hop_ok(7);
+    let c2 = dns_cname_hop_ok(8);
     if l1 == 1 && l2 == 0 && q1 == 1 && q2 == 0
         && p1 == 1 && h1 == 1 && p2 == 0
         && r1 == 1 && r2 == 0 && t1 == 1 && t2 == 0
+        && c1 == 1 && c2 == 0
     { 0 } else { 1 }
 }

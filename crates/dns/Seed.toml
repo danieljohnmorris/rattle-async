@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_dns"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2026"
 kind = "lib"
 description = "Pure-Rattle, zero-C, AnTT-verified async RFC 1035 UDP DNS resolver with proved compression-pointer loop prevention."
@@ -12,5 +12,6 @@ keywords = ["async", "dns", "rfc1035", "networking", "antt", "verified"]
 rattle = "0.1.0"
 
 [dependencies]
-rattle_async_reactor = "^0.6.0"
-rattle_async_net = "^0.6.0"
+rattle_async_core = "^0.7.0"
+rattle_async_reactor = "^0.7.0"
+rattle_async_net = "^0.7.0"

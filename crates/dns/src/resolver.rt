@@ -1,17 +1,22 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! Pure-Rattle zero-C async UDP DNS resolver (`lookup_ipv4`, `lookup_host`) using `rattle-async`
-//! `AsyncUdpSocket` + `timeout_ms` + `/etc/hosts` + `/etc/resolv.conf` (fallback `1.1.1.1` / `8.8.8.8`).
+//! Pure-Rattle zero-C async UDP + TCP fallback (`TC=1`) RFC 1035 DNS resolver (`lookup_ipv4`,
+//! `lookup_host`) with AnTT-proved bounded CNAME chasing (`<= 8` hops), source-IP validation,
+//! `/etc/hosts`, and `/etc/resolv.conf` (fallback `1.1.1.1` / `8.8.8.8`).
 
+use crate::laws::dns_cname_hop_ok;
 use crate::wire::{
-    decode_a_response, encode_a_query, parse_hosts_lookup, parse_ipv4_literal, parse_resolv_conf,
+    DnsAnswer, decode_response_full, encode_a_query, parse_hosts_lookup, parse_ipv4_literal,
+    parse_resolv_conf,
 };
-use rattle_async_net::{AsyncUdpSocket, SocketAddrV4, timeout_ms};
-use rattle_async_reactor::ReactorHandle;
+use rattle_async_core::traits::{read_exact, write_all};
+use rattle_async_net::{AsyncTcpStream, AsyncUdpSocket, SocketAddrV4, timeout_ms};
+use rattle_async_reactor::{ReactorHandle, monotonic_now_ms};
 use std::io;
 
-#[partial] #[unconfined]
+#[partial]
+#[unconfined]
 fn random_txid() -> u16 {
     let mut b = [0u8; 2];
     let rc = std::os::linux::getrandom(&mut b, 0);
@@ -19,11 +24,18 @@ fn random_txid() -> u16 {
         let v = ((b[0] as u16) << 8) | (b[1] as u16);
         if v == 0 { 0x4242 } else { v }
     } else {
-        0x5241
+        // Fallback if OS getrandom is unavailable: mix monotonic clock + stack address via splitmix64
+        let salt = ((&b as *const [u8; 2]) as usize) as u64;
+        let mut x = monotonic_now_ms().wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ salt;
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let v = ((x ^ (x >> 31)) & 0xffff) as u16;
+        if v == 0 { 0x5241 } else { v }
     }
 }
 
-#[partial] #[unconfined]
+#[partial]
+#[unconfined]
 fn load_nameservers() -> Vec<[u8; 4]> {
     let mut ns: Vec<[u8; 4]> = Vec::new();
     if let Ok(bytes) = std::fs::read("/etc/resolv.conf") {
@@ -33,30 +45,54 @@ fn load_nameservers() -> Vec<[u8; 4]> {
             while i < parsed.len() { ns.push(parsed[i]); i = i.saturating_add(1); }
         }
     }
-    // Always append public anycast fallback resolvers if `/etc/resolv.conf` is absent/IPv6-only/unreachable.
     ns.push([1, 1, 1, 1]);
     ns.push([8, 8, 8, 8]);
     ns
 }
 
-/// Resolve `host` to one or more IPv4 addresses via literal check -> `/etc/hosts` -> async UDP DNS.
-#[partial] #[unconfined]
-pub async fn lookup_ipv4(reactor: ReactorHandle, host: &str) -> io::Result<Vec<[u8; 4]>> {
-    if let Some(ip) = parse_ipv4_literal(host) {
-        return Ok(vec![ip]);
+/// RFC 1035 §4.2.2 TCP DNS fallback when UDP response sets `TC=1` (truncated).
+#[partial]
+#[unconfined]
+async fn query_dns_tcp(
+    reactor: ReactorHandle,
+    ns_addr: SocketAddrV4,
+    query: &[u8],
+    txid: u16,
+) -> Option<DnsAnswer> {
+    if query.len() > 65_535 { return None; }
+    let Ok(Ok(pin mut stream)) = timeout_ms(reactor.clone(), 2000, AsyncTcpStream::connect(reactor.clone(), ns_addr)).await else {
+        return None;
+    };
+    let mut framed = Vec::with_capacity(query.len().saturating_add(2));
+    framed.push(((query.len() >> 8) & 0xff) as u8);
+    framed.push((query.len() & 0xff) as u8);
+    framed.extend_from_slice(query);
+    if timeout_ms(reactor.clone(), 2000, write_all(&pin mut stream, framed.as_slice())).await.is_err() {
+        return None;
     }
-    if host == "localhost" || host == "LOCALHOST" {
-        return Ok(vec![[127, 0, 0, 1]]);
+    let mut len_buf = [0u8; 2];
+    match timeout_ms(reactor.clone(), 2000, read_exact(&pin mut stream, &mut len_buf)).await {
+        Ok(Ok(())) => {}
+        _ => return None,
     }
-    if let Ok(bytes) = std::fs::read("/etc/hosts") {
-        if let Ok(text) = core::str::from_utf8(bytes.as_slice()) {
-            if let Some(ip) = parse_hosts_lookup(text, host) {
-                return Ok(vec![ip]);
-            }
-        }
+    let rlen = ((len_buf[0] as usize) << 8) | (len_buf[1] as usize);
+    if rlen < 12 || rlen > 65_535 { return None; }
+    let mut resp: Vec<u8> = Vec::with_capacity(rlen);
+    let mut i: usize = 0;
+    while i < rlen { resp.push(0); i = i.saturating_add(1); }
+    match timeout_ms(reactor, 2000, read_exact(&pin mut stream, resp.as_mut_slice())).await {
+        Ok(Ok(())) => decode_response_full(resp.as_slice(), txid),
+        _ => None,
     }
+}
 
-    let nameservers = load_nameservers();
+#[partial]
+#[unconfined]
+async fn query_once(
+    reactor: ReactorHandle,
+    nameservers: &[[u8; 4]],
+    host: &str,
+) -> io::Result<DnsAnswer> {
     let sock = AsyncUdpSocket::bind(reactor.clone(), SocketAddrV4::new([0, 0, 0, 0], 0))?;
     let mut buf = [0u8; 1500];
 
@@ -71,10 +107,19 @@ pub async fn lookup_ipv4(reactor: ReactorHandle, host: &str) -> io::Result<Vec<[
             let mut tries: u8 = 0;
             while tries < 3 {
                 match timeout_ms(reactor.clone(), 1500, sock.recv_from(&mut buf)).await {
-                    Ok(Ok((n, _from))) => {
+                    Ok(Ok((n, from))) => {
+                        if from.ip != nameservers[i] || from.port != 53 {
+                            tries = tries.saturating_add(1);
+                            continue;
+                        }
                         let take = if n <= buf.len() { n } else { buf.len() };
-                        if let Some(addrs) = decode_a_response(&buf[..take], txid) {
-                            if !addrs.is_empty() { return Ok(addrs); }
+                        if let Some(ans) = decode_response_full(&buf[..take], txid) {
+                            if ans.truncated {
+                                if let Some(tcp_ans) = query_dns_tcp(reactor.clone(), ns_addr, query.as_slice(), txid).await {
+                                    if !tcp_ans.addrs.is_empty() || tcp_ans.cname.is_some() { return Ok(tcp_ans); }
+                                }
+                            }
+                            if !ans.addrs.is_empty() || ans.cname.is_some() { return Ok(ans); }
                         }
                     }
                     _ => break,
@@ -87,8 +132,47 @@ pub async fn lookup_ipv4(reactor: ReactorHandle, host: &str) -> io::Result<Vec<[
     Err(io::Error::from(io::ErrorKind::NotFound))
 }
 
+/// Resolve `host` to one or more IPv4 addresses via literal check -> `/etc/hosts` -> async UDP/TCP DNS
+/// with AnTT-proved bounded CNAME chain chasing (`<= 8` hops).
+#[partial]
+#[unconfined]
+pub async fn lookup_ipv4(reactor: ReactorHandle, host: &str) -> io::Result<Vec<[u8; 4]>> {
+    let mut current = String::from(host);
+    let mut cname_hops: u8 = 0;
+    let nameservers = load_nameservers();
+
+    loop {
+        if let Some(ip) = parse_ipv4_literal(current.as_str()) {
+            return Ok(vec![ip]);
+        }
+        if current.as_str() == "localhost" || current.as_str() == "LOCALHOST" {
+            return Ok(vec![[127, 0, 0, 1]]);
+        }
+        if let Ok(bytes) = std::fs::read("/etc/hosts") {
+            if let Ok(text) = core::str::from_utf8(bytes.as_slice()) {
+                if let Some(ip) = parse_hosts_lookup(text, current.as_str()) {
+                    return Ok(vec![ip]);
+                }
+            }
+        }
+
+        let ans = query_once(reactor.clone(), nameservers.as_slice(), current.as_str()).await?;
+        if !ans.addrs.is_empty() { return Ok(ans.addrs); }
+        if let Some(next_name) = ans.cname {
+            if dns_cname_hop_ok(cname_hops) == 0 {
+                return Err(io::Error::from(io::ErrorKind::InvalidData));
+            }
+            cname_hops = cname_hops.saturating_add(1);
+            current = next_name;
+        } else {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
+    }
+}
+
 /// Resolve `(host, port)` to `Vec<SocketAddrV4>` (Tokio `net::lookup_host`-familiar).
-#[partial] #[unconfined]
+#[partial]
+#[unconfined]
 pub async fn lookup_host(reactor: ReactorHandle, host: &str, port: u16) -> io::Result<Vec<SocketAddrV4>> {
     let ips = lookup_ipv4(reactor, host).await?;
     let mut out: Vec<SocketAddrV4> = Vec::with_capacity(ips.len());

@@ -8,6 +8,15 @@
 pub const DNS_MAX_LABEL_LEN: u8 = 63;
 pub const DNS_MAX_QNAME_LEN: u32 = 255;
 pub const DNS_MAX_PTR_HOPS: u8 = 16;
+pub const DNS_MAX_CNAME_HOPS: u8 = 8;
+
+/// Proved RFC 1035 CNAME chain depth bound (`hops < 8` allows next CNAME hop, `>= 8` aborts).
+pub fn dns_cname_hop_ok(hops: u8) -> u8
+    ensures is_bool { result ≤ 1 }
+    ensures exact_bound { (result ≡ 1) ↔ (hops < 8) }
+{
+    if hops < DNS_MAX_CNAME_HOPS { 1 } else { 0 }
+}
 
 /// Proved RFC 1035 §2.3.4 label length (`1 <= len <= 63`).
 pub fn dns_label_len_ok(len: u8) -> u8

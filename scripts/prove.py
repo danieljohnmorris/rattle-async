@@ -172,6 +172,11 @@ SUITES = {
                 "if req_id == resp_id && qr_bit == 1 { 1 } else { 0 }",
                 "if qr_bit == 1 { 1 } else { 0 }",
             ),
+            (
+                "dns-cname-over-8",
+                "if hops < DNS_MAX_CNAME_HOPS { 1 } else { 0 }",
+                "if hops <= DNS_MAX_CNAME_HOPS { 1 } else { 0 }",
+            ),
         ],
     },
 }

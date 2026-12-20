@@ -72,15 +72,17 @@ impl<'a> Future for AcceptFuture<'a> {
 }
 
 pub(crate) struct SharedTcpFd {
-    pub(crate) fd: u32,
+    pub(crate) fd: Option<u32>,
     pub(crate) reactor: ReactorHandle,
 }
 
 impl Drop for SharedTcpFd {
     #[partial] #[unconfined]
     fn drop(&mut self) {
-        self.reactor.deregister_fd_u32(self.fd);
-        close_fd(self.fd);
+        if let Some(fd) = self.fd.take() {
+            self.reactor.deregister_fd_u32(fd);
+            close_fd(fd);
+        }
     }
 }
 
@@ -92,55 +94,48 @@ pub struct OwnedReadHalf {
 
 impl OwnedReadHalf {
     #[partial] #[unconfined]
-    pub fn local_addr(&self) -> io::Result<SocketAddrV4> { getsockname_v4(self.shared.fd) }
+    pub fn local_addr(&self) -> io::Result<SocketAddrV4> { match self.shared.fd { Some(fd) => getsockname_v4(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
     #[partial] #[unconfined]
-    pub fn peer_addr(&self) -> io::Result<SocketAddrV4> { getpeername_v4(self.shared.fd) }
+    pub fn peer_addr(&self) -> io::Result<SocketAddrV4> { match self.shared.fd { Some(fd) => getpeername_v4(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
 }
 
 impl Drop for OwnedReadHalf {
     #[partial] #[unconfined]
-    fn drop(&mut self) {
-        if let Some(id) = self.read_op.take() { self.shared.reactor.cancel_uring_op(id); }
-    }
+    fn drop(&mut self) { if let Some(id) = self.read_op.take() { self.shared.reactor.cancel_uring_op(id); } }
 }
 
 impl AsyncRead for OwnedReadHalf {
     #[partial] #[unconfined]
     fn poll_read(&pin mut self, cx: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
-        poll_read_fd(self.shared.fd, &self.shared.reactor, cx, buffer)
+        match self.shared.fd { Some(fd) => poll_read_fd(fd, &self.shared.reactor, cx, buffer), None => Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected))) }
     }
 }
 
 /// Owned write half returned by `AsyncTcpStream::into_split()`.
-pub struct OwnedWriteHalf {
-    pub(crate) shared: Arc<SharedTcpFd>,
-    pub(crate) write_op: Option<u64>,
-}
+pub struct OwnedWriteHalf { pub(crate) shared: Arc<SharedTcpFd>, pub(crate) write_op: Option<u64> }
 
 impl OwnedWriteHalf {
     #[partial] #[unconfined]
-    pub fn local_addr(&self) -> io::Result<SocketAddrV4> { getsockname_v4(self.shared.fd) }
+    pub fn local_addr(&self) -> io::Result<SocketAddrV4> { match self.shared.fd { Some(fd) => getsockname_v4(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
     #[partial] #[unconfined]
-    pub fn peer_addr(&self) -> io::Result<SocketAddrV4> { getpeername_v4(self.shared.fd) }
+    pub fn peer_addr(&self) -> io::Result<SocketAddrV4> { match self.shared.fd { Some(fd) => getpeername_v4(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
     #[partial] #[unconfined]
-    pub fn shutdown(&self) -> io::Result<()> { shutdown_write(self.shared.fd) }
+    pub fn shutdown(&self) -> io::Result<()> { match self.shared.fd { Some(fd) => shutdown_write(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
 }
 
 impl Drop for OwnedWriteHalf {
     #[partial] #[unconfined]
-    fn drop(&mut self) {
-        if let Some(id) = self.write_op.take() { self.shared.reactor.cancel_uring_op(id); }
-    }
+    fn drop(&mut self) { if let Some(id) = self.write_op.take() { self.shared.reactor.cancel_uring_op(id); } }
 }
 
 impl AsyncWrite for OwnedWriteHalf {
     #[partial] #[unconfined]
     fn poll_write(&pin mut self, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
-        poll_write_fd(self.shared.fd, &self.shared.reactor, cx, bytes)
+        match self.shared.fd { Some(fd) => poll_write_fd(fd, &self.shared.reactor, cx, bytes), None => Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected))) }
     }
     fn poll_flush(&pin mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(Ok(())) }
     #[partial] #[unconfined]
-    fn poll_shutdown(&pin mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(shutdown_write(self.shared.fd)) }
+    fn poll_shutdown(&pin mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(self.shutdown()) }
 }
 
 #[partial] #[unconfined]
@@ -218,7 +213,7 @@ impl AsyncTcpStream {
     /// Split into independent `Send` read and write halves (full-duplex concurrent tasks).
     #[partial] #[unconfined]
     pub fn into_split(mut self) -> (OwnedReadHalf, OwnedWriteHalf) {
-        let fd = match self.fd.take() { Some(f) => f, None => 0 };
+        let fd = self.fd.take();
         let rop = self.read_op.take();
         let wop = self.write_op.take();
         let shared = Arc::new(SharedTcpFd { fd, reactor: self.reactor.clone() });

@@ -4,6 +4,7 @@ rattle_library(
     name = "rattle_async_dns",
     deps = [
         "@rattle//library/std",
+        "//crates/core:rattle_async_core",
         "//crates/reactor:rattle_async_reactor",
         "//crates/net:rattle_async_net",
     ],

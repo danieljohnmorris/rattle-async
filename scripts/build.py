@@ -57,7 +57,7 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
         (
             "rattle_async_dns",
             crates_dir / "dns/src/lib.rt",
-            ["core", "os", "std", "rattle_async_reactor", "rattle_async_net"],
+            ["core", "os", "std", "rattle_async_core", "rattle_async_reactor", "rattle_async_net"],
         ),
         (
             "rattle_async_fs",

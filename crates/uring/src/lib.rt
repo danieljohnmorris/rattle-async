@@ -201,9 +201,10 @@ impl UringRing {
         let tail_p = (self.ring_base + self.sq_tail_off) as *const AtomicU32;
         let mut tail = unsafe { (*tail_p).load(Ordering::Relaxed) };
         let head = unsafe { (*head_p).load(Ordering::Acquire) };
-        if tail.wrapping_sub(head) >= self.sq_entries && *pending > 0 {
-            let _ = linux::io_uring_enter(self.ring_fd, *pending, 0, 0);
-            *pending = 0;
+        if tail.wrapping_sub(head) >= self.sq_entries {
+            let to_sub = *pending;
+            let rc = linux::io_uring_enter(self.ring_fd, to_sub, if to_sub == 0 { 1 } else { 0 }, if to_sub == 0 { IORING_ENTER_GETEVENTS } else { 0 });
+            if rc > 0 { *pending = (*pending).saturating_sub(rc as u32); }
             tail = unsafe { (*tail_p).load(Ordering::Relaxed) };
         }
         let idx = tail & self.sq_mask;
@@ -211,13 +212,9 @@ impl UringRing {
         let mut k: usize = 0;
         while k < 64 { unsafe { *sqe.offset(k as isize) = 0; } k += 1; }
         unsafe {
-            *sqe = opcode;
-            *((sqe.offset(4)) as *mut u32) = fd;
-            *((sqe.offset(8)) as *mut u64) = off;
-            *((sqe.offset(16)) as *mut u64) = addr;
-            *((sqe.offset(24)) as *mut u32) = len;
-            *((sqe.offset(28)) as *mut u32) = op_flags;
-            *((sqe.offset(32)) as *mut u64) = ud;
+            *sqe = opcode; *((sqe.offset(4)) as *mut u32) = fd; *((sqe.offset(8)) as *mut u64) = off;
+            *((sqe.offset(16)) as *mut u64) = addr; *((sqe.offset(24)) as *mut u32) = len;
+            *((sqe.offset(28)) as *mut u32) = op_flags; *((sqe.offset(32)) as *mut u64) = ud;
             *((self.ring_base + self.sq_array_off + (idx as usize) * 4) as *mut u32) = idx;
             (*tail_p).store(tail.wrapping_add(1), Ordering::Release);
         }
@@ -262,16 +259,9 @@ impl IoUringReactor {
             let _ = unsafe { linux::close(ring_fd) };
             return Err(io::Error::from(io::ErrorKind::Unsupported));
         }
-        let sq_head_off = rd_u32(&params, 40) as usize;
-        let sq_tail_off = rd_u32(&params, 44) as usize;
-        let sq_mask_off = rd_u32(&params, 48) as usize;
-        let sq_array_off = rd_u32(&params, 64) as usize;
-        let cq_head_off = rd_u32(&params, 80) as usize;
-        let cq_tail_off = rd_u32(&params, 84) as usize;
-        let cq_mask_off = rd_u32(&params, 88) as usize;
-        let cq_cqes_off = rd_u32(&params, 100) as usize;
-        let sq_sz = sq_array_off + (sq_entries as usize) * 4;
-        let cq_sz = cq_cqes_off + (cq_entries as usize) * 16;
+        let (sq_head_off, sq_tail_off, sq_mask_off, sq_array_off) = (rd_u32(&params, 40) as usize, rd_u32(&params, 44) as usize, rd_u32(&params, 48) as usize, rd_u32(&params, 64) as usize);
+        let (cq_head_off, cq_tail_off, cq_mask_off, cq_cqes_off) = (rd_u32(&params, 80) as usize, rd_u32(&params, 84) as usize, rd_u32(&params, 88) as usize, rd_u32(&params, 100) as usize);
+        let (sq_sz, cq_sz) = (sq_array_off + (sq_entries as usize) * 4, cq_cqes_off + (cq_entries as usize) * 16);
         let ring_sz = if sq_sz > cq_sz { sq_sz } else { cq_sz };
         let sqes_sz = (sq_entries as usize) * 64;
         let rp = unsafe { linux::mmap_fd(0, ring_sz, PROT_RW, MAP_SHARED_POP, ring_fd, IORING_OFF_SQ_RING) };
@@ -443,13 +433,7 @@ impl IoUringReactor {
     #[partial] #[unconfined]
     pub fn submit_op(&self, opcode: u8, fd: u32, buf: OwnedBuf, op_flags: u32, waker: Waker) -> u64 {
         let addr = if opcode == OP_ACCEPT { 0u64 } else { buf.data.as_ptr() as u64 };
-        let len = if opcode == OP_ACCEPT {
-            0u32
-        } else if buf.data.len() > 0x7fff_ffff {
-            0x7fff_ffffu32
-        } else {
-            buf.data.len() as u32
-        };
+        let len = if opcode == OP_ACCEPT { 0u32 } else if buf.data.len() > 0x7fff_ffff { 0x7fff_ffffu32 } else { buf.data.len() as u32 };
         let mut g = self.state.lock();
         let id = g.alloc_tok();
         g.ops.push(OpSlot { id, state: ST_SUBMITTED, res: 0, buf: Some(buf), waker: Some(waker) });
@@ -556,7 +540,7 @@ impl IoUringReactor {
             }
             g.unlock();
         }
-        if !due_wakers.is_empty() && polls.is_empty() && ops.is_empty() && cancels.is_empty() {
+        if !due_wakers.is_empty() && polls.is_empty() && ops.is_empty() && cancels.is_empty() && !arm_wake {
             for w in due_wakers { w.wake(); }
             return;
         }
@@ -669,34 +653,20 @@ impl Drop for IoUringReactor {
 impl CustomReactorBackend for IoUringReactor {
     fn kind(&self) -> BackendKind { BackendKind::IoUring }
     #[partial] #[unconfined] fn wake(&self) { IoUringReactor::wake(self); }
-    #[partial] #[unconfined] fn register_interest(&self, fd: u32, interest: Interest, waker: Waker) -> io::Result<u64> {
-        IoUringReactor::register_interest(self, fd, interest, waker)
-    }
+    #[partial] #[unconfined] fn register_interest(&self, fd: u32, interest: Interest, waker: Waker) -> io::Result<u64> { IoUringReactor::register_interest(self, fd, interest, waker) }
     #[partial] #[unconfined] fn deregister(&self, fd: u32) { IoUringReactor::deregister(self, fd); }
-    #[partial] #[unconfined] fn register_timer(&self, deadline_ms: u64, waker: Waker) -> u64 {
-        IoUringReactor::register_timer(self, deadline_ms, waker)
-    }
+    #[partial] #[unconfined] fn register_timer(&self, deadline_ms: u64, waker: Waker) -> u64 { IoUringReactor::register_timer(self, deadline_ms, waker) }
     #[partial] fn cancel_timer(&self, token: u64) { IoUringReactor::cancel_timer(self, token); }
     #[partial] #[unconfined] fn poll_once(&self, max_wait_ms: u32) { IoUringReactor::poll_once(self, max_wait_ms); }
-    #[partial] #[unconfined] fn submit_op(&self, opcode: u8, fd: u32, buf: OwnedBuf, flags: u32, waker: Waker) -> io::Result<u64> {
-        Ok(IoUringReactor::submit_op(self, opcode, fd, buf, flags, waker))
-    }
-    #[partial] fn poll_op(&self, id: u64, waker: Waker) -> Option<(i32, OwnedBuf)> {
-        IoUringReactor::poll_op(self, id, waker)
-    }
+    #[partial] #[unconfined] fn submit_op(&self, opcode: u8, fd: u32, buf: OwnedBuf, flags: u32, waker: Waker) -> io::Result<u64> { Ok(IoUringReactor::submit_op(self, opcode, fd, buf, flags, waker)) }
+    #[partial] fn poll_op(&self, id: u64, waker: Waker) -> Option<(i32, OwnedBuf)> { IoUringReactor::poll_op(self, id, waker) }
     #[partial] fn cancel_op(&self, id: u64) { IoUringReactor::cancel_op(self, id); }
 }
 
 /// Start a `Reactor` backed by native Linux `IoUringReactor` (background driver thread).
 #[partial] #[unconfined]
-pub fn start_io_uring_reactor() -> io::Result<Reactor> {
-    let backend = IoUringReactor::new()?;
-    Ok(Reactor::from_custom(Box::new(backend)))
-}
+pub fn start_io_uring_reactor() -> io::Result<Reactor> { Ok(Reactor::from_custom(Box::new(IoUringReactor::new()?))) }
 
 /// Start an inline `Reactor` backed by native Linux `IoUringReactor` (0 background threads!).
 #[partial] #[unconfined]
-pub fn start_io_uring_reactor_inline() -> io::Result<Reactor> {
-    let backend = IoUringReactor::new()?;
-    Ok(Reactor::from_custom_inline(Box::new(backend)))
-}
+pub fn start_io_uring_reactor_inline() -> io::Result<Reactor> { Ok(Reactor::from_custom_inline(Box::new(IoUringReactor::new()?))) }

@@ -5,8 +5,8 @@
 //! `/etc/resolv.conf` & `/etc/hosts`, optional `--live` public DNS) + `SimCluster` FIFO bursts.
 
 use rattle_async::dns::{
-    decode_a_response, encode_a_query, parse_hosts_lookup, parse_ipv4_literal, parse_resolv_conf,
-    skip_dns_name,
+    decode_a_response, decode_response_full, dns_cname_hop_ok, encode_a_query, parse_hosts_lookup,
+    parse_ipv4_literal, parse_resolv_conf, skip_dns_name,
 };
 use rattle_async::io::{read_exact, write_all};
 use rattle_async::{LocalRuntime, SimCluster};
@@ -69,7 +69,28 @@ fn test_wire_and_cycle_rejection() {
     let hosts = "127.0.0.1 localhost mybox.local\n10.0.0.5 db.internal\n";
     assert_eq!(parse_hosts_lookup(hosts, "MYBOX.LOCAL"), Some([127, 0, 0, 1]));
     assert_eq!(parse_hosts_lookup(hosts, "db.internal"), Some([10, 0, 0, 5]));
-    println!("[test_dns] unit wire + cycle-rejection + config parsers PASS");
+
+    // 7. CNAME + AAAA skipping + TC=1 truncation flag + proved CNAME hop cap (<= 8)
+    assert_eq!(dns_cname_hop_ok(7), 1);
+    assert_eq!(dns_cname_hop_ok(8), 0);
+    let mut mixed: Vec<u8> = Vec::new();
+    // QR=1, TC=1 (0x8380), QD=1, AN=3 (CNAME + AAAA + A)
+    mixed.extend_from_slice(&[0xBE, 0xEF, 0x83, 0x80, 0x00, 0x01, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00]);
+    mixed.extend_from_slice(&q[12..]); // question
+    // RR1: CNAME -> target.com
+    mixed.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x05, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x0C]);
+    mixed.extend_from_slice(&[6, b't', b'a', b'r', b'g', b'e', b't', 3, b'c', b'o', b'm', 0]);
+    // RR2: AAAA (16 bytes, must be cleanly skipped without corrupting A extraction!)
+    mixed.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x1C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x10]);
+    mixed.extend_from_slice(&[0x26, 0x06, 0x28, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    // RR3: A -> 93.184.216.34
+    mixed.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 93, 184, 216, 34]);
+    let full = decode_response_full(mixed.as_slice(), 0xBEEF).expect("decode mixed CNAME+AAAA+A+TC");
+    assert!(full.truncated);
+    assert_eq!(full.cname.as_deref(), Some("target.com"));
+    assert_eq!(full.addrs.len(), 1);
+    assert_eq!(full.addrs[0], [93, 184, 216, 34]);
+    println!("[test_dns] unit wire + cycle-rejection + CNAME + AAAA-skip + TC=1 + config parsers PASS");
 }
 
 #[partial]

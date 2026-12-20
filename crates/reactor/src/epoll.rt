@@ -268,7 +268,8 @@ impl EpollReactor {
         { let mut g = self.state.lock(); timeout_ms = g.timers.collect_due(now, max_wait_ms, &mut wakers); g.unlock(); }
         if !wakers.is_empty() { for w in wakers { w.wake(); } return; }
         let mut buf = [0u8; 768];
-        let n = linux::epoll_wait(self.epfd, &mut buf[..576], MAX_EVENTS, timeout_ms);
+        let cap_bytes = if self.event_stride == 16 { 768usize } else { 576usize };
+        let n = linux::epoll_wait(self.epfd, &mut buf[..cap_bytes], MAX_EVENTS, timeout_ms);
         if n > 0 {
             let max_c = MAX_EVENTS as usize;
             let count = if (n as usize) > max_c { max_c } else { n as usize };

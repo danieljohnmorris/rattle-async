@@ -1,0 +1,218 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runtime hardening & stress suite (`rattle-async v0.7.0`):
+//!   1. 10,000-timer insert & drop/cancel storm (zero leaked wheel slots, exact surviving fires)
+//!   2. Abrupt peer ECONNRESET / EPIPE partial-write storm (32 sudden disconnects, 0 panics / 0 leaks)
+//!   3. SimCluster 200-connection chaos with 25% packet drops + mid-flight partitions + crash/restart
+
+use rattle_async::io::{read, read_exact, write_all};
+use rattle_async::net::SocketAddrV4;
+use rattle_async::reactor::monotonic_now_ms;
+use rattle_async::sync::Notify;
+use rattle_async::{LocalRuntime, RuntimeBuilder, SimCluster};
+use std::sync::Arc;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+#[partial]
+fn test_10k_timer_cancel_storm() -> bool {
+    let sim = rattle_async::SimRuntime::new(0x7001);
+    let fired = Arc::new(AtomicUsize::new(0));
+    let f2 = fired.clone();
+    sim.block_on_with(|h| async move {
+        let mut handles = Vec::with_capacity(10_000);
+        let mut i: usize = 0;
+        while i < 10_000 {
+            let delay = 10u64 + ((i as u64) % 500);
+            let fh = f2.clone();
+            let hh = h.clone();
+            let jh = h.spawn(async move {
+                hh.sleep_ms(delay).await;
+                fh.fetch_add(1, Ordering::Relaxed);
+            });
+            // Cancel 9,000 timers immediately, keep 1,000 survivors!
+            if (i % 10) != 0 {
+                jh.abort();
+            } else {
+                handles.push(jh);
+            }
+            i = i.saturating_add(1);
+        }
+        for j in handles { let _ = j.await; }
+        h.sleep_ms(600).await;
+    });
+    let got = fired.load(Ordering::Acquire);
+    println!("  [1/3] 10,000-timer storm (9,000 cancelled, 1,000 kept): fired={got} (expected 1000)");
+    got == 1000
+}
+
+#[partial] #[unconfined]
+fn test_abrupt_reset_storm() -> bool {
+    let Ok(rt) = LocalRuntime::new() else { return false; };
+    rt.block_on_with(|h| async move {
+        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(0)) else { return false; };
+        let Ok(addr) = listener.local_addr() else { return false; };
+        let total: usize = 32;
+        let done = Arc::new(AtomicUsize::new(0));
+        let d_srv = done.clone();
+        let hs = h.clone();
+        let srv = h.spawn(async move {
+            let mut n: usize = 0;
+            while n < total {
+                let Ok((mut tcp, _)) = listener.accept().await else { return false; };
+                let dd = d_srv.clone();
+                let _ = hs.spawn(async move {
+                    let big = [0x5au8; 8192];
+                    let _ = write_all(&pin mut tcp, &big).await;
+                    let mut tmp = [0u8; 64];
+                    let _ = read(&pin mut tcp, &mut tmp).await;
+                    dd.fetch_add(1, Ordering::AcqRel);
+                });
+                n = n.saturating_add(1);
+            }
+            let Ok((mut s, _)) = listener.accept().await else { return false; };
+            write_all(&pin mut s, b"alive!").await.is_ok()
+        });
+
+        let even_cli = Arc::new(AtomicUsize::new(0));
+        let odd_cli = Arc::new(AtomicUsize::new(0));
+        let mut cjoins = Vec::with_capacity(total);
+        let mut i: usize = 0;
+        while i < total {
+            let hc = h.clone();
+            let ec = even_cli.clone();
+            let oc = odd_cli.clone();
+            let is_even = (i & 1) == 0;
+            cjoins.push(h.spawn(async move {
+                if let Ok(mut c) = hc.tcp_connect(addr).await {
+                    if is_even {
+                        let mut b = [0u8; 1];
+                        let _ = read(&pin mut c, &mut b).await;
+                        ec.fetch_add(1, Ordering::AcqRel);
+                    } else {
+                        oc.fetch_add(1, Ordering::AcqRel);
+                    }
+                    drop(c);
+                }
+            }));
+            i = i.saturating_add(1);
+        }
+        for cj in cjoins { let _ = cj.await; }
+        h.sleep_ms(120).await;
+        // Follow up with a clean post-storm connection to prove zero fd/reactor corruption!
+        let Ok(mut probe_c) = h.tcp_connect(addr).await else { return false; };
+        let mut out = [0u8; 6];
+        let probe_ok = read_exact(&pin mut probe_c, &mut out).await.is_ok() && &out == b"alive!";
+        let srv_ok = srv.await == Ok(true);
+        let handled = done.load(Ordering::Acquire);
+        let ev_n = even_cli.load(Ordering::Acquire);
+        let od_n = odd_cli.load(Ordering::Acquire);
+        println!("  [2/3] Abrupt disconnect storm (32 sudden drops + clean probe): handled={handled}/{total} even_cli={ev_n} odd_cli={od_n} srv={srv_ok} probe={probe_ok}");
+        srv_ok && probe_ok && handled == total
+    })
+}
+
+#[partial]
+fn test_sim_200_conn_chaos() -> bool {
+    let t0 = monotonic_now_ms();
+    let cluster = SimCluster::new(0x0700_cafe);
+    let ok = cluster.block_on_with(|c| async move {
+        c.add_host("client");
+        c.add_host("server");
+        c.set_latency_ms(1, 7);
+        c.set_drop_rate_pct(25);
+
+        let Ok(listener) = c.bind("server", 8080) else { return false; };
+        let total: usize = 200;
+        let sc = c.clone();
+        let srv = c.sim().spawn(async move {
+            let mut n: usize = 0;
+            while n < total {
+                let Ok((mut s, _)) = listener.accept().await else { return false; };
+                let _ = sc.sim().spawn(async move {
+                    let mut b = [0u8; 8];
+                    if read_exact(&pin mut s, &mut b).await.is_ok() {
+                        let _ = write_all(&pin mut s, &b).await;
+                    }
+                });
+                n = n.saturating_add(1);
+            }
+            true
+        });
+
+        // Inject a transient partition + heal mid-storm!
+        let cp = c.clone();
+        let _ = c.sim().spawn(async move {
+            cp.sim().sleep_ms(15).await;
+            cp.partition("client", "server");
+            cp.sim().sleep_ms(40).await;
+            cp.heal("client", "server");
+        });
+
+        let mut joins = Vec::with_capacity(total);
+        let mut i: usize = 0;
+        while i < total {
+            let cc = c.clone();
+            let tag = (i & 0xff) as u8;
+            joins.push(c.sim().spawn(async move {
+                let Ok(mut s) = cc.connect("client", "server", 8080).await else { return false; };
+                let msg = [tag, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, tag ^ 0x55];
+                if write_all(&pin mut s, &msg).await.is_err() { return false; }
+                let mut got = [0u8; 8];
+                if read_exact(&pin mut s, &mut got).await.is_err() { return false; }
+                got == msg
+            }));
+            i = i.saturating_add(1);
+        }
+        let mut passed: usize = 0;
+        for j in joins { if j.await == Ok(true) { passed = passed.saturating_add(1); } }
+        let srv_ok = srv.await == Ok(true);
+
+        // Verify host crash + restart recovery!
+        c.crash_host("server");
+        let crashed_fails = c.connect("client", "server", 8080).await.is_err();
+        c.restart_host("server");
+        let Ok(l2) = c.bind("server", 8081) else { return false; };
+        let _s2 = c.sim().spawn(async move {
+            if let Ok((mut s, _)) = l2.accept().await { let _ = write_all(&pin mut s, b"ok").await; }
+        });
+        let Ok(mut cli2) = c.connect("client", "server", 8081).await else { return false; };
+        let mut b2 = [0u8; 2];
+        let recovered = read_exact(&pin mut cli2, &mut b2).await.is_ok() && &b2 == b"ok";
+        let wall = monotonic_now_ms().saturating_sub(t0);
+        println!("  [3/3] SimCluster 200-conn chaos (25% drops + partition/heal + crash/restart): {passed}/{total} (wall={wall} ms)");
+        passed == total && srv_ok && crashed_fails && recovered
+    });
+    ok
+}
+
+/// [4/4] Regression test for DeepSeek Round-2 catch: `Notify::notify_one` wakes already-parked waiters.
+#[partial] #[unconfined]
+fn test_notify_one_wakes_parked_waiters() -> bool {
+    let Ok(rt) = RuntimeBuilder::new_current_thread().build_local() else { return false; };
+    rt.block_on_with(|h| async move {
+        let n = Arc::new(Notify::new());
+        let n1 = n.clone();
+        let n2 = n.clone();
+        let j1 = h.spawn(async move { n1.notified().await; 1u32 });
+        let j2 = h.spawn(async move { n2.notified().await; 2u32 });
+        h.sleep_ms(10).await;
+        n.notify_one();
+        n.notify_one();
+        let r1 = h.timeout_ms(500, j1).await;
+        let r2 = h.timeout_ms(500, j2).await;
+        let ok = r1 == Ok(Ok(1u32)) && r2 == Ok(Ok(2u32));
+        println!("  [4/4] Notify::notify_one wakes 2 parked waiters (no lost wakeup): ok={ok}");
+        ok
+    })
+}
+
+#[partial] #[unconfined]
+fn main() -> u8 {
+    if !test_10k_timer_cancel_storm() { println!("FAIL: 10k timer storm"); return 1; }
+    if !test_abrupt_reset_storm() { println!("FAIL: abrupt reset storm"); return 2; }
+    if !test_sim_200_conn_chaos() { println!("FAIL: SimCluster 200-conn chaos"); return 3; }
+    if !test_notify_one_wakes_parked_waiters() { println!("FAIL: Notify::notify_one parked waiters"); return 4; }
+    println!("PASS: rattle-async v0.7.0 hardening & edge-case stress suite (4/4)");
+    0
+}

@@ -8,11 +8,13 @@ pub mod wire;
 pub mod resolver;
 
 pub use laws::{
-    DNS_MAX_LABEL_LEN, DNS_MAX_PTR_HOPS, DNS_MAX_QNAME_LEN, DnsPtrStep, dns_label_len_ok,
-    dns_ptr_step, dns_qname_len_ok, dns_rdlen_bounds_ok, dns_txid_match,
+    DNS_MAX_CNAME_HOPS, DNS_MAX_LABEL_LEN, DNS_MAX_PTR_HOPS, DNS_MAX_QNAME_LEN, DnsPtrStep,
+    dns_cname_hop_ok, dns_label_len_ok, dns_ptr_step, dns_qname_len_ok, dns_rdlen_bounds_ok,
+    dns_txid_match,
 };
 pub use resolver::{lookup_host, lookup_ipv4};
 pub use wire::{
-    DNS_CLASS_IN, DNS_TYPE_A, decode_a_response, encode_a_query, parse_hosts_lookup,
-    parse_ipv4_literal, parse_resolv_conf, skip_dns_name,
+    DNS_CLASS_IN, DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_CNAME, DnsAnswer, decode_a_response,
+    decode_dns_name, decode_response_full, encode_a_query, parse_hosts_lookup, parse_ipv4_literal,
+    parse_resolv_conf, skip_dns_name,
 };
