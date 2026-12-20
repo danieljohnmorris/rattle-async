@@ -186,7 +186,7 @@ impl PoolQueue {
         }
         if let Some(gt) = self.pop_global() { *lifo_streak = 0; return Some(gt); }
         if n == 1 { return None; }
-        let max_s = (n + 1) / 2;
+        let max_s = n.saturating_add(1) / 2;
         if self.searching.fetch_add(1, Ordering::AcqRel) >= max_s {
             self.searching.fetch_sub(1, Ordering::AcqRel); return None;
         }
@@ -204,7 +204,7 @@ impl PoolQueue {
                     let mut k: u32 = 0;
                     while k < batch.stolen {
                         let Some(t) = self.shards[victim].try_pop() else { break; };
-                        got += 1;
+                        got = got.saturating_add(1);
                         if stolen_task.is_none() { stolen_task = Some(t); }
                         else if let Err(ov) = self.shards[own].try_push(t) { self.push_global(ov); }
                         k += 1;
@@ -492,7 +492,7 @@ impl MultiThreadRuntime {
                 if self.queue.now_us().saturating_sub(start_us) >= budget_us { break; }
                 d.wake();
             } else {
-                spins += 1;
+                spins = spins.saturating_add(1);
                 if spins > timeout_ms.saturating_mul(1000).saturating_add(1000) { break; }
             }
             thread::yield_now();
