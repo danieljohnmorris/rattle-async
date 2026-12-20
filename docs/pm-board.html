@@ -177,7 +177,7 @@
   </div>
   <div class="kpis">
     <div class="kpi"><div class="kpi-val" id="kpi-total">29</div><div class="kpi-lbl">Total Tasks</div></div>
-    <div class="kpi"><div class="kpi-val" style="color:var(--teal)" id="kpi-done">27</div><div class="kpi-lbl">Done (v0.2.0)</div></div>
+    <div class="kpi"><div class="kpi-val" style="color:var(--teal)" id="kpi-done">28</div><div class="kpi-lbl">Done (v0.2 + Eco)</div></div>
     <div class="kpi"><div class="kpi-val" style="color:var(--indigo)">7</div><div class="kpi-lbl">Crates (&le;1k LOC)</div></div>
     <div class="kpi"><div class="kpi-val" style="color:var(--copper)">3</div><div class="kpi-lbl">Targets</div></div>
   </div>
@@ -331,7 +331,7 @@ const TASKS = [
   { id: 'RA-026', ms: 'M5', col: 'done', title: 'Completion-based OwnedRead / OwnedWrite', desc: 'Borrow-free owned-buffer traits (poll_*, 0 unsafe) + OwnedMemIo and AsyncTcpStream adapters verified on macOS & Linux.', tags: ['I/O Traits', 'Gate B'], deps: ['RA-009'] },
   { id: 'RA-027', ms: 'M5', col: 'done', title: 'Release rattle-async v0.2.0', desc: '12 manifests bumped to 0.2.0, README/banner/benchmarks updated, tagged v0.2.0 and published GitHub Release with SHA256SUMS.', tags: ['Release', 'Gate B'], deps: ['RA-019', 'RA-025', 'RA-026'] },
 
-  { id: 'RA-028', ms: 'M5', col: 'progress', title: 'Rattle Ecosystem Research & Contribution Map', desc: 'Live GitHub survey, compiler gap audit, scored opportunity matrix + executive PDF (docs/rattle-ecosystem-opportunities.pdf).', tags: ['Strategy', 'Gate C'], deps: ['RA-027'] },
+  { id: 'RA-028', ms: 'M5', col: 'done', title: 'Rattle Ecosystem Research & Contribution Map', desc: 'Live GitHub survey (35+ repos), compiler gap audit, 10-candidate scored matrix + visually verified 3-page PDF (docs/rattle-ecosystem-opportunities.pdf).', tags: ['Strategy', 'Gate C'], deps: ['RA-027'] },
   { id: 'RA-029', ms: 'M5', col: 'backlog', title: 'Linux native io_uring syscall reactor backend', desc: 'Pure-Rattle io_uring_setup/io_uring_enter reactor plugging directly into OwnedRead/OwnedWrite.', tags: ['OS Edge'], deps: ['RA-026'] },
 ];
 

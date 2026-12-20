@@ -16,7 +16,7 @@
 | **M4 — Flagship Examples & v0.1.0 Release** | `examples/{tcp_echo,http_server,sim_deterministic}`, `Rattle.toml`, `maraca.toml`, all 6 gates, `v0.1.0` tag | **Gates 1–6**: All 6 gates verified with real command output and tagged `v0.1.0` | **Done** |
 | **M5 — Release, CI & Benchmarks (`E5`)** | GitHub Release `v0.1.0`, `maraca.dev` `Seed.toml`, GitHub Actions CI, reproducible `async_bench` vs `coil`/`ratio`/`rokio` | **Gate A**: Live `v0.1.0` release, CI green, measured benchmarks | **Done** |
 | **M6 — `v0.2.0` (`kqueue`, Proved `sync`, Completion I/O) (`E6`)** | Upstream Darwin `_kqueue`/`_kevent` PR (`xymoxy/rattle#4`), `KqueueReactor`, AnTT-proved `crates/sync` (`0 axioms`, 3 neg tests), `OwnedRead`/`OwnedWrite` | **Gate B**: `v0.2.0` live with 6/6 verdicts, 6/6 neg tests, `KqueueReactor` 4.4× HTTP win | **Done** |
-| **M7 — Ecosystem Survey & Next Project (`E7`)** | Live GitHub survey, compiler gap audit, scored opportunity matrix + executive PDF (`RA-028`) | **Gate C**: `docs/ecosystem-roadmap.md` + verified PDF | **In Progress** |
+| **M7 — Ecosystem Survey & Next Project (`E7`)** | Live GitHub survey, compiler gap audit, scored opportunity matrix + executive PDF (`RA-028`) | **Gate C**: `docs/ecosystem-roadmap.md` + verified 3-page PDF | **Done** |
 
 ---
 
@@ -51,9 +51,7 @@
 - [x] **RA-025** `[E6]` **Proved `crates/sync` AnTT Kernel:** `verify_sync.rt` + `proofs.antt` proved (`0 axioms`, `0 holes`) across all 3 targets + `FROM scratch` + **3/3 negative mutations rejected**
 - [x] **RA-026** `[E6]` **Completion-Based I/O (`OwnedRead`/`OwnedWrite` — `2A -> v0.2`):** Borrow-free owned-buffer traits (`poll_*`, zero `async fn` in traits, `0 unsafe`) + `OwnedMemIo` & `AsyncTcpStream` adapters verified on `arm64-macos` & `aarch64-linux`
 - [x] **RA-027** `[E6]` **Release `rattle-async v0.2.0`:** Bumped all 12 manifests to `0.2.0`, updated `README.md`, `docs/benchmarks.md`, `docs/assets/banner.svg`, tagged `v0.2.0`, published GitHub Release with verified 3-target binaries + `SHA256SUMS.txt`
-
-### In Progress
-- [ ] **RA-028** `[E7]` **Rattle Ecosystem Research & Contribution Map:** Live GitHub survey, compiler/stdlib gap audit, scored opportunity matrix (`docs/ecosystem-roadmap.md` + `docs/rattle-ecosystem-opportunities.pdf`)
+- [x] **RA-028** `[E7]` **Rattle Ecosystem Research & Contribution Map:** Live GitHub survey of 35+ repos, compiler/stdlib gap audit, 10-candidate scored opportunity matrix, concrete top-3 specs (`rattle-tls`, `rattle-h2`, `rattle-cli`) in [`docs/ecosystem-roadmap.md`](docs/ecosystem-roadmap.md) + visually verified 3-page executive PDF [`docs/rattle-ecosystem-opportunities.pdf`](docs/rattle-ecosystem-opportunities.pdf)
 
 ### Backlog — Post-v0.2
 - [ ] **RA-029** `[E8]` **Linux `io_uring` native syscall reactor backend** (pure-Rattle `io_uring_setup`/`io_uring_enter` over `OwnedRead`/`OwnedWrite`)
