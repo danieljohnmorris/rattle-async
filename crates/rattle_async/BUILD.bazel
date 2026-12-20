@@ -13,6 +13,7 @@ package(default_visibility = ["//visibility:public"])
 #         "//crates/sync:rattle_async_sync",
 #         "//crates/executor:rattle_async_executor",
 #         "//crates/sim:rattle_async_sim",
+#         "//crates/uring:rattle_async_uring",
 #         "//crates/reactor:rattle_async_reactor",
 #         "//crates/net:rattle_async_net",
 #     ],

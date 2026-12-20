@@ -1,0 +1,244 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Standalone `#![total]` AnTT verification target for Linux `io_uring` SQ/CQ ring math and
+//! cancelled-in-flight owned-buffer lifetime invariants (`RA-029b`, 0 axioms, 0 holes).
+//!
+//! Proves:
+//!   1. SQ push / kernel-consume ring invariants (`sq_head <= sq_tail <= sq_head + cap`, `slot < cap`).
+//!   2. CQ pop ring invariants (`cq_head <= cq_tail <= cq_head + cap`, `slot < cap`).
+//!   3. `InflightOp` 4-state buffer-ownership machine (`OP_FREE`, `OP_SUBMITTED`, `OP_COMPLETED`,
+//!      `OP_CANCELLED_INFLIGHT`): dropping a Future while kernel DMA is in flight NEVER frees the
+//!      buffer immediately (`action == 0`); ownership returns to userspace only when the CQE arrives.
+
+#![total]
+
+const OP_FREE: u8 = 0;
+const OP_SUBMITTED: u8 = 1;
+const OP_COMPLETED: u8 = 2;
+const OP_CANCELLED_INFLIGHT: u8 = 3;
+
+const ACT_NONE: u8 = 0;
+const ACT_DELIVER: u8 = 1;
+const ACT_FREE_BUF: u8 = 2;
+
+struct UringSq {
+    head: u32,
+    tail: u32,
+    cap: u32,
+}
+
+struct SqStep {
+    next: UringSq,
+    slot: u32,
+    ok: u8,
+}
+
+struct UringCq {
+    head: u32,
+    tail: u32,
+    cap: u32,
+}
+
+struct CqStep {
+    next: UringCq,
+    slot: u32,
+    ok: u8,
+}
+
+struct OpStep {
+    next: u8,
+    action: u8,
+}
+
+fn sq_new(cap: u32) -> UringSq
+    requires bounded { (cap > 0) × (cap ≤ 1024) }
+    ensures valid { (result.head ≡ 0) × (result.tail ≡ 0) × (result.cap ≡ cap) }
+{
+    UringSq { head: 0, tail: 0, cap }
+}
+
+fn sq_try_push(s: UringSq) -> SqStep
+    requires cap_valid { (s.cap > 0) × (s.cap ≤ 1024) }
+    requires seq_valid { (s.head ≤ s.tail) × (s.tail - s.head ≤ s.cap) × (s.tail < 1000000000) }
+    ensures closed {
+        (result.next.cap ≡ s.cap)
+            × (result.next.head ≤ result.next.tail)
+            × (result.next.tail - result.next.head ≤ s.cap)
+            × (result.slot < s.cap)
+            × (result.ok ≤ 1)
+    }
+    ensures when_full {
+        (s.tail - s.head ≡ s.cap)
+            → (result.ok ≡ 0) × (result.next.head ≡ s.head) × (result.next.tail ≡ s.tail)
+    }
+    ensures when_space {
+        (s.tail - s.head < s.cap)
+            → (result.ok ≡ 1) × (result.next.head ≡ s.head) × (result.next.tail ≡ s.tail + 1)
+    }
+{
+    let UringSq { head, tail, cap } = s;
+    if tail - head >= cap {
+        SqStep { next: UringSq { head, tail, cap }, slot: 0, ok: 0 }
+    } else {
+        let slot = tail % cap;
+        SqStep {
+            next: UringSq { head, tail: tail + 1, cap },
+            slot,
+            ok: 1,
+        }
+    }
+}
+
+fn sq_kernel_consume(s: UringSq, n: u32) -> UringSq
+    requires cap_valid { (s.cap > 0) × (s.cap ≤ 1024) }
+    requires seq_valid { (s.head ≤ s.tail) × (s.tail - s.head ≤ s.cap) }
+    requires n_valid { n ≤ s.tail - s.head }
+    ensures valid {
+        (result.cap ≡ s.cap)
+            × (result.head ≡ s.head + n)
+            × (result.tail ≡ s.tail)
+            × (result.head ≤ result.tail)
+            × (result.tail - result.head ≤ s.cap)
+    }
+{
+    let UringSq { head, tail, cap } = s;
+    UringSq { head: head + n, tail, cap }
+}
+
+fn cq_try_pop(c: UringCq) -> CqStep
+    requires cap_valid { (c.cap > 0) × (c.cap ≤ 2048) }
+    requires seq_valid { (c.head ≤ c.tail) × (c.tail - c.head ≤ c.cap) × (c.tail < 1000000000) }
+    ensures closed {
+        (result.next.cap ≡ c.cap)
+            × (result.next.head ≤ result.next.tail)
+            × (result.next.tail - result.next.head ≤ c.cap)
+            × (result.slot < c.cap)
+            × (result.ok ≤ 1)
+    }
+    ensures when_empty {
+        (c.head ≡ c.tail)
+            → (result.ok ≡ 0) × (result.next.head ≡ c.head) × (result.next.tail ≡ c.tail)
+    }
+    ensures when_ready {
+        (c.head < c.tail)
+            → (result.ok ≡ 1) × (result.next.head ≡ c.head + 1) × (result.next.tail ≡ c.tail)
+    }
+{
+    let UringCq { head, tail, cap } = c;
+    if head == tail {
+        CqStep { next: UringCq { head, tail, cap }, slot: 0, ok: 0 }
+    } else {
+        let slot = head % cap;
+        CqStep {
+            next: UringCq { head: head + 1, tail, cap },
+            slot,
+            ok: 1,
+        }
+    }
+}
+
+fn op_submit(state: u8) -> OpStep
+    requires valid { state ≤ 3 }
+    ensures closed { (result.next ≤ 3) × (result.action ≤ 2) }
+    ensures from_free { state ≡ 0 → (result.next ≡ 1) × (result.action ≡ 1) }
+    ensures no_double_submit { state > 0 → (result.next ≡ state) × (result.action ≡ 0) }
+{
+    if state == OP_FREE {
+        OpStep { next: OP_SUBMITTED, action: ACT_DELIVER }
+    } else {
+        OpStep { next: state, action: ACT_NONE }
+    }
+}
+
+fn op_on_drop(state: u8) -> OpStep
+    requires valid { state ≤ 3 }
+    ensures closed { (result.next ≤ 3) × (result.action ≤ 2) }
+    ensures no_uaf_inflight { state ≡ 1 → (result.next ≡ 3) × (result.action ≡ 0) }
+    ensures free_when_done { state ≡ 2 → (result.next ≡ 0) × (result.action ≡ 2) }
+    ensures idempotent_free { state ≡ 0 → (result.next ≡ 0) × (result.action ≡ 0) }
+    ensures idempotent_cancel { state ≡ 3 → (result.next ≡ 3) × (result.action ≡ 0) }
+{
+    if state == OP_SUBMITTED {
+        OpStep { next: OP_CANCELLED_INFLIGHT, action: ACT_NONE }
+    } else if state == OP_COMPLETED {
+        OpStep { next: OP_FREE, action: ACT_FREE_BUF }
+    } else {
+        OpStep { next: state, action: ACT_NONE }
+    }
+}
+
+fn op_on_cqe(state: u8) -> OpStep
+    requires valid { state ≤ 3 }
+    ensures closed { (result.next ≤ 3) × (result.action ≤ 2) }
+    ensures deliver_active { state ≡ 1 → (result.next ≡ 2) × (result.action ≡ 1) }
+    ensures deferred_free_cancelled { state ≡ 3 → (result.next ≡ 0) × (result.action ≡ 2) }
+    ensures ignore_free { state ≡ 0 → (result.next ≡ 0) × (result.action ≡ 0) }
+    ensures ignore_completed { state ≡ 2 → (result.next ≡ 2) × (result.action ≡ 0) }
+{
+    if state == OP_SUBMITTED {
+        OpStep { next: OP_COMPLETED, action: ACT_DELIVER }
+    } else if state == OP_CANCELLED_INFLIGHT {
+        OpStep { next: OP_FREE, action: ACT_FREE_BUF }
+    } else {
+        OpStep { next: state, action: ACT_NONE }
+    }
+}
+
+fn op_take_result(state: u8) -> OpStep
+    requires valid { state ≤ 3 }
+    ensures closed { (result.next ≤ 3) × (result.action ≤ 2) }
+    ensures from_completed { state ≡ 2 → (result.next ≡ 0) × (result.action ≡ 1) }
+    ensures not_ready { (¬ (state ≡ 2)) → (result.next ≡ state) × (result.action ≡ 0) }
+{
+    if state == OP_COMPLETED {
+        OpStep { next: OP_FREE, action: ACT_DELIVER }
+    } else {
+        OpStep { next: state, action: ACT_NONE }
+    }
+}
+
+fn main() -> u8
+    ensures ok { result ≡ 0 }
+{
+    let sq0 = sq_new(2);
+    let SqStep { next: sq1, slot: _, ok: p1_ok } = sq_try_push(sq0);
+    let SqStep { next: sq2, slot: _, ok: p2_ok } = sq_try_push(sq1);
+    let SqStep { next: sq3, slot: _, ok: p3_ok } = sq_try_push(sq2);
+    let UringSq { head: sq_h, tail: sq_t, cap: _ } = sq_kernel_consume(sq3, 2);
+
+    let cq0 = UringCq { head: 0, tail: 1, cap: 4 };
+    let CqStep { next: cq1, slot: _, ok: c1_ok } = cq_try_pop(cq0);
+    let CqStep { next: cq2, slot: _, ok: c2_ok } = cq_try_pop(cq1);
+    let UringCq { head: _, tail: _, cap: _ } = cq2;
+
+    let OpStep { next: s1_n, action: _ } = op_submit(OP_FREE);
+    let OpStep { next: s2_n, action: s2_a } = op_on_cqe(s1_n);
+    let OpStep { next: s3_n, action: s3_a } = op_take_result(s2_n);
+
+    let OpStep { next: k1_n, action: _ } = op_submit(OP_FREE);
+    let OpStep { next: k2_n, action: k2_a } = op_on_drop(k1_n);
+    let OpStep { next: k3_n, action: k3_a } = op_on_cqe(k2_n);
+
+    if p1_ok == 1
+        && p2_ok == 1
+        && p3_ok == 0
+        && sq_h == 2
+        && sq_t == 2
+        && c1_ok == 1
+        && c2_ok == 0
+        && s1_n == OP_SUBMITTED
+        && s2_n == OP_COMPLETED
+        && s2_a == ACT_DELIVER
+        && s3_n == OP_FREE
+        && s3_a == ACT_DELIVER
+        && k2_n == OP_CANCELLED_INFLIGHT
+        && k2_a == ACT_NONE
+        && k3_n == OP_FREE
+        && k3_a == ACT_FREE_BUF
+    {
+        0
+    } else {
+        1
+    }
+}

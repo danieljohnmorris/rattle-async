@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """AnTT formal verification & negative-mutation driver for `rattle-async`.
 
-Supports both formally verified kernels (`0 axioms`, `0 holes`):
+Supports all three formally verified kernels (`0 axioms`, `0 holes`):
   - `core` (`crates/core/tests/verify_core.rt`): 6-state task lifecycle, ring & timer wheel math.
   - `sync` (`crates/sync/tests/verify_sync.rt`): oneshot, bounded MPSC, Semaphore, and Notify protocols.
+  - `uring` (`crates/reactor/tests/verify_uring.rt`): io_uring SQ/CQ ring & cancelled-in-flight buffer ownership.
 """
 
 import argparse
@@ -60,6 +61,28 @@ SUITES = {
                 "notify-broadcast-missed-epoch",
                 "NotifyModel { permit, epoch: epoch + 1, waiters: 0 }",
                 "NotifyModel { permit, epoch: epoch, waiters: 0 }",
+            ),
+        ],
+    },
+    "uring": {
+        "source": ROOT / "crates/uring/tests/verify_uring.rt",
+        "proof": ROOT / "crates/uring/tests/proofs.antt",
+        "crate_name": "rattle_async_verify_uring",
+        "mutations": [
+            (
+                "uring-sq-overflow",
+                "if tail - head >= cap {",
+                "if tail - head > cap {",
+            ),
+            (
+                "uring-uaf-on-cancel",
+                "OpStep { next: OP_CANCELLED_INFLIGHT, action: ACT_NONE }",
+                "OpStep { next: OP_FREE, action: ACT_FREE_BUF }",
+            ),
+            (
+                "uring-cqe-lost-delivery",
+                "OpStep { next: OP_COMPLETED, action: ACT_DELIVER }",
+                "OpStep { next: OP_COMPLETED, action: ACT_NONE }",
             ),
         ],
     },
@@ -147,7 +170,7 @@ def run_negative_suite(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Formally prove rattle-async kernels with AnTT")
-    ap.add_argument("--suite", default="core", choices=["core", "sync", "all"])
+    ap.add_argument("--suite", default="core", choices=["core", "sync", "uring", "all"])
     ap.add_argument("--source", type=Path, default=None)
     ap.add_argument("--proof", type=Path, default=None)
     ap.add_argument("--crate-name", default=None)
@@ -158,7 +181,7 @@ def main() -> None:
     ap.add_argument("--rattle-root", type=Path, default=DEFAULT_RATTLE_ROOT)
     args = ap.parse_args()
 
-    suites = ["core", "sync"] if args.suite == "all" else [args.suite]
+    suites = ["core", "sync", "uring"] if args.suite == "all" else [args.suite]
     for s in suites:
         cfg = SUITES[s]
         src = args.source or cfg["source"]

@@ -1,8 +1,8 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! `rattle_async_reactor` — Cross-platform readiness & timer reactor
-//! (`EpollReactor` on Linux, `KqueueReactor` on Darwin with kqueue runtime, `PollReactor` fallback).
+//! `rattle_async_reactor` — Cross-platform readiness, timer & completion reactor
+//! (`IoUringReactor` on Linux 5.4+, `EpollReactor` on Linux, `KqueueReactor` on Darwin, `PollReactor` fallback).
 
 pub mod clock;
 pub mod epoll;
@@ -10,20 +10,22 @@ pub mod kqueue;
 pub mod poll;
 mod timers;
 
-pub use clock::{has_darwin_kqueue, is_linux_kernel, monotonic_now_ms};
+pub use clock::{has_darwin_kqueue, has_linux_io_uring, is_linux_kernel, monotonic_now_ms};
 pub use epoll::EpollReactor;
 pub use kqueue::KqueueReactor;
 pub use poll::PollReactor;
+pub use rattle_async_uring::IoUringReactor;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::Waker;
+use rattle_async_core::owned_io::OwnedBuf;
 use rattle_async_core::traits::{Interest, ReactorDriver, TimerDriver};
 use std::io;
 use std::sync::Arc;
 use std::thread;
 
 #[derive(Clone, Copy, Drop, PartialEq, Eq)]
-pub enum BackendKind { Poll, Epoll, Kqueue }
+pub enum BackendKind { Poll, Epoll, Kqueue, IoUring }
 
 impl BackendKind {
     pub fn name(&self) -> &'static str {
@@ -31,12 +33,13 @@ impl BackendKind {
             BackendKind::Poll => "PollReactor",
             BackendKind::Epoll => "EpollReactor",
             BackendKind::Kqueue => "KqueueReactor",
+            BackendKind::IoUring => "IoUringReactor",
         }
     }
 }
 
 #[derive(Drop)]
-enum InnerBackend { Poll(PollReactor), Epoll(EpollReactor), Kqueue(KqueueReactor) }
+enum InnerBackend { Poll(PollReactor), Epoll(EpollReactor), Kqueue(KqueueReactor), IoUring(IoUringReactor) }
 
 #[derive(Drop)]
 struct ReactorCore { backend: InnerBackend, stop: AtomicBool }
@@ -47,6 +50,7 @@ impl ReactorCore {
             InnerBackend::Poll(_) => BackendKind::Poll,
             InnerBackend::Epoll(_) => BackendKind::Epoll,
             InnerBackend::Kqueue(_) => BackendKind::Kqueue,
+            InnerBackend::IoUring(_) => BackendKind::IoUring,
         }
     }
 
@@ -56,6 +60,7 @@ impl ReactorCore {
             InnerBackend::Poll(ref p) => p.wake(),
             InnerBackend::Epoll(ref e) => e.wake(),
             InnerBackend::Kqueue(ref k) => k.wake(),
+            InnerBackend::IoUring(ref u) => u.wake(),
         }
     }
 
@@ -65,6 +70,7 @@ impl ReactorCore {
             InnerBackend::Poll(ref p) => p.poll_once(max_wait_ms),
             InnerBackend::Epoll(ref e) => e.poll_once(max_wait_ms),
             InnerBackend::Kqueue(ref k) => k.poll_once(max_wait_ms),
+            InnerBackend::IoUring(ref u) => u.poll_once(max_wait_ms),
         }
     }
 }
@@ -82,6 +88,7 @@ impl ReactorHandle {
             InnerBackend::Poll(ref p) => Ok(p.register_interest(fd, interest, waker)),
             InnerBackend::Epoll(ref e) => e.register_interest(fd, interest, waker),
             InnerBackend::Kqueue(ref k) => k.register_interest(fd, interest, waker),
+            InnerBackend::IoUring(ref u) => u.register_interest(fd, interest, waker),
         }
     }
 
@@ -91,7 +98,61 @@ impl ReactorHandle {
             InnerBackend::Poll(ref p) => p.deregister(fd),
             InnerBackend::Epoll(ref e) => e.deregister(fd),
             InnerBackend::Kqueue(ref k) => k.deregister(fd),
+            InnerBackend::IoUring(ref u) => u.deregister(fd),
         }
+    }
+
+    #[partial] #[unconfined]
+    pub fn submit_uring_read(&self, fd: u32, buf: OwnedBuf, waker: Waker) -> io::Result<u64> {
+        match self.core.backend {
+            InnerBackend::IoUring(ref u) => Ok(u.submit_op(rattle_async_uring::OP_READ, fd, buf, 0, waker)),
+            _ => Err(io::Error::from(io::ErrorKind::Unsupported)),
+        }
+    }
+
+    #[partial] #[unconfined]
+    pub fn submit_uring_write(&self, fd: u32, buf: OwnedBuf, waker: Waker) -> io::Result<u64> {
+        match self.core.backend {
+            InnerBackend::IoUring(ref u) => Ok(u.submit_op(rattle_async_uring::OP_WRITE, fd, buf, 0, waker)),
+            _ => Err(io::Error::from(io::ErrorKind::Unsupported)),
+        }
+    }
+
+    #[partial] #[unconfined]
+    pub fn submit_uring_recv(&self, fd: u32, buf: OwnedBuf, waker: Waker) -> io::Result<u64> {
+        match self.core.backend {
+            InnerBackend::IoUring(ref u) => Ok(u.submit_op(rattle_async_uring::OP_RECV, fd, buf, 0, waker)),
+            _ => Err(io::Error::from(io::ErrorKind::Unsupported)),
+        }
+    }
+
+    #[partial] #[unconfined]
+    pub fn submit_uring_send(&self, fd: u32, buf: OwnedBuf, waker: Waker) -> io::Result<u64> {
+        match self.core.backend {
+            InnerBackend::IoUring(ref u) => Ok(u.submit_op(rattle_async_uring::OP_SEND, fd, buf, 0x4000, waker)),
+            _ => Err(io::Error::from(io::ErrorKind::Unsupported)),
+        }
+    }
+
+    #[partial] #[unconfined]
+    pub fn submit_uring_nop(&self, waker: Waker) -> io::Result<u64> {
+        match self.core.backend {
+            InnerBackend::IoUring(ref u) => Ok(u.submit_op(rattle_async_uring::OP_NOP, 0, OwnedBuf::zeroed(0), 0, waker)),
+            _ => Err(io::Error::from(io::ErrorKind::Unsupported)),
+        }
+    }
+
+    #[partial]
+    pub fn poll_uring_op(&self, id: u64, waker: Waker) -> Option<(i32, OwnedBuf)> {
+        match self.core.backend {
+            InnerBackend::IoUring(ref u) => u.poll_op(id, waker),
+            _ => None,
+        }
+    }
+
+    #[partial]
+    pub fn cancel_uring_op(&self, id: u64) {
+        if let InnerBackend::IoUring(ref u) = self.core.backend { u.cancel_op(id); }
     }
 
     #[partial] #[unconfined]
@@ -103,6 +164,7 @@ impl ReactorHandle {
             InnerBackend::Poll(ref p) => p.register_timer(deadline_ms, waker),
             InnerBackend::Epoll(ref e) => e.register_timer(deadline_ms, waker),
             InnerBackend::Kqueue(ref k) => k.register_timer(deadline_ms, waker),
+            InnerBackend::IoUring(ref u) => u.register_timer(deadline_ms, waker),
         }
     }
 
@@ -112,6 +174,7 @@ impl ReactorHandle {
             InnerBackend::Poll(ref p) => p.cancel_timer(token),
             InnerBackend::Epoll(ref e) => e.cancel_timer(token),
             InnerBackend::Kqueue(ref k) => k.cancel_timer(token),
+            InnerBackend::IoUring(ref u) => u.cancel_timer(token),
         }
     }
 }
@@ -122,7 +185,6 @@ impl ReactorDriver for ReactorHandle {
         if fd < 0 { return Err(io::Error::from(io::ErrorKind::InvalidInput)); }
         self.register_fd(fd as u32, interest, waker)
     }
-
     #[partial] #[unconfined]
     fn deregister_fd(&self, fd: i32) -> io::Result<()> {
         if fd < 0 { return Err(io::Error::from(io::ErrorKind::InvalidInput)); }
@@ -140,17 +202,15 @@ impl TimerDriver for ReactorHandle {
     fn cancel_timer(&self, token: u64) { self.cancel_deadline(token); }
 }
 
-/// Running OS readiness & timer reactor (cleanly joins its driver thread on `Drop`).
-pub struct Reactor {
-    core: Arc<ReactorCore>,
-    driver: Option<thread::JoinHandle<()>>,
-}
+/// Running OS readiness, timer & completion reactor (cleanly joins its driver thread on `Drop`).
+pub struct Reactor { core: Arc<ReactorCore>, driver: Option<thread::JoinHandle<()>> }
 
 impl Reactor {
-    /// Auto-select optimal reactor: `Epoll` on Linux, `Kqueue` on upgraded Darwin, `Poll` fallback.
+    /// Auto-select optimal reactor: `IoUring` (Linux 5.4+) -> `Epoll` (Linux) -> `Kqueue` (Darwin) -> `Poll`.
     #[partial] #[unconfined]
     pub fn new() -> io::Result<Reactor> {
         if is_linux_kernel() {
+            if let Ok(u) = IoUringReactor::new() { return Ok(Reactor::start(InnerBackend::IoUring(u))); }
             Ok(Reactor::start(InnerBackend::Epoll(EpollReactor::new()?)))
         } else if has_darwin_kqueue() {
             match KqueueReactor::new() {
@@ -162,21 +222,20 @@ impl Reactor {
         }
     }
 
-    /// Force the portable `PollReactor` backend (useful for A/B benchmarks & fallback testing).
     #[partial] #[unconfined]
-    pub fn new_poll() -> io::Result<Reactor> { Ok(Reactor::start(InnerBackend::Poll(PollReactor::new()?))) }
-
-    /// Explicitly request the Darwin `KqueueReactor` backend.
+    pub fn new_io_uring() -> io::Result<Reactor> { Ok(Reactor::start(InnerBackend::IoUring(IoUringReactor::new()?))) }
+    #[partial] #[unconfined]
+    pub fn new_epoll() -> io::Result<Reactor> { Ok(Reactor::start(InnerBackend::Epoll(EpollReactor::new()?))) }
     #[partial] #[unconfined]
     pub fn new_kqueue() -> io::Result<Reactor> { Ok(Reactor::start(InnerBackend::Kqueue(KqueueReactor::new()?))) }
+    #[partial] #[unconfined]
+    pub fn new_poll() -> io::Result<Reactor> { Ok(Reactor::start(InnerBackend::Poll(PollReactor::new()?))) }
 
     #[partial] #[unconfined]
     fn start(backend: InnerBackend) -> Reactor {
         let core = Arc::new(ReactorCore { backend, stop: AtomicBool::new(false) });
         let bg = core.clone();
-        let driver = thread::spawn(move || {
-            while !bg.stop.load(Ordering::Acquire) { bg.poll_once(50); }
-        });
+        let driver = thread::spawn(move || { while !bg.stop.load(Ordering::Acquire) { bg.poll_once(50); } });
         Reactor { core, driver: Some(driver) }
     }
 

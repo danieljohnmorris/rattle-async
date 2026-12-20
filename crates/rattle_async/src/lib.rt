@@ -254,6 +254,24 @@ impl Runtime {
 
     #[partial]
     #[unconfined]
+    pub fn new_multi_thread_io_uring(workers: usize) -> std::io::Result<Runtime> {
+        Ok(Runtime {
+            executor: MultiThreadRuntime::new(workers),
+            reactor: Reactor::new_io_uring()?,
+        })
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn new_multi_thread_epoll(workers: usize) -> std::io::Result<Runtime> {
+        Ok(Runtime {
+            executor: MultiThreadRuntime::new(workers),
+            reactor: Reactor::new_epoll()?,
+        })
+    }
+
+    #[partial]
+    #[unconfined]
     pub fn new_multi_thread_poll(workers: usize) -> std::io::Result<Runtime> {
         Ok(Runtime {
             executor: MultiThreadRuntime::new(workers),

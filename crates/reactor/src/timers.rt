@@ -1,28 +1,19 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shared deadline timer queue for `PollReactor`, `EpollReactor`, and `KqueueReactor`.
+//! Shared deadline timer queue for all reactor backends.
 
 use core::task::Waker;
 use rattle_async_core::wheel::{clamp_poll_timeout, deadline_remaining};
 
 #[derive(Drop)]
-struct TimerEntry {
-    token: u64,
-    deadline_ms: u64,
-    waker: Waker,
-}
+struct TimerEntry { token: u64, deadline_ms: u64, waker: Waker }
 
 #[derive(Drop)]
-pub(crate) struct TimerQueue {
-    timers: Vec<TimerEntry>,
-    next_token: u64,
-}
+pub(crate) struct TimerQueue { timers: Vec<TimerEntry>, next_token: u64 }
 
 impl TimerQueue {
-    pub(crate) fn new() -> TimerQueue {
-        TimerQueue { timers: Vec::new(), next_token: 1 }
-    }
+    pub(crate) fn new() -> TimerQueue { TimerQueue { timers: Vec::new(), next_token: 1 } }
 
     pub(crate) fn insert(&mut self, deadline_ms: u64, waker: Waker) -> u64 {
         let token = self.next_token;
@@ -32,14 +23,10 @@ impl TimerQueue {
     }
 
     pub(crate) fn cancel(&mut self, token: u64) -> Option<Waker> {
-        if token == 0 {
-            return None;
-        }
+        if token == 0 { return None; }
         let mut i: usize = 0;
         while i < self.timers.len() {
-            if self.timers[i].token == token {
-                return Some(self.timers.swap_remove(i).waker);
-            }
+            if self.timers[i].token == token { return Some(self.timers.swap_remove(i).waker); }
             i += 1;
         }
         None
@@ -50,13 +37,10 @@ impl TimerQueue {
         let mut i: usize = 0;
         while i < self.timers.len() {
             let rem = deadline_remaining(now, self.timers[i].deadline_ms);
-            if rem == 0 {
-                out.push(self.timers.swap_remove(i).waker);
-            } else {
+            if rem == 0 { out.push(self.timers.swap_remove(i).waker); }
+            else {
                 let c = clamp_poll_timeout(rem);
-                if c < wait {
-                    wait = c;
-                }
+                if c < wait { wait = c; }
                 i += 1;
             }
         }

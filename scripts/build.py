@@ -40,11 +40,20 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
             crates_dir / "sim/src/lib.rt",
             ["core", "os", "std", "rattle_async_core", "rattle_async_sync", "rattle_async_executor"],
         ),
-        ("rattle_async_reactor", crates_dir / "reactor/src/lib.rt", ["core", "os", "std", "rattle_async_core"]),
+        (
+            "rattle_async_uring",
+            crates_dir / "uring/src/lib.rt",
+            ["core", "os", "std", "rattle_async_core"],
+        ),
+        (
+            "rattle_async_reactor",
+            crates_dir / "reactor/src/lib.rt",
+            ["core", "os", "std", "rattle_async_core", "rattle_async_uring"],
+        ),
         (
             "rattle_async_net",
             crates_dir / "net/src/lib.rt",
-            ["core", "os", "std", "rattle_async_core", "rattle_async_reactor"],
+            ["core", "os", "std", "rattle_async_core", "rattle_async_uring", "rattle_async_reactor"],
         ),
         (
             "rattle_async",
@@ -57,6 +66,7 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
                 "rattle_async_sync",
                 "rattle_async_executor",
                 "rattle_async_sim",
+                "rattle_async_uring",
                 "rattle_async_reactor",
                 "rattle_async_net",
             ],
@@ -77,17 +87,6 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
             "rattle_async_sim",
         ]
     if layers == "reactor":
-        return all_crates[:5], [
-            "core",
-            "os",
-            "std",
-            "rattle_async_core",
-            "rattle_async_sync",
-            "rattle_async_executor",
-            "rattle_async_sim",
-            "rattle_async_reactor",
-        ]
-    if layers == "net":
         return all_crates[:6], [
             "core",
             "os",
@@ -96,6 +95,19 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
             "rattle_async_sync",
             "rattle_async_executor",
             "rattle_async_sim",
+            "rattle_async_uring",
+            "rattle_async_reactor",
+        ]
+    if layers == "net":
+        return all_crates[:7], [
+            "core",
+            "os",
+            "std",
+            "rattle_async_core",
+            "rattle_async_sync",
+            "rattle_async_executor",
+            "rattle_async_sim",
+            "rattle_async_uring",
             "rattle_async_reactor",
             "rattle_async_net",
         ]
@@ -108,6 +120,7 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
             "rattle_async_sync",
             "rattle_async_executor",
             "rattle_async_sim",
+            "rattle_async_uring",
             "rattle_async_reactor",
             "rattle_async_net",
             "rattle_async",
@@ -221,7 +234,10 @@ def build_fast_arm64(
 
     def crate_is_fresh(name: str, src_path: Path, deps: list[str]) -> bool:
         outs = [work_dir / f"{name}.interface", work_dir / f"{name}.rtc", work_dir / f"{name}.mir"]
-        if not all(p.exists() for p in outs):
+        src_stamp = work_dir / f"{name}.src"
+        if not all(p.exists() for p in outs) or not src_stamp.exists():
+            return False
+        if src_stamp.read_text(encoding="utf-8").strip() != str(src_path.resolve()):
             return False
         out_mtime = min(p.stat().st_mtime_ns for p in outs)
         src_dir = src_path.parent
@@ -293,6 +309,7 @@ def build_fast_arm64(
         res = subprocess.run(cmd_mir, cwd=rattle_cwd)
         if res.returncode != 0:
             raise SystemExit(res.returncode)
+        (work_dir / f"{name}.src").write_text(str(src_path.resolve()) + "\n", encoding="utf-8")
 
     mir_files = [str(std_cache / f"{c}.mir") for c in STD_ORDER] + [
         str(work_dir / f"{name}.mir") for name, _, _ in targets
@@ -399,7 +416,12 @@ def main() -> None:
             ap.error("provide entry and -o/--output (or pass --smoke)")
         entry = args.entry
         out = args.output
-        crate = args.crate_name or entry.stem
+        if args.crate_name:
+            crate = args.crate_name
+        elif entry.stem == "main" and entry.parent.name == "src" and entry.parent.parent.name:
+            crate = entry.parent.parent.name.replace("-", "_")
+        else:
+            crate = entry.stem
         layers = args.layers
 
     use_fast = (

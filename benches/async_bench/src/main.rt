@@ -11,6 +11,7 @@
 
 use rattle_async::io::{read, read_exact, write_all};
 use rattle_async::net::SocketAddrV4;
+use rattle_async::reactor::{has_linux_io_uring, is_linux_kernel};
 use rattle_async::sim::SimRuntime;
 use rattle_async::sync::{Notify, mpsc_channel};
 use rattle_async::task::{EitherOut, race};
@@ -133,9 +134,11 @@ fn bench_sim_runtime() -> bool {
 
 #[partial]
 #[unconfined]
-fn bench_tcp_echo(use_poll: bool) -> bool {
-    let rt_res = if use_poll {
+fn bench_tcp_echo(mode: u8) -> bool {
+    let rt_res = if mode == 1 {
         Runtime::new_multi_thread_poll(4)
+    } else if mode == 2 {
+        Runtime::new_multi_thread_epoll(4)
     } else {
         Runtime::new_multi_thread(4)
     };
@@ -237,9 +240,11 @@ fn bench_tcp_echo(use_poll: bool) -> bool {
 
 #[partial]
 #[unconfined]
-fn bench_http_loopback(use_poll: bool) -> bool {
-    let rt_res = if use_poll {
+fn bench_http_loopback(mode: u8) -> bool {
+    let rt_res = if mode == 1 {
         Runtime::new_multi_thread_poll(4)
+    } else if mode == 2 {
+        Runtime::new_multi_thread_epoll(4)
     } else {
         Runtime::new_multi_thread(4)
     };
@@ -344,11 +349,16 @@ fn main() -> u8 {
     let b1 = bench_mpsc_local();
     let b2 = bench_mpsc_multi();
     let b3 = bench_sim_runtime();
-    let b4 = bench_tcp_echo(false);
-    let b5 = bench_http_loopback(false);
-    let b6 = bench_tcp_echo(true);
-    let b7 = bench_http_loopback(true);
-    if b1 && b2 && b3 && b4 && b5 && b6 && b7 {
+    let b4 = bench_tcp_echo(0);
+    let b5 = bench_http_loopback(0);
+    let b_ep = if is_linux_kernel() && has_linux_io_uring() {
+        bench_tcp_echo(2) && bench_http_loopback(2)
+    } else {
+        true
+    };
+    let b6 = bench_tcp_echo(1);
+    let b7 = bench_http_loopback(1);
+    if b1 && b2 && b3 && b4 && b5 && b_ep && b6 && b7 {
         println!("PASS: benches/async_bench");
         0
     } else {

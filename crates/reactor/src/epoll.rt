@@ -2,10 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Edge-triggered readiness reactor (`EpollReactor` on Linux, backing `KqueueReactor` on Darwin).
-//!
-//! - On Linux: `epoll_create1` + `epoll_ctl_*` + `epoll_wait` + `eventfd2`, auto-probing 12B/16B ABI.
-//! - On Darwin: `epoll_create1` (`_kqueue`) + non-blocking `pipe2`+`FIONBIO` self-pipe + 12B `kevent`.
-//! - Sticky `read_ready`/`write_ready` latches prevent background-thread edge-triggered wake loss.
 
 use core::task::Waker;
 use rattle_async_core::traits::Interest;
@@ -17,8 +13,7 @@ use crate::clock::monotonic_now_ms;
 use crate::timers::TimerQueue;
 
 const EPOLL_CLOEXEC: u32 = 0x8_0000;
-const EFD_NONBLOCK: u32 = 0x800;
-const EFD_CLOEXEC: u32 = 0x8_0000;
+const EFD_NB_CLOEXEC: u32 = 0x8_0800;
 const FIONBIO_LINUX: u32 = 0x5421;
 const EPOLL_CTL_ADD: u32 = 1;
 const EPOLL_CTL_DEL: u32 = 2;
@@ -34,15 +29,12 @@ const PROBE_TOKEN: u32 = 0x5a5a_a5a5;
 const MAX_EVENTS: u32 = 48;
 
 #[derive(Clone, Copy, Drop)]
-enum WakeKind {
-    EventFd(u32),
-    SelfPipe { read_fd: u32, write_fd: u32 },
-}
+enum WakeKind { EventFd(u32), SelfPipe { read_fd: u32, write_fd: u32 } }
 
 #[derive(Drop)]
 struct EpollEntry {
     fd: u32,
-    registered_in_kernel: bool,
+    registered: bool,
     read_ready: bool,
     write_ready: bool,
     read_waker: Option<Waker>,
@@ -50,10 +42,7 @@ struct EpollEntry {
 }
 
 #[derive(Drop)]
-struct EpollState {
-    entries: Vec<EpollEntry>,
-    timers: TimerQueue,
-}
+struct EpollState { entries: Vec<EpollEntry>, timers: TimerQueue }
 
 /// High-scale edge-triggered epoll reactor (also powers `KqueueReactor` on Darwin).
 pub struct EpollReactor {
@@ -64,57 +53,49 @@ pub struct EpollReactor {
     state: Mutex<EpollState>,
 }
 
-fn encode_epoll_event_dual(events: u32, token: u32) -> [u8; 16] {
+fn encode_ev(events: u32, token: u32) -> [u8; 16] {
     let e = events.to_le_bytes();
     let t = token.to_le_bytes();
     [e[0], e[1], e[2], e[3], t[0], t[1], t[2], t[3], t[0], t[1], t[2], t[3], 0, 0, 0, 0]
 }
 
 impl EpollReactor {
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn new() -> io::Result<EpollReactor> {
         let ep = linux::epoll_create1(EPOLL_CLOEXEC);
         if ep < 0 || ep > 0x7fff_ffff { return Err(io::Error::from(io::ErrorKind::Unsupported)); }
         let epfd = ep as u32;
-        let efd = linux::eventfd2(1, EFD_NONBLOCK | EFD_CLOEXEC);
+        let efd = linux::eventfd2(1, EFD_NB_CLOEXEC);
         if efd < 0 || efd > 0x7fff_ffff {
             let _ = unsafe { linux::close(epfd) };
             return Err(io::Error::from(io::ErrorKind::Other));
         }
         let wake_efd = efd as u32;
-        let probe_ev = encode_epoll_event_dual(EPOLLIN | EPOLLET, PROBE_TOKEN);
+        let probe_ev = encode_ev(EPOLLIN | EPOLLET, PROBE_TOKEN);
         if linux::epoll_ctl_add(epfd, EPOLL_CTL_ADD, wake_efd, Some(&probe_ev[..12])) < 0 {
             let _ = unsafe { linux::close(wake_efd) };
             let _ = unsafe { linux::close(epfd) };
             return Err(io::Error::from(io::ErrorKind::Other));
         }
-        let mut probe_buf = [0u8; 16];
-        let mut event_stride: usize = 12;
-        let mut data_offset: usize = 4;
-        if linux::epoll_wait(epfd, &mut probe_buf[..12], 1, 0) > 0 {
-            let at4 = u32::from_le_bytes([probe_buf[4], probe_buf[5], probe_buf[6], probe_buf[7]]);
-            let at8 = u32::from_le_bytes([probe_buf[8], probe_buf[9], probe_buf[10], probe_buf[11]]);
-            if at4 != PROBE_TOKEN && at8 == PROBE_TOKEN {
-                event_stride = 16;
-                data_offset = 8;
-            }
+        let mut pbuf = [0u8; 16];
+        let mut stride: usize = 12;
+        let mut d_off: usize = 4;
+        if linux::epoll_wait(epfd, &mut pbuf[..12], 1, 0) > 0 {
+            let at4 = u32::from_le_bytes([pbuf[4], pbuf[5], pbuf[6], pbuf[7]]);
+            let at8 = u32::from_le_bytes([pbuf[8], pbuf[9], pbuf[10], pbuf[11]]);
+            if at4 != PROBE_TOKEN && at8 == PROBE_TOKEN { stride = 16; d_off = 8; }
         }
         let mut drain = [0u8; 8];
         let _ = linux::read(wake_efd, &mut drain);
-        let wake_ev = encode_epoll_event_dual(EPOLLIN | EPOLLET, WAKE_TOKEN);
+        let wake_ev = encode_ev(EPOLLIN | EPOLLET, WAKE_TOKEN);
         let _ = linux::epoll_ctl_mod(epfd, EPOLL_CTL_MOD, wake_efd, Some(&wake_ev[..12]));
         Ok(EpollReactor {
-            epfd,
-            wake: WakeKind::EventFd(wake_efd),
-            event_stride,
-            data_offset,
+            epfd, wake: WakeKind::EventFd(wake_efd), event_stride: stride, data_offset: d_off,
             state: Mutex::new(EpollState { entries: Vec::new(), timers: TimerQueue::new() }),
         })
     }
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub(crate) fn new_kqueue() -> io::Result<EpollReactor> {
         let kq = linux::epoll_create1(EPOLL_CLOEXEC);
         if kq < 0 || kq > 0x7fff_ffff { return Err(io::Error::from(io::ErrorKind::Unsupported)); }
@@ -127,13 +108,9 @@ impl EpollReactor {
         let read_fd = u32::from_le_bytes([fds[0], fds[1], fds[2], fds[3]]);
         let write_fd = u32::from_le_bytes([fds[4], fds[5], fds[6], fds[7]]);
         let one = [1u8, 0, 0, 0];
-        if read_fd < 0x8000_0000 {
-            let _ = linux::ioctl_fionbio(read_fd, FIONBIO_LINUX, Some(&one));
-        }
-        if write_fd < 0x8000_0000 {
-            let _ = linux::ioctl_fionbio(write_fd, FIONBIO_LINUX, Some(&one));
-        }
-        let wake_ev = encode_epoll_event_dual(EPOLLIN | EPOLLET, WAKE_TOKEN);
+        if read_fd < 0x8000_0000 { let _ = linux::ioctl_fionbio(read_fd, FIONBIO_LINUX, Some(&one)); }
+        if write_fd < 0x8000_0000 { let _ = linux::ioctl_fionbio(write_fd, FIONBIO_LINUX, Some(&one)); }
+        let wake_ev = encode_ev(EPOLLIN | EPOLLET, WAKE_TOKEN);
         if linux::epoll_ctl_add(epfd, EPOLL_CTL_ADD, read_fd, Some(&wake_ev[..12])) < 0 {
             let _ = unsafe { linux::close(read_fd) };
             let _ = unsafe { linux::close(write_fd) };
@@ -141,179 +118,130 @@ impl EpollReactor {
             return Err(io::Error::from(io::ErrorKind::Other));
         }
         Ok(EpollReactor {
-            epfd,
-            wake: WakeKind::SelfPipe { read_fd, write_fd },
-            event_stride: 12,
-            data_offset: 4,
+            epfd, wake: WakeKind::SelfPipe { read_fd, write_fd }, event_stride: 12, data_offset: 4,
             state: Mutex::new(EpollState { entries: Vec::new(), timers: TimerQueue::new() }),
         })
     }
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn wake(&self) {
         match self.wake {
-            WakeKind::EventFd(efd) => {
-                let one = 1u64.to_le_bytes();
-                let _ = linux::write(efd, &one);
-            }
-            WakeKind::SelfPipe { write_fd, .. } => {
-                let b = [1u8; 1];
-                let _ = linux::write(write_fd, &b);
-            }
+            WakeKind::EventFd(efd) => { let one = 1u64.to_le_bytes(); let _ = linux::write(efd, &one); }
+            WakeKind::SelfPipe { write_fd, .. } => { let b = [1u8; 1]; let _ = linux::write(write_fd, &b); }
         }
     }
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn register_interest(&self, fd: u32, interest: Interest, waker: Waker) -> io::Result<u64> {
-        let mut need_kernel_add = false;
-        let mut immediate_wake: Option<Waker> = None;
+        let mut need_add = false;
+        let mut imm: Option<Waker> = None;
         let mut old_r: Option<Waker> = None;
         let mut old_w: Option<Waker> = None;
         {
-            let mut guard = self.state.lock();
+            let mut g = self.state.lock();
             let mut found = false;
             let mut i: usize = 0;
-            while i < guard.entries.len() {
-                if guard.entries[i].fd == fd {
+            while i < g.entries.len() {
+                if g.entries[i].fd == fd {
                     if interest.is_readable() {
-                        if guard.entries[i].read_ready {
-                            guard.entries[i].read_ready = false;
-                            immediate_wake = Some(waker.clone());
-                        } else {
-                            old_r = guard.entries[i].read_waker.replace(waker.clone());
-                        }
+                        if g.entries[i].read_ready { g.entries[i].read_ready = false; imm = Some(waker.clone()); }
+                        else { old_r = g.entries[i].read_waker.replace(waker.clone()); }
                     }
                     if interest.is_writable() {
-                        if guard.entries[i].write_ready {
-                            guard.entries[i].write_ready = false;
-                            immediate_wake = Some(waker.clone());
-                        } else {
-                            old_w = guard.entries[i].write_waker.replace(waker.clone());
-                        }
+                        if g.entries[i].write_ready { g.entries[i].write_ready = false; imm = Some(waker.clone()); }
+                        else { old_w = g.entries[i].write_waker.replace(waker.clone()); }
                     }
-                    need_kernel_add = !guard.entries[i].registered_in_kernel;
-                    guard.entries[i].registered_in_kernel = true;
+                    need_add = !g.entries[i].registered;
+                    g.entries[i].registered = true;
                     found = true;
                     break;
                 }
                 i += 1;
             }
             if !found {
-                let read_waker = if interest.is_readable() { Some(waker.clone()) } else { None };
-                let write_waker = if interest.is_writable() { Some(waker) } else { None };
-                guard.entries.push(EpollEntry {
-                    fd, registered_in_kernel: true, read_ready: false, write_ready: false,
-                    read_waker, write_waker,
-                });
-                need_kernel_add = true;
+                let rw = if interest.is_readable() { Some(waker.clone()) } else { None };
+                let ww = if interest.is_writable() { Some(waker) } else { None };
+                g.entries.push(EpollEntry { fd, registered: true, read_ready: false, write_ready: false, read_waker: rw, write_waker: ww });
+                need_add = true;
             }
-            guard.unlock();
+            g.unlock();
         }
-        drop(old_r);
-        drop(old_w);
-        if let Some(w) = immediate_wake { w.wake(); }
-        if need_kernel_add {
-            let ev = encode_epoll_event_dual(EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET, fd);
+        drop(old_r); drop(old_w);
+        if let Some(w) = imm { w.wake(); }
+        if need_add {
+            let ev = encode_ev(EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET, fd);
             let rc = linux::epoll_ctl_add(self.epfd, EPOLL_CTL_ADD, fd, Some(&ev[..12]));
-            if rc < 0 && rc != -17 {
-                if linux::epoll_ctl_mod(self.epfd, EPOLL_CTL_MOD, fd, Some(&ev[..12])) < 0 {
-                    return Err(io::Error::from(io::ErrorKind::Other));
-                }
+            if rc < 0 && rc != -17 && linux::epoll_ctl_mod(self.epfd, EPOLL_CTL_MOD, fd, Some(&ev[..12])) < 0 {
+                return Err(io::Error::from(io::ErrorKind::Other));
             }
         }
         Ok(fd as u64)
     }
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn deregister(&self, fd: u32) {
         let _ = linux::epoll_ctl_del(self.epfd, EPOLL_CTL_DEL, fd);
-        let mut guard = self.state.lock();
-        let mut removed: Option<EpollEntry> = None;
+        let mut g = self.state.lock();
+        let mut rem: Option<EpollEntry> = None;
         let mut i: usize = 0;
-        while i < guard.entries.len() {
-            if guard.entries[i].fd == fd {
-                removed = Some(guard.entries.swap_remove(i));
-                break;
-            }
+        while i < g.entries.len() {
+            if g.entries[i].fd == fd { rem = Some(g.entries.swap_remove(i)); break; }
             i += 1;
         }
-        guard.unlock();
-        drop(removed);
+        g.unlock();
+        drop(rem);
     }
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn register_timer(&self, deadline_ms: u64, waker: Waker) -> u64 {
-        let mut guard = self.state.lock();
-        let token = guard.timers.insert(deadline_ms, waker);
-        guard.unlock();
+        let mut g = self.state.lock();
+        let tok = g.timers.insert(deadline_ms, waker);
+        g.unlock();
         self.wake();
-        token
+        tok
     }
 
     #[partial]
     pub fn cancel_timer(&self, token: u64) {
-        let mut guard = self.state.lock();
-        let removed = guard.timers.cancel(token);
-        guard.unlock();
-        drop(removed);
+        let mut g = self.state.lock();
+        let rem = g.timers.cancel(token);
+        g.unlock();
+        drop(rem);
     }
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn poll_once(&self, max_wait_ms: u32) {
         let now = monotonic_now_ms();
-        let mut due_wakers: Vec<Waker> = Vec::new();
+        let mut wakers: Vec<Waker> = Vec::new();
         let timeout_ms: u32;
-        {
-            let mut guard = self.state.lock();
-            timeout_ms = guard.timers.collect_due(now, max_wait_ms, &mut due_wakers);
-            guard.unlock();
-        }
-        if !due_wakers.is_empty() {
-            for w in due_wakers { w.wake(); }
-            return;
-        }
-
-        let mut ev_buf = [0u8; 768];
-        let n = linux::epoll_wait(self.epfd, &mut ev_buf[..576], MAX_EVENTS, timeout_ms);
-        let mut ready_wakers: Vec<Waker> = Vec::new();
+        { let mut g = self.state.lock(); timeout_ms = g.timers.collect_due(now, max_wait_ms, &mut wakers); g.unlock(); }
+        if !wakers.is_empty() { for w in wakers { w.wake(); } return; }
+        let mut buf = [0u8; 768];
+        let n = linux::epoll_wait(self.epfd, &mut buf[..576], MAX_EVENTS, timeout_ms);
         if n > 0 {
             let max_c = MAX_EVENTS as usize;
             let count = if (n as usize) > max_c { max_c } else { n as usize };
             let stride = if self.event_stride == 16 { 16usize } else { 12usize };
             let d_off = if self.data_offset == 8 { 8usize } else { 4usize };
             let mut drain_wake = false;
-            let mut guard = self.state.lock();
+            let mut g = self.state.lock();
             let mut k: usize = 0;
             while k < count {
                 let b = k * stride;
-                if b + d_off + 3 >= ev_buf.len() { break; }
-                let events = u32::from_le_bytes([ev_buf[b], ev_buf[b + 1], ev_buf[b + 2], ev_buf[b + 3]]);
-                let tok = u32::from_le_bytes([ev_buf[b + d_off], ev_buf[b + d_off + 1], ev_buf[b + d_off + 2], ev_buf[b + d_off + 3]]);
-                if tok == WAKE_TOKEN {
-                    drain_wake = true;
-                } else {
-                    let is_err = (events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) != 0;
+                if b + d_off + 3 >= buf.len() { break; }
+                let ev = u32::from_le_bytes([buf[b], buf[b + 1], buf[b + 2], buf[b + 3]]);
+                let tok = u32::from_le_bytes([buf[b + d_off], buf[b + d_off + 1], buf[b + d_off + 2], buf[b + d_off + 3]]);
+                if tok == WAKE_TOKEN { drain_wake = true; }
+                else {
+                    let err = (ev & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) != 0;
                     let mut e: usize = 0;
-                    while e < guard.entries.len() {
-                        if guard.entries[e].fd == tok {
-                            if (events & EPOLLIN) != 0 || is_err {
-                                if let Some(w) = guard.entries[e].read_waker.take() {
-                                    ready_wakers.push(w);
-                                } else {
-                                    guard.entries[e].read_ready = true;
-                                }
+                    while e < g.entries.len() {
+                        if g.entries[e].fd == tok {
+                            if (ev & EPOLLIN) != 0 || err {
+                                if let Some(w) = g.entries[e].read_waker.take() { wakers.push(w); } else { g.entries[e].read_ready = true; }
                             }
-                            if (events & EPOLLOUT) != 0 || is_err {
-                                if let Some(w) = guard.entries[e].write_waker.take() {
-                                    ready_wakers.push(w);
-                                } else {
-                                    guard.entries[e].write_ready = true;
-                                }
+                            if (ev & EPOLLOUT) != 0 || err {
+                                if let Some(w) = g.entries[e].write_waker.take() { wakers.push(w); } else { g.entries[e].write_ready = true; }
                             }
                             break;
                         }
@@ -322,7 +250,7 @@ impl EpollReactor {
                 }
                 k += 1;
             }
-            guard.unlock();
+            g.unlock();
             if drain_wake {
                 match self.wake {
                     WakeKind::EventFd(efd) => { let mut d = [0u8; 8]; let _ = linux::read(efd, &mut d); }
@@ -331,18 +259,13 @@ impl EpollReactor {
             }
         }
         let after = monotonic_now_ms();
-        {
-            let mut guard = self.state.lock();
-            let _ = guard.timers.collect_due(after, 0, &mut ready_wakers);
-            guard.unlock();
-        }
-        for w in ready_wakers { w.wake(); }
+        { let mut g = self.state.lock(); let _ = g.timers.collect_due(after, 0, &mut wakers); g.unlock(); }
+        for w in wakers { w.wake(); }
     }
 }
 
 impl Drop for EpollReactor {
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     fn drop(&mut self) {
         match self.wake {
             WakeKind::EventFd(efd) => { let _ = unsafe { linux::close(efd) }; }

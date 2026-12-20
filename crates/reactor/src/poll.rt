@@ -2,9 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Portable `PollReactor` (`std::os::linux::poll` + `pipe2` self-pipe wakeup).
-//!
-//! Runs identically on `arm64-macos`, `aarch64-linux`, and `x86_64-linux` with zero compiler edits.
-//! Always extracts and invokes `Waker`s OUTSIDE the internal leveled mutex.
 
 use core::task::Waker;
 use rattle_async_core::traits::Interest;
@@ -22,174 +19,129 @@ const POLLHUP: i16 = 0x0010;
 const POLLNVAL: i16 = 0x0020;
 
 #[derive(Drop)]
-struct PollEntry {
-    fd: u32,
-    read_waker: Option<Waker>,
-    write_waker: Option<Waker>,
-}
+struct PollEntry { fd: u32, read_waker: Option<Waker>, write_waker: Option<Waker> }
 
 #[derive(Drop)]
-struct PollState {
-    entries: Vec<PollEntry>,
-    timers: TimerQueue,
-    wake_pending: bool,
-}
+struct PollState { entries: Vec<PollEntry>, timers: TimerQueue, wake_pending: bool }
 
 /// Cross-platform readiness & timer reactor backed by `poll(2)` + `pipe2(2)`.
-pub struct PollReactor {
-    wake_r: u32,
-    wake_w: u32,
-    state: Mutex<PollState>,
-}
+pub struct PollReactor { wake_r: u32, wake_w: u32, state: Mutex<PollState> }
 
 impl PollReactor {
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn new() -> io::Result<PollReactor> {
         let mut fds = [0u8; 8];
-        if linux::pipe2(&mut fds, 0) < 0 {
-            return Err(io::Error::from(io::ErrorKind::Other));
-        }
+        if linux::pipe2(&mut fds, 0) < 0 { return Err(io::Error::from(io::ErrorKind::Other)); }
         let wake_r = u32::from_le_bytes([fds[0], fds[1], fds[2], fds[3]]);
         let wake_w = u32::from_le_bytes([fds[4], fds[5], fds[6], fds[7]]);
         Ok(PollReactor {
-            wake_r,
-            wake_w,
-            state: Mutex::new(PollState {
-                entries: Vec::new(),
-                timers: TimerQueue::new(),
-                wake_pending: false,
-            }),
+            wake_r, wake_w,
+            state: Mutex::new(PollState { entries: Vec::new(), timers: TimerQueue::new(), wake_pending: false }),
         })
     }
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn wake(&self) {
-        let mut guard = self.state.lock();
-        if guard.wake_pending {
-            guard.unlock();
-            return;
-        }
-        guard.wake_pending = true;
-        guard.unlock();
+        let mut g = self.state.lock();
+        if g.wake_pending { g.unlock(); return; }
+        g.wake_pending = true;
+        g.unlock();
         let byte = [1u8; 1];
         let _ = linux::write(self.wake_w, &byte);
     }
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn register_interest(&self, fd: u32, interest: Interest, waker: Waker) -> u64 {
-        let mut guard = self.state.lock();
+        let mut g = self.state.lock();
         let mut found = false;
         let mut old_r: Option<Waker> = None;
         let mut old_w: Option<Waker> = None;
         let mut i: usize = 0;
-        while i < guard.entries.len() {
-            if guard.entries[i].fd == fd {
-                if interest.is_readable() { old_r = guard.entries[i].read_waker.replace(waker.clone()); }
-                if interest.is_writable() { old_w = guard.entries[i].write_waker.replace(waker.clone()); }
+        while i < g.entries.len() {
+            if g.entries[i].fd == fd {
+                if interest.is_readable() { old_r = g.entries[i].read_waker.replace(waker.clone()); }
+                if interest.is_writable() { old_w = g.entries[i].write_waker.replace(waker.clone()); }
                 found = true;
                 break;
             }
             i += 1;
         }
         if !found {
-            let read_waker = if interest.is_readable() { Some(waker.clone()) } else { None };
-            let write_waker = if interest.is_writable() { Some(waker) } else { None };
-            guard.entries.push(PollEntry { fd, read_waker, write_waker });
+            let rw = if interest.is_readable() { Some(waker.clone()) } else { None };
+            let ww = if interest.is_writable() { Some(waker) } else { None };
+            g.entries.push(PollEntry { fd, read_waker: rw, write_waker: ww });
         }
-        guard.unlock();
-        drop(old_r);
-        drop(old_w);
+        g.unlock();
+        drop(old_r); drop(old_w);
         self.wake();
         fd as u64
     }
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn deregister(&self, fd: u32) {
-        let mut guard = self.state.lock();
-        let mut removed: Option<PollEntry> = None;
+        let mut g = self.state.lock();
+        let mut rem: Option<PollEntry> = None;
         let mut i: usize = 0;
-        while i < guard.entries.len() {
-            if guard.entries[i].fd == fd {
-                removed = Some(guard.entries.swap_remove(i));
-                break;
-            }
+        while i < g.entries.len() {
+            if g.entries[i].fd == fd { rem = Some(g.entries.swap_remove(i)); break; }
             i += 1;
         }
-        guard.unlock();
-        drop(removed);
+        g.unlock();
+        drop(rem);
         self.wake();
     }
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn register_timer(&self, deadline_ms: u64, waker: Waker) -> u64 {
-        let mut guard = self.state.lock();
-        let token = guard.timers.insert(deadline_ms, waker);
-        guard.unlock();
+        let mut g = self.state.lock();
+        let tok = g.timers.insert(deadline_ms, waker);
+        g.unlock();
         self.wake();
-        token
+        tok
     }
 
     #[partial]
     pub fn cancel_timer(&self, token: u64) {
-        let mut guard = self.state.lock();
-        let removed = guard.timers.cancel(token);
-        guard.unlock();
-        drop(removed);
+        let mut g = self.state.lock();
+        let rem = g.timers.cancel(token);
+        g.unlock();
+        drop(rem);
     }
 
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     pub fn poll_once(&self, max_wait_ms: u32) {
         let now = monotonic_now_ms();
         let mut poll_fds: Vec<u32> = Vec::new();
         let mut poll_buf: Vec<u8> = Vec::new();
-        let mut due_wakers: Vec<Waker> = Vec::new();
+        let mut wakers: Vec<Waker> = Vec::new();
         let timeout_ms: u32;
         {
-            let mut guard = self.state.lock();
-            timeout_ms = guard.timers.collect_due(now, max_wait_ms, &mut due_wakers);
-            if due_wakers.is_empty() {
-                build_poll_batch(self.wake_r, &guard.entries, &mut poll_fds, &mut poll_buf);
-            }
-            guard.unlock();
+            let mut g = self.state.lock();
+            timeout_ms = g.timers.collect_due(now, max_wait_ms, &mut wakers);
+            if wakers.is_empty() { build_poll_batch(self.wake_r, &g.entries, &mut poll_fds, &mut poll_buf); }
+            g.unlock();
         }
-        if !due_wakers.is_empty() {
-            for w in due_wakers { w.wake(); }
-            return;
-        }
-
+        if !wakers.is_empty() { for w in wakers { w.wake(); } return; }
         let nfds = poll_fds.len() as u32;
         let rc = linux::poll(&mut poll_buf, nfds, timeout_ms);
-        let mut ready_wakers: Vec<Waker> = Vec::new();
         if rc > 0 {
             if (read_revents(&poll_buf, 0) & POLLIN) != 0 {
-                let mut drain = [0u8; 64];
-                let _ = linux::read(self.wake_r, &mut drain);
-                let mut guard = self.state.lock();
-                guard.wake_pending = false;
-                guard.unlock();
+                let mut d = [0u8; 64];
+                let _ = linux::read(self.wake_r, &mut d);
+                let mut g = self.state.lock(); g.wake_pending = false; g.unlock();
             }
-            let mut guard = self.state.lock();
+            let mut g = self.state.lock();
             let mut idx: usize = 1;
             while idx < poll_fds.len() {
                 let rev = read_revents(&poll_buf, idx);
                 if rev != 0 {
                     let fd = poll_fds[idx];
-                    let is_err = (rev & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+                    let err = (rev & (POLLERR | POLLHUP | POLLNVAL)) != 0;
                     let mut e: usize = 0;
-                    while e < guard.entries.len() {
-                        if guard.entries[e].fd == fd {
-                            if (rev & POLLIN) != 0 || is_err {
-                                if let Some(w) = guard.entries[e].read_waker.take() { ready_wakers.push(w); }
-                            }
-                            if (rev & POLLOUT) != 0 || is_err {
-                                if let Some(w) = guard.entries[e].write_waker.take() { ready_wakers.push(w); }
-                            }
+                    while e < g.entries.len() {
+                        if g.entries[e].fd == fd {
+                            if (rev & POLLIN) != 0 || err { if let Some(w) = g.entries[e].read_waker.take() { wakers.push(w); } }
+                            if (rev & POLLOUT) != 0 || err { if let Some(w) = g.entries[e].write_waker.take() { wakers.push(w); } }
                             break;
                         }
                         e += 1;
@@ -197,33 +149,23 @@ impl PollReactor {
                 }
                 idx += 1;
             }
-            guard.unlock();
+            g.unlock();
         }
         let after = monotonic_now_ms();
-        {
-            let mut guard = self.state.lock();
-            let _ = guard.timers.collect_due(after, 0, &mut ready_wakers);
-            guard.unlock();
-        }
-        for w in ready_wakers { w.wake(); }
+        { let mut g = self.state.lock(); let _ = g.timers.collect_due(after, 0, &mut wakers); g.unlock(); }
+        for w in wakers { w.wake(); }
     }
 }
 
 impl Drop for PollReactor {
-    #[partial]
-    #[unconfined]
+    #[partial] #[unconfined]
     fn drop(&mut self) {
         let _ = unsafe { linux::close(self.wake_r) };
         let _ = unsafe { linux::close(self.wake_w) };
     }
 }
 
-fn build_poll_batch(
-    wake_r: u32,
-    entries: &[PollEntry],
-    poll_fds: &mut Vec<u32>,
-    poll_buf: &mut Vec<u8>,
-)
+fn build_poll_batch(wake_r: u32, entries: &[PollEntry], poll_fds: &mut Vec<u32>, poll_buf: &mut Vec<u8>)
     requires empty_fds { length poll_fds.old ≡ 0 }
     requires empty_buf { length poll_buf.old ≡ 0 }
     ensures non_empty { 0 < length poll_fds.new }
@@ -239,10 +181,7 @@ fn build_poll_batch(
             let mut ev: i16 = 0;
             if entries[j].read_waker.is_some() { ev |= POLLIN; }
             if entries[j].write_waker.is_some() { ev |= POLLOUT; }
-            if ev != 0 {
-                push_pollfd(poll_buf, entries[j].fd, ev);
-                poll_fds.push(entries[j].fd);
-            }
+            if ev != 0 { push_pollfd(poll_buf, entries[j].fd, ev); poll_fds.push(entries[j].fd); }
         }
         j += 1;
     }
@@ -260,12 +199,8 @@ fn push_pollfd(buf: &mut Vec<u8>, fd: u32, events: i16)
 }
 
 fn read_revents(buf: &[u8], idx: usize) -> i16 {
-    if idx > (usize::MAX - 8) / 8 {
-        return 0;
-    }
+    if idx > (usize::MAX - 8) / 8 { return 0; }
     let b = idx * 8 + 6;
-    if b + 1 >= buf.len() {
-        return 0;
-    }
+    if b + 1 >= buf.len() { return 0; }
     i16::from_le_bytes([buf[b], buf[b + 1]])
 }

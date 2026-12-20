@@ -1,0 +1,63 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Monotonic clock & deadline timer queue for `rattle_async_uring`.
+
+use core::task::Waker;
+use rattle_async_core::wheel::{clamp_poll_timeout, deadline_remaining};
+use std::os::linux;
+
+const CLOCK_MONOTONIC: u32 = 1;
+
+#[partial] #[unconfined]
+pub(crate) fn monotonic_now_ms() -> u64 {
+    let mut ts = [0u8; 16];
+    if linux::clock_gettime(CLOCK_MONOTONIC, &mut ts) < 0 { return 0; }
+    let sec = i64::from_le_bytes([ts[0], ts[1], ts[2], ts[3], ts[4], ts[5], ts[6], ts[7]]);
+    let nsec = i64::from_le_bytes([ts[8], ts[9], ts[10], ts[11], ts[12], ts[13], ts[14], ts[15]]);
+    let sec_u = if sec < 0 { 0u64 } else { sec as u64 };
+    let nsec_u = if nsec < 0 { 0u64 } else { nsec as u64 };
+    sec_u.saturating_mul(1000).saturating_add(nsec_u / 1_000_000)
+}
+
+#[derive(Drop)]
+struct TimerEntry { token: u64, deadline_ms: u64, waker: Waker }
+
+#[derive(Drop)]
+pub(crate) struct TimerQueue { timers: Vec<TimerEntry>, next_token: u64 }
+
+impl TimerQueue {
+    pub(crate) fn new() -> TimerQueue { TimerQueue { timers: Vec::new(), next_token: 1 } }
+
+    pub(crate) fn insert(&mut self, deadline_ms: u64, waker: Waker) -> u64 {
+        let token = self.next_token;
+        self.next_token = self.next_token.wrapping_add(1);
+        self.timers.push(TimerEntry { token, deadline_ms, waker });
+        token
+    }
+
+    pub(crate) fn cancel(&mut self, token: u64) -> Option<Waker> {
+        if token == 0 { return None; }
+        let mut i: usize = 0;
+        while i < self.timers.len() {
+            if self.timers[i].token == token { return Some(self.timers.swap_remove(i).waker); }
+            i += 1;
+        }
+        None
+    }
+
+    pub(crate) fn collect_due(&mut self, now: u64, max_wait_ms: u32, out: &mut Vec<Waker>) -> u32 {
+        let mut wait = max_wait_ms;
+        let mut i: usize = 0;
+        while i < self.timers.len() {
+            let rem = deadline_remaining(now, self.timers[i].deadline_ms);
+            if rem == 0 { out.push(self.timers.swap_remove(i).waker); }
+            else {
+                let c = clamp_poll_timeout(rem);
+                if c < wait { wait = c; }
+                i += 1;
+            }
+        }
+        wait
+    }
+}

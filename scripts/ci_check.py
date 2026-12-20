@@ -17,7 +17,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CRATES = ["core", "sync", "executor", "sim", "reactor", "net", "rattle_async"]
+CRATES = ["core", "sync", "executor", "sim", "uring", "reactor", "net", "rattle_async"]
 MAX_CRATE_LOC = 1000
 BANNED_RT_TOKENS = [
     "Pin::new_unchecked",
@@ -92,7 +92,7 @@ def check_crates_and_budgets() -> None:
                 stripped = line.split("--", 1)[0]
                 if tok in stripped.split():
                     raise SystemExit(f"[ci] FAIL: banned proof token {tok!r} in {antt.relative_to(ROOT)}")
-    print(f"[ci] PASS: all 7 crates <= {MAX_CRATE_LOC} LOC (total={total_loc} LOC), 0 banned tokens, 0 .rs roots")
+    print(f"[ci] PASS: all {len(CRATES)} crates <= {MAX_CRATE_LOC} LOC (total={total_loc} LOC), 0 banned tokens, 0 .rs roots")
 
 
 def main() -> None:

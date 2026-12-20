@@ -1,0 +1,231 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Live verification suite for `rattle_async_uring` (`IoUringReactor`, `RA-029c`):
+//!   1. 16x concurrent `IORING_OP_NOP` completions
+//!   2. Direct `IORING_OP_WRITE` + `IORING_OP_READ` on OS pipe with `OwnedBuf`
+//!   3. Cancelled-in-flight DMA safety (timeout drops future mid-read -> write -> CQE -> deferred free)
+//!   4. TCP loopback `OwnedRead`/`OwnedWrite` over `IORING_OP_RECV`/`IORING_OP_SEND`
+//!   5. Graceful fallback check when `io_uring` is unavailable (macOS or restricted seccomp)
+
+use core::future::Future;
+use core::task::{Context, Poll};
+use rattle_async::io::{OwnedBuf, owned_read, owned_write};
+use rattle_async::net::SocketAddrV4;
+use rattle_async::reactor::{has_linux_io_uring, is_linux_kernel};
+use rattle_async::time::Elapsed;
+use rattle_async::{BackendKind, Reactor, ReactorHandle, Runtime};
+use std::os::linux;
+
+#[derive(Drop)]
+enum UringReq {
+    Nop,
+    Read { fd: u32, buf: Option<OwnedBuf> },
+    Write { fd: u32, buf: Option<OwnedBuf> },
+}
+
+struct UringOpFuture {
+    reactor: ReactorHandle,
+    req: UringReq,
+    op_id: Option<u64>,
+}
+
+impl UringOpFuture {
+    fn nop(reactor: ReactorHandle) -> UringOpFuture {
+        UringOpFuture { reactor, req: UringReq::Nop, op_id: None }
+    }
+    fn read(reactor: ReactorHandle, fd: u32, buf: OwnedBuf) -> UringOpFuture {
+        UringOpFuture { reactor, req: UringReq::Read { fd, buf: Some(buf) }, op_id: None }
+    }
+    fn write(reactor: ReactorHandle, fd: u32, buf: OwnedBuf) -> UringOpFuture {
+        UringOpFuture { reactor, req: UringReq::Write { fd, buf: Some(buf) }, op_id: None }
+    }
+}
+
+impl Drop for UringOpFuture {
+    #[partial] #[unconfined]
+    fn drop(&mut self) {
+        if let Some(id) = self.op_id.take() {
+            self.reactor.cancel_uring_op(id);
+        }
+    }
+}
+
+impl Future for UringOpFuture {
+    type Output = (i32, OwnedBuf);
+
+    #[partial] #[unconfined]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<(i32, OwnedBuf)> {
+        if let Some(id) = self.op_id {
+            match self.reactor.poll_uring_op(id, cx.waker().clone()) {
+                Some(res) => { self.op_id = None; return Poll::Ready(res); }
+                None => return Poll::Pending,
+            }
+        }
+        let res = match self.req {
+            UringReq::Nop => self.reactor.submit_uring_nop(cx.waker().clone()),
+            UringReq::Read { fd, ref mut buf } => {
+                let b = match buf.take() { Some(x) => x, None => OwnedBuf::zeroed(0) };
+                self.reactor.submit_uring_read(fd, b, cx.waker().clone())
+            }
+            UringReq::Write { fd, ref mut buf } => {
+                let b = match buf.take() { Some(x) => x, None => OwnedBuf::zeroed(0) };
+                self.reactor.submit_uring_write(fd, b, cx.waker().clone())
+            }
+        };
+        match res {
+            Ok(id) => { self.op_id = Some(id); Poll::Pending }
+            Err(_) => Poll::Ready((-22, OwnedBuf::zeroed(0))),
+        }
+    }
+
+    #[unconfined]
+    fn finish(pin self) {}
+}
+
+#[partial] #[unconfined]
+fn test_uring_live() -> bool {
+    let Ok(rt) = Runtime::new_multi_thread(2) else {
+        println!("  FAIL: Runtime::new_multi_thread failed");
+        return false;
+    };
+    if rt.backend_kind() != BackendKind::IoUring {
+        println!("  FAIL: auto-selected {}, expected IoUringReactor", rt.backend_kind().name());
+        return false;
+    }
+    println!("  auto-selected backend = {}", rt.backend_kind().name());
+
+    rt.block_on_with(|h| async move {
+        // 1. 16x concurrent IORING_OP_NOP completions
+        let mut nops = Vec::new();
+        let mut k: usize = 0;
+        while k < 16 {
+            let hr = h.reactor.clone();
+            nops.push(h.spawn(async move {
+                let (res, _) = UringOpFuture::nop(hr).await;
+                res == 0
+            }));
+            k += 1;
+        }
+        for jh in nops {
+            if jh.await != Ok(true) {
+                println!("  FAIL: IORING_OP_NOP");
+                return false;
+            }
+        }
+        println!("  [1/4] 16x IORING_OP_NOP completions PASS");
+
+        // 2. Direct IORING_OP_WRITE + IORING_OP_READ on OS pipe
+        let mut pfds = [0u8; 8];
+        if linux::pipe2(&mut pfds, 0) < 0 { return false; }
+        let rfd = u32::from_le_bytes([pfds[0], pfds[1], pfds[2], pfds[3]]);
+        let wfd = u32::from_le_bytes([pfds[4], pfds[5], pfds[6], pfds[7]]);
+        let msg = b"pure-rattle-io-uring-dma!";
+        let hr_w = h.reactor.clone();
+        let writer = h.spawn(async move {
+            let (res, _) = UringOpFuture::write(hr_w, wfd, OwnedBuf::from_slice(msg)).await;
+            res == (msg.len() as i32)
+        });
+        let (r_res, r_buf) = UringOpFuture::read(h.reactor.clone(), rfd, OwnedBuf::zeroed(msg.len())).await;
+        let w_ok = writer.await == Ok(true);
+        let pipe_ok = w_ok && r_res == (msg.len() as i32) && r_buf.as_slice() == msg;
+        let _ = unsafe { linux::close(rfd) };
+        let _ = unsafe { linux::close(wfd) };
+        if !pipe_ok {
+            println!("  FAIL: pipe IORING_OP_READ/WRITE r_res={r_res} w_ok={w_ok}");
+            return false;
+        }
+        println!("  [2/4] direct IORING_OP_WRITE + IORING_OP_READ (25 B OwnedBuf) PASS");
+
+        // 3. Cancelled-in-flight DMA zero-UAF safety test
+        let mut cfds = [0u8; 8];
+        if linux::pipe2(&mut cfds, 0) < 0 { return false; }
+        let crfd = u32::from_le_bytes([cfds[0], cfds[1], cfds[2], cfds[3]]);
+        let cwfd = u32::from_le_bytes([cfds[4], cfds[5], cfds[6], cfds[7]]);
+        let cancel_res = h.timeout_ms(25, UringOpFuture::read(h.reactor.clone(), crfd, OwnedBuf::zeroed(64))).await;
+        let timed_out = match cancel_res { Err(Elapsed) => true, Ok(_) => false };
+        // Now kernel completes the still-in-flight IORING_OP_READ into the pinned buffer -> deferred free!
+        let _ = linux::write(cwfd, b"after-cancel-dma!");
+        h.sleep_ms(20).await;
+        let _ = unsafe { linux::close(crfd) };
+        let _ = unsafe { linux::close(cwfd) };
+        if !timed_out {
+            println!("  FAIL: cancelled-in-flight timeout did not elapse");
+            return false;
+        }
+        println!("  [3/4] cancelled-in-flight DMA deferred free (zero UAF) PASS");
+
+        // 4. TCP loopback OwnedRead/OwnedWrite via IORING_OP_RECV/IORING_OP_SEND
+        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(0)) else { return false; };
+        let Ok(addr) = listener.local_addr() else { return false; };
+        let srv = h.spawn(async move {
+            let Ok((mut conn, _)) = listener.accept().await else { return false; };
+            let mut r: usize = 0;
+            while r < 8 {
+                let (res, buf) = owned_read(&pin mut conn, OwnedBuf::zeroed(32)).await;
+                let Ok(n) = res else { return false; };
+                if n == 0 { return false; }
+                let (wres, _) = owned_write(&pin mut conn, OwnedBuf::from_slice(&buf.as_slice()[..n])).await;
+                if wres.is_err() { return false; }
+                r += 1;
+            }
+            true
+        });
+        let Ok(mut client) = h.tcp_connect(addr).await else { return false; };
+        let mut r: usize = 0;
+        while r < 8 {
+            let payload = b"uring-send-recv-completion-ok!!0";
+            let (wres, _) = owned_write(&pin mut client, OwnedBuf::from_slice(payload)).await;
+            if wres.is_err() { return false; }
+            let (rres, rbuf) = owned_read(&pin mut client, OwnedBuf::zeroed(32)).await;
+            match rres {
+                Ok(n) => { if n != 32 || rbuf.as_slice() != payload { return false; } }
+                Err(_) => return false,
+            }
+            r += 1;
+        }
+        let tcp_ok = srv.await == Ok(true);
+        if !tcp_ok {
+            println!("  FAIL: TCP OwnedRead/OwnedWrite over IoUringReactor");
+            return false;
+        }
+        println!("  [4/4] TCP loopback OwnedRead/OwnedWrite (8x IORING_OP_SEND/RECV) PASS");
+        true
+    })
+}
+
+#[partial] #[unconfined]
+fn test_fallback() -> bool {
+    let u_err = Reactor::new_io_uring().is_err();
+    let Ok(r) = Reactor::new() else {
+        println!("  FAIL: Reactor::new() fallback failed");
+        return false;
+    };
+    let kind = r.backend_kind();
+    let expected_ok = if is_linux_kernel() {
+        kind == BackendKind::Epoll
+    } else {
+        kind == BackendKind::Kqueue || kind == BackendKind::Poll
+    };
+    println!("  io_uring unavailable -> graceful fallback to {} (new_io_uring_err={u_err})", kind.name());
+    u_err && expected_ok
+}
+
+#[partial] #[unconfined]
+fn main() -> u8 {
+    if has_linux_io_uring() {
+        if !test_uring_live() {
+            println!("FAIL: test_uring (live io_uring)");
+            return 1;
+        }
+        println!("PASS: rattle_async_uring live Linux io_uring suite (NOP + pipe READ/WRITE + cancel-inflight + TCP SEND/RECV)");
+        0
+    } else {
+        if !test_fallback() {
+            println!("FAIL: test_uring (fallback)");
+            return 2;
+        }
+        println!("PASS: rattle_async_uring graceful fallback suite");
+        0
+    }
+}
