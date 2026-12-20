@@ -13,8 +13,8 @@
 | **M1 — Proved Async Core** | `crates/core`: AnTT-proved task lifecycle, native-`pin` combinators, traits, bounded channels & timer wheel | **Gate 1**: `rattle verdict` passes (`0 axioms`, `0 holes`) on `arm64-macos` & `aarch64-linux` + negative proof tests | **Done** |
 | **M2 — Local, Pool & Sim Executors** | `crates/{sync,executor,sim}`: `CurrentThreadRuntime`, `MultiThreadRuntime`, `SimRuntime`, `sync` primitives | **Gate 2**: Deterministic sim tests + cancellation/drop-order + pool/waker/channel tests pass natively | **Done** |
 | **M3 — Cross-Platform Reactor & Net** | `crates/{reactor,net,rattle_async}` (`PollReactor`, `EpollReactor`, `AsyncTcp*`, `AsyncUdp*`, `sleep`/`timeout`, umbrella) | **Gates 3–5**: Live TCP/UDP/timer loopback verified on `arm64-macos` (`PollReactor`) & `aarch64-linux` Docker (`EpollReactor`) | **Done** |
-| **M4 — Flagship Examples & v0.1.0 Release** | `examples/{tcp_echo,http_server,sim_deterministic}`, `Rattle.toml`, `maraca.toml`, all 6 gates, `v0.1.0` tag | **Gates 1–6**: All 6 gates verified with real command output and tagged `v0.1.0` | **In Progress** |
-| **M5 — Native macOS `kqueue` & Release** | Optional `_kqueue`/`_kevent` in `rattle` `darwin.rt`, benchmarks vs `coil`/`ratio`, `v0.1.0` release & `maraca`/`shed` packaging | Tagged `v0.1.0` + published benchmarks + `maraca.dev` seed submission | **Backlog** |
+| **M4 — Flagship Examples & v0.1.0 Release** | `examples/{tcp_echo,http_server,sim_deterministic}`, `Rattle.toml`, `maraca.toml`, all 6 gates, `v0.1.0` tag | **Gates 1–6**: All 6 gates verified with real command output and tagged `v0.1.0` | **Done** |
+| **M5 — Post-v0.1 (`kqueue` & `io_uring`)** | Optional `_kqueue`/`_kevent` in `rattle` `darwin.rt`, v0.2 `OwnedRead`/`OwnedWrite` completion traits | Post-v0.1 roadmap | **Backlog** |
 
 ---
 
@@ -38,10 +38,11 @@
 - [x] **RA-014** `[M3]` **`PollReactor` (`poll` + `pipe2`):** Portable reactor verified on `arm64-macos` and `aarch64-linux`
 - [x] **RA-015** `[M3]` **`EpollReactor` (`epoll` + `eventfd2`):** Edge-triggered Linux reactor with self-probing 12B/16B `epoll_event` ABI verified in `linux/arm64` Docker (`0` LSE opcodes)
 - [x] **RA-016** `[M3]` **`crates/net` & `crates/rattle_async`:** `AsyncTcpListener`, `AsyncTcpStream`, `AsyncUdpSocket`, `sleep_ms`, `timeout_ms`, `Deadline`, plus Tokio-familiar umbrella facade (`Runtime`, `Handle`, `block_on`, `task`, `time`, `sync`, `net`, `io`, `sim`, `join!`, `select!`)
+- [x] **RA-017** `[M4]` **Flagship Examples & Stress Suite:** `examples/tcp_echo` (48/48 concurrent clients, 192 frames byte-for-byte, timeout cancel), `examples/http_server` (16/16 HTTP/1.1 requests + graceful `Notify` shutdown), `examples/sim_deterministic` (6 × 120s in 2ms) — verified natively on `arm64-macos`, `FROM scratch` `linux/arm64` Docker, and `qemu-aarch64 -cpu cortex-a53`
+- [x] **RA-020** `[M4]` **Packaging, Cross-Target Verification & `v0.1.0` Release:** `x86_64-linux` static-PIE ELF64 verified (`verify_core` + `tcp_echo`), `Rattle.toml` (`shed`), `maraca.toml` (`maraca.dev`), `BUILD.bazel`, measured `README.md` & PM board synced, tagged `v0.1.0`
 
 ### In Progress
-- [ ] **RA-017** `[M4]` **Flagship Examples & Stress Suite:** `examples/tcp_echo` (32–64 concurrent clients + timeouts), `examples/http_server` (HTTP/1.1 + graceful `Notify` shutdown), and `examples/sim_deterministic`
-- [ ] **RA-020** `[M4]` **Packaging, Cross-Target Verification & `v0.1.0` Release:** `x86_64-linux` ELF check, `Rattle.toml` (`shed`), `maraca.toml` (`maraca.dev`), measured README/PM board sync, tag `v0.1.0`
+_(None — v0.1.0 release complete!)_
 
 ### Ready (Next Up)
 

@@ -1,0 +1,11 @@
+# maraca.dev seed manifest for standalone `rattle_async_core` (zero-OS-dep shared ecosystem core)
+[seed]
+name = "rattle_async_core"
+version = "0.1.0"
+license = "Apache-2.0"
+repository = "https://github.com/danieljohnmorris/rattle-async"
+description = "Zero-OS-dependency, AnTT-verified (0 axioms, 0 holes) async traits, task lifecycle state machine, ring/wheel math, and zero-unsafe pin combinators for Rattle."
+keywords = ["async", "core", "antt", "verified", "traits"]
+entry = "src/lib.rt"
+total_kernel = "tests/verify_core.rt"
+proofs = "tests/proofs.antt"

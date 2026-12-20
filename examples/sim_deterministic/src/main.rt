@@ -1,0 +1,102 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Flagship Example 3: Deterministic Virtual-Clock Simulation (`SimRuntime`).
+//!
+//! Runs a 2-minute (120,000 ms) simulated distributed workload with staggered timers, bounded
+//! MPSC backpressure, races, and timeout cancellation across multiple seeds in <5 ms wall time,
+//! proving bit-for-bit replay determinism per seed.
+
+use core::cell::RefCell;
+use rattle_async::sim::{SimElapsed, SimRuntime};
+use rattle_async::sync::mpsc_channel;
+use rattle_async::task::{EitherOut, race};
+use rattle_async::time::monotonic_now_ms;
+use std::rc::Rc;
+
+#[partial]
+fn run_seed(seed: u64) -> (Vec<u32>, u64, u64) {
+    let sim = SimRuntime::new(seed);
+    let trace = sim.block_on_with(|h| async move {
+        let log = Rc::new(RefCell::new(Vec::<u32>::new()));
+        let (tx, mut rx) = mpsc_channel::<u32>(3);
+
+        // 8 virtual actors with deadlines spanning 5s .. 120s (2 simulated minutes!).
+        let schedule: [u64; 8] = [45_000, 15_000, 120_000, 5_000, 90_000, 30_000, 60_000, 10_000];
+        let mut i: usize = 0;
+        while i < 8 {
+            let hi = h.clone();
+            let txi = tx.clone();
+            let logi = log.clone();
+            let delay = schedule[i];
+            let actor = (i + 1) as u32;
+            let _ = h.spawn(async move {
+                hi.sleep_ms(delay).await;
+                logi.borrow_mut().push(actor);
+                let _ = txi.send(actor).await;
+            });
+            i += 1;
+        }
+        drop(tx);
+
+        // Simulated timeout & race checks.
+        let exp = h.timeout_ms(1_000, h.sleep_ms(50_000)).await;
+        let win = race(h.sleep_ms(2_000), h.sleep_ms(500)).await;
+        if exp != Err(SimElapsed) || !matches!(win, EitherOut::Second(())) {
+            return Vec::new();
+        }
+
+        let mut received = Vec::new();
+        while let Some(v) = rx.recv().await {
+            received.push(v);
+        }
+        let logged = log.borrow().clone();
+        if received != logged {
+            return Vec::new();
+        }
+        received
+    });
+    (trace, sim.now_ms(), sim.poll_steps())
+}
+
+#[partial]
+#[unconfined]
+fn main() -> u8 {
+    let wall_t0 = monotonic_now_ms();
+    let seeds: [u64; 3] = [7, 42, 999];
+    let mut all_ok = true;
+    let mut idx: usize = 0;
+    while idx < 3 {
+        let s = seeds[idx];
+        let (a_log, a_now, a_steps) = run_seed(s);
+        let (b_log, b_now, b_steps) = run_seed(s);
+        // Expected deadline order: 5s(4), 10s(8), 15s(2), 30s(6), 45s(1), 60s(7), 90s(5), 120s(3)
+        let exact_order = a_log.len() == 8
+            && a_log[0] == 4
+            && a_log[1] == 8
+            && a_log[2] == 2
+            && a_log[3] == 6
+            && a_log[4] == 1
+            && a_log[5] == 7
+            && a_log[6] == 5
+            && a_log[7] == 3;
+        let deterministic = a_log == b_log && a_now == 120_000 && a_now == b_now && a_steps == b_steps;
+        println!(
+            "sim_deterministic [seed={s}]: virtual_time={a_now}ms, poll_steps={a_steps}, exact_order={exact_order}, replay_match={deterministic}"
+        );
+        if !exact_order || !deterministic {
+            all_ok = false;
+        }
+        idx += 1;
+    }
+    let wall_ms = monotonic_now_ms() - wall_t0;
+    println!("sim_deterministic total wall time for 6 x 120s simulations = {wall_ms}ms");
+
+    if all_ok {
+        println!("PASS: examples/sim_deterministic");
+        0
+    } else {
+        println!("FAIL: examples/sim_deterministic");
+        1
+    }
+}

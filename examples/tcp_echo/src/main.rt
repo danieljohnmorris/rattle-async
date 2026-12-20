@@ -1,0 +1,168 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Flagship Example 1: Concurrent Async TCP Echo Server + 48-Client Live Stress Harness.
+//!
+//! Demonstrates:
+//!   - `Runtime::new_multi_thread(4)` + explicit `Handle` capability (zero TLS)
+//!   - `AsyncTcpListener` + `AsyncTcpStream` implementing `AsyncRead` / `AsyncWrite`
+//!   - `select!` (zero-`unsafe` native-`pin` `race`) for graceful shutdown via `Notify`
+//!   - `timeout_ms` per-client deadline enforcement + byte-for-byte integrity across 48 concurrent clients
+
+use core::sync::atomic::{AtomicUsize, Ordering};
+use rattle_async::io::{read, read_exact, write_all};
+use rattle_async::net::SocketAddrV4;
+use rattle_async::sync::Notify;
+use rattle_async::task::{EitherOut, race};
+use rattle_async::time::{Elapsed, monotonic_now_ms};
+use rattle_async::{BackendKind, Runtime};
+use std::sync::Arc;
+
+const NUM_CLIENTS: usize = 48;
+const ROUNDS_PER_CLIENT: usize = 4;
+const FRAME_LEN: usize = 128;
+
+fn make_frame(client_id: usize, round: usize) -> [u8; 128] {
+    let mut frame = [0u8; 128];
+    let mut i: usize = 0;
+    while i < FRAME_LEN {
+        frame[i] = ((client_id * 31 + round * 17 + i * 7 + 13) & 0xff) as u8;
+        i += 1;
+    }
+    frame
+}
+
+#[partial]
+#[unconfined]
+fn main() -> u8 {
+    let Ok(rt) = Runtime::new_multi_thread(4) else {
+        println!("FAIL: could not initialize runtime");
+        return 1;
+    };
+    let backend = match rt.backend_kind() {
+        BackendKind::Poll => "PollReactor",
+        BackendKind::Epoll => "EpollReactor",
+    };
+
+    let t_start = monotonic_now_ms();
+    let passed = rt.block_on_with(|h| async move {
+        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(0)) else {
+            println!("FAIL: tcp_bind");
+            return false;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            println!("FAIL: local_addr");
+            return false;
+        };
+
+        let shutdown = Arc::new(Notify::new());
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let srv_shutdown = shutdown.clone();
+        let srv_accepted = accepted.clone();
+        let srv_h = h.clone();
+
+        // Concurrent accept loop with graceful shutdown via zero-`unsafe` `race`.
+        let server_task = h.spawn(async move {
+            loop {
+                let next_conn = race(listener.accept(), srv_shutdown.notified()).await;
+                match next_conn {
+                    EitherOut::Second(()) => break,
+                    EitherOut::First(Ok((mut stream, _peer))) => {
+                        srv_accepted.fetch_add(1, Ordering::AcqRel);
+                        let _ = srv_h.spawn(async move {
+                            let mut buf = [0u8; 512];
+                            loop {
+                                match read(&pin mut stream, &mut buf).await {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        if write_all(&pin mut stream, &buf[..n]).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                        });
+                    }
+                    EitherOut::First(Err(_)) => break,
+                }
+            }
+        });
+
+        // Launch 48 concurrent async TCP clients verifying byte-for-byte echo under timeouts.
+        let mut client_handles = Vec::with_capacity(NUM_CLIENTS);
+        let mut cid: usize = 0;
+        while cid < NUM_CLIENTS {
+            let ch = h.clone();
+            let my_id = cid;
+            client_handles.push(h.spawn(async move {
+                let Ok(Ok(mut stream)) = ch.timeout_ms(5_000, ch.tcp_connect(addr)).await else {
+                    return false;
+                };
+                let mut r: usize = 0;
+                while r < ROUNDS_PER_CLIENT {
+                    let frame = make_frame(my_id, r);
+                    let res = ch
+                        .timeout_ms(5_000, async {
+                            write_all(&pin mut stream, &frame).await?;
+                            let mut reply = [0u8; 128];
+                            read_exact(&pin mut stream, &mut reply).await?;
+                            Ok::<[u8; 128], std::io::Error>(reply)
+                        })
+                        .await;
+                    match res {
+                        Ok(Ok(reply)) => {
+                            if reply.as_slice() != frame.as_slice() {
+                                return false;
+                            }
+                        }
+                        _ => return false,
+                    }
+                    r += 1;
+                }
+                let _ = stream.shutdown();
+                true
+            }));
+            cid += 1;
+        }
+
+        let mut ok_clients: usize = 0;
+        for jh in client_handles {
+            if jh.await == Ok(true) {
+                ok_clients += 1;
+            }
+        }
+
+        // Verify timeout cancellation triggers cleanly on an idle read.
+        let timeout_ok = match h.tcp_connect(addr).await {
+            Ok(mut idle_conn) => {
+                let mut tmp = [0u8; 8];
+                matches!(
+                    h.timeout_ms(25, read(&pin mut idle_conn, &mut tmp)).await,
+                    Err(Elapsed)
+                )
+            }
+            Err(_) => false,
+        };
+
+        // Graceful shutdown.
+        shutdown.notify_waiters();
+        let _ = server_task.await;
+
+        let total_frames = ok_clients * ROUNDS_PER_CLIENT;
+        let total_bytes = total_frames * FRAME_LEN;
+        let elapsed_ms = monotonic_now_ms() - t_start;
+        println!(
+            "tcp_echo [{backend}]: {ok_clients}/{NUM_CLIENTS} clients, {total_frames} frames ({total_bytes} B) echoed byte-for-byte, timeout_ok={timeout_ok}, elapsed={elapsed_ms}ms"
+        );
+        ok_clients == NUM_CLIENTS && timeout_ok
+    });
+
+    if passed {
+        println!("PASS: examples/tcp_echo");
+        0
+    } else {
+        println!("FAIL: examples/tcp_echo");
+        1
+    }
+}

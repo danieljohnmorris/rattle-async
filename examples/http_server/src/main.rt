@@ -1,0 +1,259 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Flagship Example 2: Concurrent Async HTTP/1.1 Server with Graceful Shutdown (`Notify`).
+//!
+//! Routes:
+//!   - `GET /health`  -> `200 OK` (`ok\n`)
+//!   - `POST /echo`   -> `200 OK` (echoes HTTP request body byte-for-byte)
+//!   - Anything else  -> `404 Not Found`
+//!
+//! Includes a built-in live multi-client loopback verification suite (16 concurrent clients +
+//! graceful shutdown verification).
+
+use rattle_async::io::{read, write_all};
+use rattle_async::net::SocketAddrV4;
+use rattle_async::sync::Notify;
+use rattle_async::task::{EitherOut, race};
+use rattle_async::time::monotonic_now_ms;
+use rattle_async::{BackendKind, Runtime};
+use std::sync::Arc;
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    let limit = haystack.len() - needle.len();
+    let mut i: usize = 0;
+    while i <= limit {
+        if &haystack[i..i + needle.len()] == needle {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn starts_with(haystack: &[u8], prefix: &[u8]) -> bool {
+    haystack.len() >= prefix.len() && &haystack[..prefix.len()] == prefix
+}
+
+fn push_usize_ascii(out: &mut Vec<u8>, mut n: usize) {
+    if n == 0 {
+        out.push(b'0');
+        return;
+    }
+    let mut digits = [0u8; 20];
+    let mut len: usize = 0;
+    while n > 0 {
+        digits[len] = b'0' + (n % 10) as u8;
+        n /= 10;
+        len += 1;
+    }
+    while len > 0 {
+        len -= 1;
+        out.push(digits[len]);
+    }
+}
+
+fn build_http_response(status: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut resp = Vec::new();
+    let head = b"HTTP/1.1 ";
+    let mut i: usize = 0;
+    while i < head.len() {
+        resp.push(head[i]);
+        i += 1;
+    }
+    i = 0;
+    while i < status.len() {
+        resp.push(status[i]);
+        i += 1;
+    }
+    let hdr = b"\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: ";
+    i = 0;
+    while i < hdr.len() {
+        resp.push(hdr[i]);
+        i += 1;
+    }
+    push_usize_ascii(&mut resp, body.len());
+    resp.push(b'\r');
+    resp.push(b'\n');
+    resp.push(b'\r');
+    resp.push(b'\n');
+    i = 0;
+    while i < body.len() {
+        resp.push(body[i]);
+        i += 1;
+    }
+    resp
+}
+
+#[partial]
+#[unconfined]
+async fn handle_http_client(mut stream: rattle_async::net::AsyncTcpStream) {
+    let mut req: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 1024];
+    let mut header_end: Option<usize> = None;
+
+    while req.len() < 4096 {
+        let Ok(n) = read(&pin mut stream, &mut chunk).await else {
+            return;
+        };
+        if n == 0 {
+            break;
+        }
+        let mut k: usize = 0;
+        while k < n {
+            req.push(chunk[k]);
+            k += 1;
+        }
+        if let Some(pos) = find_subslice(req.as_slice(), b"\r\n\r\n") {
+            header_end = Some(pos + 4);
+            break;
+        }
+    }
+
+    let Some(body_start) = header_end else {
+        return;
+    };
+
+    let response = if starts_with(req.as_slice(), b"GET /health ") {
+        build_http_response(b"200 OK", b"ok\n")
+    } else if starts_with(req.as_slice(), b"POST /echo ") {
+        let body = &req.as_slice()[body_start..];
+        build_http_response(b"200 OK", body)
+    } else {
+        build_http_response(b"404 Not Found", b"not found\n")
+    };
+
+    let _ = write_all(&pin mut stream, response.as_slice()).await;
+    let _ = stream.shutdown();
+}
+
+#[partial]
+#[unconfined]
+async fn send_http_request(
+    h: rattle_async::Handle,
+    addr: SocketAddrV4,
+    raw_req: &'static [u8],
+) -> Option<Vec<u8>> {
+    let Ok(mut stream) = h.tcp_connect(addr).await else {
+        return None;
+    };
+    if write_all(&pin mut stream, raw_req).await.is_err() {
+        return None;
+    }
+    let _ = stream.shutdown();
+    let mut resp: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 512];
+    loop {
+        match read(&pin mut stream, &mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                let mut i: usize = 0;
+                while i < n {
+                    resp.push(buf[i]);
+                    i += 1;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    Some(resp)
+}
+
+#[partial]
+#[unconfined]
+fn main() -> u8 {
+    let Ok(rt) = Runtime::new_multi_thread(4) else {
+        println!("FAIL: runtime init");
+        return 1;
+    };
+    let backend = match rt.backend_kind() {
+        BackendKind::Poll => "PollReactor",
+        BackendKind::Epoll => "EpollReactor",
+    };
+
+    let t0 = monotonic_now_ms();
+    let ok = rt.block_on_with(|h| async move {
+        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(0)) else {
+            return false;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return false;
+        };
+
+        let shutdown = Arc::new(Notify::new());
+        let srv_shutdown = shutdown.clone();
+        let srv_h = h.clone();
+
+        let server = h.spawn(async move {
+            loop {
+                match race(listener.accept(), srv_shutdown.notified()).await {
+                    EitherOut::Second(()) => break,
+                    EitherOut::First(Ok((stream, _peer))) => {
+                        let _ = srv_h.spawn(handle_http_client(stream));
+                    }
+                    EitherOut::First(Err(_)) => break,
+                }
+            }
+            true
+        });
+
+        // Fire 16 concurrent HTTP/1.1 requests across /health, /echo, and /missing.
+        let mut req_handles = Vec::with_capacity(16);
+        let mut i: usize = 0;
+        while i < 16 {
+            let ch = h.clone();
+            let kind = i % 3;
+            req_handles.push(h.spawn(async move {
+                if kind == 0 {
+                    let req = b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n";
+                    let Some(resp) = send_http_request(ch, addr, req).await else {
+                        return false;
+                    };
+                    starts_with(resp.as_slice(), b"HTTP/1.1 200 OK")
+                        && find_subslice(resp.as_slice(), b"\r\n\r\nok\n").is_some()
+                } else if kind == 1 {
+                    let req = b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 14\r\n\r\nrattle-http1.1";
+                    let Some(resp) = send_http_request(ch, addr, req).await else {
+                        return false;
+                    };
+                    starts_with(resp.as_slice(), b"HTTP/1.1 200 OK")
+                        && find_subslice(resp.as_slice(), b"\r\n\r\nrattle-http1.1").is_some()
+                } else {
+                    let req = b"GET /missing HTTP/1.1\r\nHost: localhost\r\n\r\n";
+                    let Some(resp) = send_http_request(ch, addr, req).await else {
+                        return false;
+                    };
+                    starts_with(resp.as_slice(), b"HTTP/1.1 404 Not Found")
+                }
+            }));
+            i += 1;
+        }
+
+        let mut passed_reqs: usize = 0;
+        for jh in req_handles {
+            if jh.await == Ok(true) {
+                passed_reqs += 1;
+            }
+        }
+
+        // Trigger graceful shutdown via Notify and verify clean server termination.
+        shutdown.notify_waiters();
+        let shutdown_ok = server.await == Ok(true);
+        let elapsed_ms = monotonic_now_ms() - t0;
+        println!(
+            "http_server [{backend}]: {passed_reqs}/16 HTTP/1.1 requests passed, graceful_shutdown={shutdown_ok}, elapsed={elapsed_ms}ms"
+        );
+        passed_reqs == 16 && shutdown_ok
+    });
+
+    if ok {
+        println!("PASS: examples/http_server");
+        0
+    } else {
+        println!("FAIL: examples/http_server");
+        1
+    }
+}

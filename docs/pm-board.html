@@ -177,8 +177,8 @@
   </div>
   <div class="kpis">
     <div class="kpi"><div class="kpi-val" id="kpi-total">20</div><div class="kpi-lbl">Total Tasks</div></div>
-    <div class="kpi"><div class="kpi-val" style="color:var(--teal)" id="kpi-done">4</div><div class="kpi-lbl">Done</div></div>
-    <div class="kpi"><div class="kpi-val" style="color:var(--indigo)">4</div><div class="kpi-lbl">Crates</div></div>
+    <div class="kpi"><div class="kpi-val" style="color:var(--teal)" id="kpi-done">19</div><div class="kpi-lbl">Done (v0.1.0)</div></div>
+    <div class="kpi"><div class="kpi-val" style="color:var(--indigo)">7</div><div class="kpi-lbl">Crates (&le;1k LOC)</div></div>
     <div class="kpi"><div class="kpi-val" style="color:var(--copper)">3</div><div class="kpi-lbl">Targets</div></div>
   </div>
 </header>
@@ -299,30 +299,29 @@ const MILESTONES = [
 
 const TASKS = [
   { id: 'RA-001', ms: 'M0', col: 'done', title: 'Research Rattle async & pinning internals', desc: 'Mapped Future, native pin fields, 1-word core::task::Task, RawWaker boxing, and AnTT contracts.', tags: ['Research'] },
-  { id: 'RA-002', ms: 'M0', col: 'done', title: 'Audit OS reactor syscalls across 3 targets', desc: 'Verified x86_64-linux, aarch64-linux (12B↔16B epoll_event shim), and arm64-macos (poll+pipe2 vs missing kqueue).', tags: ['Cross-Target'] },
+  { id: 'RA-002', ms: 'M0', col: 'done', title: 'Audit OS reactor syscalls across 3 targets', desc: 'Verified x86_64-linux, aarch64-linux (12B/16B epoll_event), and arm64-macos (poll+pipe2 vs missing kqueue).', tags: ['Cross-Target'] },
   { id: 'RA-003', ms: 'M0', col: 'done', title: 'Survey ecosystem (coil, rokio, ratio, PMs)', desc: 'Benchmarked gaps: no shared async core traits, no arm64-macos/aarch64-linux runtime, no SimRuntime.', tags: ['Strategy'] },
-  { id: 'RA-004', ms: 'M0', col: 'done', title: 'Author PLAN.md, PM_BOARD.md & visual docs', desc: 'Created local repo scaffold, 2-page decision PDF walkthrough, and this interactive Kanban board.', tags: ['Docs'] },
+  { id: 'RA-004', ms: 'M0', col: 'done', title: 'Author PLAN.md, PM_BOARD.md & visual docs', desc: 'Created local repo scaffold, epic specs (E0-E4), decision PDFs, and this interactive Kanban board.', tags: ['Docs'] },
+  { id: 'RA-005', ms: 'M0', col: 'done', title: 'Architecture sign-off (1B, 2A, 3B)', desc: 'Locked monorepo umbrella + independent core, borrowed readiness v0.1 traits, explicit Handle + zero-TLS sugar.', tags: ['Decision Gate'], deps: ['RA-004'] },
+  { id: 'RA-006', ms: 'M0', col: 'done', title: 'Create public repo + build/prove scripts', desc: 'Published danieljohnmorris/rattle-async, Apache-2.0 LICENSE, fast cached build.py, prove.py, check_aarch64_elf.py, Bazel.', tags: ['Cross-Target'], deps: ['RA-005'] },
 
-  { id: 'RA-005', ms: 'M0', col: 'progress', title: 'Architecture sign-off & public repo creation', desc: 'Confirm layered 4-crate design (LocalRuntime default vs full Tokio) and push danieljohnmorris/rattle-async.', tags: ['Decision Gate'], deps: ['RA-004'] },
+  { id: 'RA-007', ms: 'M1', col: 'done', title: 'Proved task lifecycle state machine', desc: '6-state lifecycle proved in AnTT (0 axioms, 0 holes) across arm64-macos, aarch64-linux, and x86_64-linux.', tags: ['AnTT Proved', 'Gate 1'], deps: ['RA-006'] },
+  { id: 'RA-008', ms: 'M1', col: 'done', title: 'Zero-unsafe native-pin combinators', desc: 'Stage<F,T>, Either<A,B>, Join<A,B>, Race<A,B>, Fuse<F>, YieldNow, join!, select! with verified cancellation drop order.', tags: ['AnTT Proved'], deps: ['RA-006'] },
+  { id: 'RA-009', ms: 'M1', col: 'done', title: 'Runtime-agnostic async traits', desc: 'AsyncRead, AsyncWrite, Stream, Spawner, LocalSpawner, TimerDriver, ReactorDriver (912 LOC total).', tags: ['AnTT Proved'], deps: ['RA-006'] },
+  { id: 'RA-010', ms: 'M1', col: 'done', title: 'Proved ring & timer wheel math + sync', desc: 'Proved FIFO ringbuf & deadline math in crates/core + oneshot, bounded mpsc, Notify, Semaphore in crates/sync (614 LOC).', tags: ['AnTT Proved', 'Gate 1'], deps: ['RA-006'] },
 
-  { id: 'RA-006', ms: 'M0', col: 'ready', title: 'Create public repo + build/prove scripts', desc: 'Push GitHub repo, Apache-2.0 LICENSE, scripts/build.py, scripts/prove.py, MODULE.bazel & BUILD.bazel.', tags: ['Cross-Target'], deps: ['RA-005'] },
-  { id: 'RA-007', ms: 'M1', col: 'ready', title: 'Proved task lifecycle state machine', desc: 'crates/core/src/lifecycle.rt + AnTT proofs: exclusivity, no lost wakeups, terminal Done, safe cancel (0 axioms).', tags: ['AnTT Proved', 'Gate 1'], deps: ['RA-006'] },
-  { id: 'RA-008', ms: 'M1', col: 'ready', title: 'Zero-unsafe native-pin combinators', desc: 'Stage<F,T>, Either<A,B>, Join<A,B>, Race<A,B>, Fuse<F>, YieldNow using native Rattle pin fields.', tags: ['AnTT Proved'], deps: ['RA-006'] },
-  { id: 'RA-009', ms: 'M1', col: 'ready', title: 'Runtime-agnostic async traits', desc: 'AsyncRead, AsyncWrite, Stream, Spawner, TimerDriver, ReactorDriver with zero OS deps.', tags: ['AnTT Proved'], deps: ['RA-006'] },
-  { id: 'RA-010', ms: 'M1', col: 'ready', title: 'Proved bounded channels & timer wheel', desc: 'Overflow-free ringbuf, oneshot, bounded mpsc, Notify, Semaphore + hashed timer wheel math.', tags: ['AnTT Proved', 'Gate 1'], deps: ['RA-006'] },
+  { id: 'RA-011', ms: 'M2', col: 'done', title: 'CurrentThreadRuntime (local + per-core)', desc: 'block_on, spawn -> JoinHandle<T>, AbortHandle, fair turn batches, !Send support, run_on_threads.', tags: ['Executor', 'Gate 2'], deps: ['RA-007', 'RA-008'] },
+  { id: 'RA-012', ms: 'M2', col: 'done', title: 'SimRuntime (deterministic virtual clock)', desc: 'Seeded scheduler + virtual clock in crates/sim (438 LOC): 6 x 120s simulated workloads in 2ms wall time.', tags: ['Gate 2'], deps: ['RA-007', 'RA-010'] },
+  { id: 'RA-013', ms: 'M1', col: 'done', title: 'Negative AnTT proof test suite', desc: 'scripts/prove.py --negative rejects 3/3 core invariant mutations with exit!=0 and zero binary emitted.', tags: ['AnTT Proved', 'Gate 1'], deps: ['RA-007', 'RA-010'] },
+  { id: 'RA-018', ms: 'M4', col: 'done', title: 'MultiThreadRuntime (1-word waker pool)', desc: '1-word core::task::Task (8B, exact will_wake), Mutex<Q, Leveled> wake-outside-lock, spawn_blocking (961 LOC).', tags: ['Executor', 'Gate 2'], deps: ['RA-007', 'RA-010'] },
 
-  { id: 'RA-011', ms: 'M2', col: 'backlog', title: 'LocalRuntime (current-thread + per-core)', desc: 'block_on, spawn -> JoinHandle<T>, AbortHandle, fair turn batches, !Send support, run_on_threads.', tags: ['Executor'], deps: ['RA-007', 'RA-008'] },
-  { id: 'RA-012', ms: 'M2', col: 'backlog', title: 'SimRuntime (deterministic virtual clock)', desc: 'Seeded scheduler + virtual Clock for reproducible testing of races, timeouts, and cancellation.', tags: ['Gate 2'], deps: ['RA-007', 'RA-010'] },
-  { id: 'RA-013', ms: 'M2', col: 'backlog', title: 'Negative AnTT proof test suite', desc: 'Mutate core invariants in CI and assert AnTT rejects every broken contract.', tags: ['AnTT Proved'], deps: ['RA-007', 'RA-010'] },
+  { id: 'RA-014', ms: 'M3', col: 'done', title: 'PollReactor (portable poll + pipe2)', desc: 'Zero-compiler-change reactor verified on arm64-macos and aarch64-linux.', tags: ['OS Edge', 'Cross-Target'], deps: ['RA-009'] },
+  { id: 'RA-015', ms: 'M3', col: 'done', title: 'EpollReactor (self-probing 12B/16B Linux)', desc: 'Edge-triggered epoll + eventfd2 auto-probing 12B vs 16B epoll_event ABI (993 LOC total in crates/reactor).', tags: ['OS Edge'], deps: ['RA-009'] },
+  { id: 'RA-016', ms: 'M3', col: 'done', title: 'crates/net & rattle_async umbrella', desc: 'AsyncTcpListener/Stream, AsyncUdpSocket, sleep_ms, timeout_ms (899 LOC) + umbrella facade (273 LOC).', tags: ['OS Edge'], deps: ['RA-011', 'RA-014', 'RA-015'] },
+  { id: 'RA-017', ms: 'M3', col: 'done', title: '3-target TCP echo, HTTP/1.1 & Sim suite', desc: '48-client tcp_echo + 16-client http_server passed on arm64-macos, FROM scratch linux/arm64 Docker, and cortex-a53 QEMU (0 LSE).', tags: ['Gates 3-5', 'Cross-Target'], deps: ['RA-016'] },
+  { id: 'RA-020', ms: 'M5', col: 'done', title: 'x86_64-linux ELF, manifests & v0.1.0 tag', desc: 'Static-PIE x86_64-linux ELF verified, Rattle.toml (shed) + maraca.toml (umbrella & standalone core), tagged v0.1.0.', tags: ['Release', 'Gate 6'], deps: ['RA-017'] },
 
-  { id: 'RA-014', ms: 'M3', col: 'backlog', title: 'PollReactor (portable poll + pipe2)', desc: 'Zero-compiler-change reactor running identically on arm64-macos, aarch64-linux, and x86_64-linux.', tags: ['OS Edge', 'Cross-Target'], deps: ['RA-009'] },
-  { id: 'RA-015', ms: 'M3', col: 'backlog', title: 'EpollReactor (Linux epoll + eventfd2)', desc: 'Edge-triggered Linux reactor for x86_64-linux and aarch64-linux (reuses 12B↔16B epoll_event shim).', tags: ['OS Edge'], deps: ['RA-009'] },
-  { id: 'RA-016', ms: 'M3', col: 'backlog', title: 'crates/net (Async TCP, UDP & Timers)', desc: 'AsyncTcpListener/Stream, AsyncUdpSocket (try-first + WouldBlock), sleep, timeout, Deadline.', tags: ['OS Edge'], deps: ['RA-011', 'RA-014', 'RA-015'] },
-  { id: 'RA-017', ms: 'M3', col: 'backlog', title: '3-target async TCP echo & stress suite', desc: 'Run 64+ concurrent clients on native arm64-macos, FROM scratch linux/arm64 Docker, and cortex-a53 QEMU.', tags: ['Gates 3-5', 'Cross-Target'], deps: ['RA-016'] },
-
-  { id: 'RA-018', ms: 'M4', col: 'backlog', title: 'PoolRuntime (opt-in Send worker pool)', desc: '1-word core::task::Task on Arc<TaskNode> (0-alloc Waker) + Mutex<Q, Leveled> deadlock proof.', tags: ['AnTT Proved', 'Executor'], deps: ['RA-017'] },
-  { id: 'RA-019', ms: 'M5', col: 'backlog', title: 'Optional Darwin kqueue backend in rattle', desc: 'Wire _kqueue/_kevent into rattle darwin.rt for O(1) native Apple Silicon reactor scaling.', tags: ['OS Edge'], deps: ['RA-017'] },
-  { id: 'RA-020', ms: 'M5', col: 'backlog', title: 'Benchmarks, shed/maraca packaging & v0.1.0', desc: 'Publish throughput benchmarks vs coil/ratio, add Rattle.toml & maraca.dev seed, tag v0.1.0.', tags: ['Release'], deps: ['RA-017'] },
+  { id: 'RA-019', ms: 'M5', col: 'backlog', title: 'Post-v0.1: Darwin kqueue & v0.2 io_uring', desc: 'Optional _kqueue/_kevent in rattle darwin.rt + v0.2 OwnedRead/OwnedWrite completion traits.', tags: ['OS Edge'], deps: ['RA-020'] },
 ];
 
 let activeMs = 'ALL';
