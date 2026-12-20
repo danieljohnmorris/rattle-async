@@ -1,14 +1,21 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! `rattle_async_executor` — Pure-Rattle current-thread and multi-thread async executors.
+//! `rattle_async_executor` — Pure-Rattle current-thread, `LocalSet`, work-stealing LIFO multi-thread,
+//! bounded blocking pool, `block_in_place`, `JoinSet`, and cooperative budget executors.
 
+pub mod join_set;
 pub mod local;
 pub mod pool;
 pub mod waker;
 
+pub use join_set::{JoinNextFuture, JoinSet, LocalSet};
 pub use local::{
     AbortHandle, CurrentThreadRuntime, JoinError, JoinHandle, LocalHandle, block_on, run_on_threads,
 };
 pub use pool::{Handle, MultiThreadRuntime, PoolAbortHandle, PoolJoinHandle};
+pub use rattle_async_metrics::{
+    COOP_BUDGET_DEFAULT, CoopBudget, MetricsSnapshot, RuntimeConfig, RuntimeFlavor, RuntimeMetrics,
+    TaskInfo, Unconstrained, block_in_place, unconstrained,
+};
 pub use waker::{LifecycleOp, ReadyQueue, SignalWake, SignalWaker, TaskWake, TaskWaker, cas_lifecycle};

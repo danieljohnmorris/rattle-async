@@ -1,20 +1,19 @@
-# Copyright 2026 Daniel Morris
-# SPDX-License-Identifier: Apache-2.0
+load("@rattle//bazel:rules.bzl", "rattle_library")
 
-package(default_visibility = ["//visibility:public"])
-
-# Batteries-included Tokio-familiar umbrella facade (`rattle_async`).
-# rattle_library(
-#     name = "rattle_async",
-#     srcs = glob(["src/**/*.rt"]),
-#     crate_root = "src/lib.rt",
-#     deps = [
-#         "//crates/core:rattle_async_core",
-#         "//crates/sync:rattle_async_sync",
-#         "//crates/executor:rattle_async_executor",
-#         "//crates/sim:rattle_async_sim",
-#         "//crates/uring:rattle_async_uring",
-#         "//crates/reactor:rattle_async_reactor",
-#         "//crates/net:rattle_async_net",
-#     ],
-# )
+rattle_library(
+    name = "rattle_async",
+    deps = [
+        "//crates/core:rattle_async_core",
+        "//crates/sync:rattle_async_sync",
+        "//crates/channels:rattle_async_channels",
+        "//crates/metrics:rattle_async_metrics",
+        "//crates/executor:rattle_async_executor",
+        "//crates/sim:rattle_async_sim",
+        "//crates/sim_net:rattle_async_sim_net",
+        "//crates/io:rattle_async_io",
+        "//crates/reactor:rattle_async_reactor",
+        "//crates/net:rattle_async_net",
+        "//crates/fs:rattle_async_fs",
+        "@rattle//library/std",
+    ],
+)

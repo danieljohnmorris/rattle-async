@@ -11,5 +11,6 @@ package(default_visibility = ["//visibility:public"])
 #     deps = [
 #         "//crates/core:rattle_async_core",
 #         "//crates/sync:rattle_async_sync",
+#         "//crates/metrics:rattle_async_metrics",
 #     ],
 # )

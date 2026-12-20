@@ -1,0 +1,294 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle_async_metrics` — Built-in zero-dependency `RuntimeMetrics` telemetry & live `TaskDump` (`RA-038`).
+//!
+//! Replaces external `tokio-console` daemons with lock-free atomic counters, per-worker queue gauges,
+//! poll latency histogram buckets, and live task state inspection (`dump_tasks`, `format_task_dump`).
+
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+pub mod blocking;
+pub use blocking::{
+    BlockingJob, BlockingPool, COOP_BUDGET_DEFAULT, CoopBudget, RuntimeConfig, RuntimeFlavor,
+    Unconstrained, block_in_place, unconstrained,
+};
+
+/// Human-readable label for a proved 6-state `rattle_async_core::lifecycle` state code.
+pub fn lifecycle_state_name(state: u8) -> &'static str {
+    if state == 0 { "Idle" }
+    else if state == 1 { "Scheduled" }
+    else if state == 2 { "Polling" }
+    else if state == 3 { "Notified" }
+    else if state == 4 { "Completed" }
+    else if state == 5 { "Cancelled" }
+    else { "Unknown" }
+}
+
+/// Point-in-time snapshot of all `RuntimeMetrics` counters and histogram buckets.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct MetricsSnapshot {
+    pub num_workers: usize,
+    pub active_tasks: usize,
+    pub spawned_total: u64,
+    pub completed_total: u64,
+    pub polls_total: u64,
+    pub steals_total: u64,
+    pub lifo_hits_total: u64,
+    pub blocking_active: usize,
+    pub reactor_wakeups: u64,
+    pub park_count: u64,
+    pub bucket_lt_100us: u64,
+    pub bucket_lt_1ms: u64,
+    pub bucket_lt_10ms: u64,
+    pub bucket_ge_10ms: u64,
+}
+
+#[derive(Drop)]
+struct MetricsInner {
+    num_workers: usize,
+    active_tasks: AtomicUsize,
+    spawned_total: AtomicU64,
+    completed_total: AtomicU64,
+    polls_total: AtomicU64,
+    steals_total: AtomicU64,
+    lifo_hits_total: AtomicU64,
+    blocking_active: AtomicUsize,
+    reactor_wakeups: AtomicU64,
+    park_count: AtomicU64,
+    bucket_lt_100us: AtomicU64,
+    bucket_lt_1ms: AtomicU64,
+    bucket_lt_10ms: AtomicU64,
+    bucket_ge_10ms: AtomicU64,
+    worker_depths: Vec<AtomicUsize>,
+}
+
+/// Lock-free atomic runtime telemetry handle (zero mutexes on hot scheduler paths).
+#[derive(Clone, Drop)]
+pub struct RuntimeMetrics {
+    inner: Arc<MetricsInner>,
+}
+
+impl RuntimeMetrics {
+    #[partial]
+    pub fn new(num_workers: usize) -> RuntimeMetrics {
+        let w = if num_workers == 0 { 1 } else if num_workers > 256 { 256 } else { num_workers };
+        let mut worker_depths: Vec<AtomicUsize> = Vec::with_capacity(w);
+        let mut i: usize = 0;
+        while i < w {
+            worker_depths.push(AtomicUsize::new(0));
+            i += 1;
+        }
+        RuntimeMetrics {
+            inner: Arc::new(MetricsInner {
+                num_workers: w,
+                active_tasks: AtomicUsize::new(0),
+                spawned_total: AtomicU64::new(0),
+                completed_total: AtomicU64::new(0),
+                polls_total: AtomicU64::new(0),
+                steals_total: AtomicU64::new(0),
+                lifo_hits_total: AtomicU64::new(0),
+                blocking_active: AtomicUsize::new(0),
+                reactor_wakeups: AtomicU64::new(0),
+                park_count: AtomicU64::new(0),
+                bucket_lt_100us: AtomicU64::new(0),
+                bucket_lt_1ms: AtomicU64::new(0),
+                bucket_lt_10ms: AtomicU64::new(0),
+                bucket_ge_10ms: AtomicU64::new(0),
+                worker_depths,
+            }),
+        }
+    }
+
+    pub fn num_workers(&self) -> usize { self.inner.num_workers }
+    pub fn active_tasks(&self) -> usize { self.inner.active_tasks.load(Ordering::Relaxed) }
+    pub fn spawned_total(&self) -> u64 { self.inner.spawned_total.load(Ordering::Relaxed) }
+    pub fn completed_total(&self) -> u64 { self.inner.completed_total.load(Ordering::Relaxed) }
+    pub fn polls_total(&self) -> u64 { self.inner.polls_total.load(Ordering::Relaxed) }
+    pub fn steals_total(&self) -> u64 { self.inner.steals_total.load(Ordering::Relaxed) }
+    pub fn lifo_hits_total(&self) -> u64 { self.inner.lifo_hits_total.load(Ordering::Relaxed) }
+    pub fn blocking_active(&self) -> usize { self.inner.blocking_active.load(Ordering::Relaxed) }
+    pub fn reactor_wakeups(&self) -> u64 { self.inner.reactor_wakeups.load(Ordering::Relaxed) }
+    pub fn park_count(&self) -> u64 { self.inner.park_count.load(Ordering::Relaxed) }
+
+    pub fn worker_queue_depth(&self, worker_id: usize) -> usize {
+        if worker_id < self.inner.worker_depths.len() {
+            self.inner.worker_depths[worker_id].load(Ordering::Relaxed)
+        } else {
+            0
+        }
+    }
+
+    pub fn set_worker_depth(&self, worker_id: usize, depth: usize) {
+        if worker_id < self.inner.worker_depths.len() {
+            self.inner.worker_depths[worker_id].store(depth, Ordering::Relaxed);
+        }
+    }
+
+    pub fn inc_spawned(&self) {
+        let _ = self.inner.spawned_total.fetch_add(1, Ordering::Relaxed);
+        let _ = self.inner.active_tasks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inc_completed(&self) {
+        let _ = self.inner.completed_total.fetch_add(1, Ordering::Relaxed);
+        let cur = self.inner.active_tasks.load(Ordering::Relaxed);
+        if cur > 0 {
+            let _ = self.inner.active_tasks.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn inc_polls(&self) { let _ = self.inner.polls_total.fetch_add(1, Ordering::Relaxed); }
+    pub fn inc_steals(&self, count: u64) { let _ = self.inner.steals_total.fetch_add(count, Ordering::Relaxed); }
+    pub fn inc_lifo_hits(&self) { let _ = self.inner.lifo_hits_total.fetch_add(1, Ordering::Relaxed); }
+    pub fn inc_blocking(&self) { let _ = self.inner.blocking_active.fetch_add(1, Ordering::Relaxed); }
+    pub fn dec_blocking(&self) {
+        let cur = self.inner.blocking_active.load(Ordering::Relaxed);
+        if cur > 0 { let _ = self.inner.blocking_active.fetch_sub(1, Ordering::Relaxed); }
+    }
+    pub fn inc_reactor_wakeups(&self) { let _ = self.inner.reactor_wakeups.fetch_add(1, Ordering::Relaxed); }
+    pub fn inc_parks(&self) { let _ = self.inner.park_count.fetch_add(1, Ordering::Relaxed); }
+
+    pub fn record_poll_us(&self, elapsed_us: u64) {
+        if elapsed_us < 100 { let _ = self.inner.bucket_lt_100us.fetch_add(1, Ordering::Relaxed); }
+        else if elapsed_us < 1000 { let _ = self.inner.bucket_lt_1ms.fetch_add(1, Ordering::Relaxed); }
+        else if elapsed_us < 10000 { let _ = self.inner.bucket_lt_10ms.fetch_add(1, Ordering::Relaxed); }
+        else { let _ = self.inner.bucket_ge_10ms.fetch_add(1, Ordering::Relaxed); }
+    }
+
+    pub fn snapshot(&self) -> MetricsSnapshot {
+        MetricsSnapshot {
+            num_workers: self.num_workers(),
+            active_tasks: self.active_tasks(),
+            spawned_total: self.spawned_total(),
+            completed_total: self.completed_total(),
+            polls_total: self.polls_total(),
+            steals_total: self.steals_total(),
+            lifo_hits_total: self.lifo_hits_total(),
+            blocking_active: self.blocking_active(),
+            reactor_wakeups: self.reactor_wakeups(),
+            park_count: self.park_count(),
+            bucket_lt_100us: self.inner.bucket_lt_100us.load(Ordering::Relaxed),
+            bucket_lt_1ms: self.inner.bucket_lt_1ms.load(Ordering::Relaxed),
+            bucket_lt_10ms: self.inner.bucket_lt_10ms.load(Ordering::Relaxed),
+            bucket_ge_10ms: self.inner.bucket_ge_10ms.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Metadata snapshot of a live async task returned by `dump_tasks()`.
+#[derive(Clone, Drop)]
+pub struct TaskInfo {
+    pub id: usize,
+    pub name: String,
+    pub state: u8,
+    pub polls: u64,
+}
+
+/// Live task registry powering built-in `rt.dump_tasks()` & `format_task_dump()`.
+#[derive(Clone, Drop)]
+pub struct TaskRegistry {
+    tasks: Arc<Mutex<Vec<TaskInfo>>>,
+}
+
+impl TaskRegistry {
+    pub fn new() -> TaskRegistry {
+        TaskRegistry { tasks: Arc::new(Mutex::new(Vec::new())) }
+    }
+
+    #[partial]
+    pub fn register(&self, id: usize, name: String, state: u8) {
+        let mut g = self.tasks.lock();
+        g.push(TaskInfo { id, name, state, polls: 0 });
+        g.unlock();
+    }
+
+    #[partial]
+    pub fn record_poll(&self, id: usize, state: u8) {
+        let mut g = self.tasks.lock();
+        let mut i: usize = 0;
+        while i < g.len() {
+            if g[i].id == id {
+                g[i].polls = g[i].polls.saturating_add(1);
+                g[i].state = state;
+                break;
+            }
+            i += 1;
+        }
+        g.unlock();
+    }
+
+    #[partial]
+    pub fn update_state(&self, id: usize, state: u8) {
+        let mut g = self.tasks.lock();
+        let mut i: usize = 0;
+        while i < g.len() {
+            if g[i].id == id { g[i].state = state; break; }
+            i += 1;
+        }
+        g.unlock();
+    }
+
+    #[partial]
+    pub fn remove(&self, id: usize) {
+        let mut g = self.tasks.lock();
+        let mut rem: Option<TaskInfo> = None;
+        let mut i: usize = 0;
+        while i < g.len() {
+            if g[i].id == id { rem = Some(g.swap_remove(i)); break; }
+            i += 1;
+        }
+        g.unlock();
+        drop(rem);
+    }
+
+    #[partial]
+    pub fn dump(&self) -> Vec<TaskInfo> {
+        let g = self.tasks.lock();
+        let mut out: Vec<TaskInfo> = Vec::with_capacity(g.len());
+        let mut i: usize = 0;
+        while i < g.len() {
+            out.push(g[i].clone());
+            i += 1;
+        }
+        g.unlock();
+        out
+    }
+
+    #[partial]
+    pub fn format_dump(&self) -> String {
+        let items = self.dump();
+        let mut s = String::new();
+        let mut i: usize = 0;
+        while i < items.len() {
+            let st = lifecycle_state_name(items[i].state);
+            s.push_str("task#");
+            push_u64(&mut s, items[i].id as u64);
+            s.push_str(" [");
+            s.push_str(items[i].name.as_str());
+            s.push_str("] state=");
+            s.push_str(st);
+            s.push_str(" polls=");
+            push_u64(&mut s, items[i].polls);
+            s.push_str("\n");
+            i += 1;
+        }
+        s
+    }
+}
+
+fn push_u64(out: &mut String, mut n: u64) {
+    if n == 0 { out.push('0'); return; }
+    let mut digits = [0u8; 20];
+    let mut len: usize = 0;
+    while n > 0 && len < 20 {
+        digits[len] = (b'0' + (n % 10) as u8);
+        n /= 10;
+        len += 1;
+    }
+    while len > 0 {
+        len -= 1;
+        if len < 20 { out.push(digits[len] as char); }
+    }
+}

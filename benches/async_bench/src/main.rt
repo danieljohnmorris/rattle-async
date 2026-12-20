@@ -9,15 +9,18 @@
 //!   3. Loopback TCP echo throughput (64 concurrent clients x 8 x 1 KiB = 512 KiB)
 //!   4. Loopback HTTP/1.1 throughput (32 concurrent clients x 4 requests = 128 requests)
 
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use rattle_async::io::{read, read_exact, write_all};
 use rattle_async::net::SocketAddrV4;
-use rattle_async::reactor::{has_linux_io_uring, is_linux_kernel};
+use rattle_async::reactor::is_linux_kernel;
 use rattle_async::sim::SimRuntime;
 use rattle_async::sync::{Notify, mpsc_channel};
 use rattle_async::task::{EitherOut, race};
 use rattle_async::time::monotonic_now_ms;
-use rattle_async::{BackendKind, CurrentThreadRuntime, Runtime};
+use rattle_async::{BackendKind, CurrentThreadRuntime, LocalRuntime, Runtime, RuntimeBuilder};
+use rattle_async_uring::{has_linux_io_uring, start_io_uring_reactor};
 use std::sync::Arc;
+use std::thread;
 
 fn rate_per_sec(count: u64, elapsed_ms: u64) -> u64 {
     let ms = if elapsed_ms == 0 { 1 } else { elapsed_ms };
@@ -138,7 +141,10 @@ fn bench_tcp_echo(mode: u8) -> bool {
     let rt_res = if mode == 1 {
         Runtime::new_multi_thread_poll(4)
     } else if mode == 2 {
-        Runtime::new_multi_thread_epoll(4)
+        match start_io_uring_reactor() {
+            Ok(r) => Ok(Runtime::from_reactor(4, r)),
+            Err(e) => Err(e),
+        }
     } else {
         Runtime::new_multi_thread(4)
     };
@@ -244,7 +250,10 @@ fn bench_http_loopback(mode: u8) -> bool {
     let rt_res = if mode == 1 {
         Runtime::new_multi_thread_poll(4)
     } else if mode == 2 {
-        Runtime::new_multi_thread_epoll(4)
+        match start_io_uring_reactor() {
+            Ok(r) => Ok(Runtime::from_reactor(4, r)),
+            Err(e) => Err(e),
+        }
     } else {
         Runtime::new_multi_thread(4)
     };
@@ -345,12 +354,204 @@ fn bench_http_loopback(mode: u8) -> bool {
 
 #[partial]
 #[unconfined]
+fn bench_thread_per_core_tcp() -> bool {
+    let cores: usize = 4;
+    let clients_per_core: usize = 16;
+    let rounds: usize = 8;
+    let total_frames: u64 = (cores * clients_per_core * rounds) as u64;
+    let total_bytes: u64 = total_frames * 1024;
+    let passed = Arc::new(AtomicUsize::new(0));
+    let t0 = monotonic_now_ms();
+
+    if is_linux_kernel() {
+        let probe_rt = match LocalRuntime::new() { Ok(r) => r, Err(_) => return false };
+        let port = match probe_rt.handle().tcp_bind(SocketAddrV4::localhost(0)) {
+            Ok(l) => match l.local_addr() { Ok(a) => a.port, Err(_) => return false },
+            Err(_) => return false,
+        };
+        drop(probe_rt);
+        let ready = Arc::new(AtomicUsize::new(0));
+        let shutdown = Arc::new(Notify::new());
+        let r_cli = ready.clone();
+        let sh_cli = shutdown.clone();
+        let p_cli = passed.clone();
+        let total_clients = cores * clients_per_core;
+        let driver = thread::spawn(move || {
+            let mut w: usize = 0;
+            while r_cli.load(Ordering::SeqCst) < cores && w < 5000 { thread::yield_now(); w += 1; }
+            if let Ok(rt) = Runtime::new_multi_thread(4) {
+                rt.block_on_with(|h| async move {
+                    let mut hs = Vec::with_capacity(total_clients);
+                    let mut c: usize = 0;
+                    while c < total_clients {
+                        let ch = h.clone();
+                        let cid = c as u8;
+                        hs.push(h.spawn(async move {
+                            let Ok(mut s) = ch.tcp_connect(SocketAddrV4::localhost(port)).await else { return false; };
+                            let mut payload = [cid; 1024];
+                            let mut reply = [0u8; 1024];
+                            let mut r: usize = 0;
+                            while r < rounds {
+                                payload[0] = r as u8;
+                                if write_all(&pin mut s, &payload).await.is_err() { return false; }
+                                if read_exact(&pin mut s, &mut reply).await.is_err() { return false; }
+                                if reply[0] != payload[0] || reply[1023] != cid { return false; }
+                                r += 1;
+                            }
+                            let _ = s.shutdown();
+                            true
+                        }));
+                        c += 1;
+                    }
+                    for jh in hs { if jh.await == Ok(true) { p_cli.fetch_add(1, Ordering::SeqCst); } }
+                });
+            }
+            sh_cli.notify_waiters();
+        });
+        let r_srv = ready.clone();
+        let sh_srv = shutdown.clone();
+        RuntimeBuilder::new_thread_per_core(cores).run(move |_cid, h| {
+            let r = r_srv.clone();
+            let sh = sh_srv.clone();
+            async move {
+                let Ok(listener) = h.tcp_bind_reuseport(SocketAddrV4::localhost(port)) else { return; };
+                r.fetch_add(1, Ordering::SeqCst);
+                loop {
+                    match race(listener.accept(), sh.notified()).await {
+                        EitherOut::Second(()) => break,
+                        EitherOut::First(Ok((mut sock, _))) => {
+                            let _ = h.spawn(async move {
+                                let mut buf = [0u8; 2048];
+                                loop {
+                                    match read(&pin mut sock, &mut buf).await {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(n) => { if write_all(&pin mut sock, &buf[..n]).await.is_err() { break; } }
+                                    }
+                                }
+                            });
+                        }
+                        EitherOut::First(Err(_)) => break,
+                    }
+                }
+            }
+        });
+        driver.join();
+    } else {
+        let p_srv = passed.clone();
+        RuntimeBuilder::new_thread_per_core(cores).run(move |cid, h| {
+            let p_out = p_srv.clone();
+            async move {
+                let Ok(listener) = h.tcp_bind_reuseport(SocketAddrV4::localhost(0)) else { return; };
+                let Ok(addr) = listener.local_addr() else { return; };
+                let hs = h.clone();
+                let srv = h.spawn(async move {
+                    let mut n: usize = 0;
+                    while n < clients_per_core {
+                        let Ok((mut sock, _)) = listener.accept().await else { return; };
+                        let _ = hs.spawn(async move {
+                            let mut buf = [0u8; 2048];
+                            loop {
+                                match read(&pin mut sock, &mut buf).await {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => { if write_all(&pin mut sock, &buf[..n]).await.is_err() { break; } }
+                                }
+                            }
+                        });
+                        n += 1;
+                    }
+                });
+                let mut clis = Vec::with_capacity(clients_per_core);
+                let mut c: usize = 0;
+                while c < clients_per_core {
+                    let hc = h.clone();
+                    let tag = ((cid * 16 + c) & 0xff) as u8;
+                    clis.push(h.spawn(async move {
+                        let Ok(mut s) = hc.tcp_connect(addr).await else { return false; };
+                        let mut payload = [tag; 1024];
+                        let mut reply = [0u8; 1024];
+                        let mut r: usize = 0;
+                        while r < rounds {
+                            payload[0] = r as u8;
+                            if write_all(&pin mut s, &payload).await.is_err() { return false; }
+                            if read_exact(&pin mut s, &mut reply).await.is_err() { return false; }
+                            if reply[0] != payload[0] || reply[1023] != tag { return false; }
+                            r += 1;
+                        }
+                        let _ = s.shutdown();
+                        true
+                    }));
+                    c += 1;
+                }
+                for jh in clis { if jh.await == Ok(true) { p_out.fetch_add(1, Ordering::SeqCst); } }
+                let _ = srv.await;
+            }
+        });
+    }
+    let ms = monotonic_now_ms().saturating_sub(t0);
+    let ok = passed.load(Ordering::SeqCst) == cores * clients_per_core;
+    let kb_s = rate_per_sec(total_bytes / 1024, ms);
+    let frames_s = rate_per_sec(total_frames, ms);
+    let mode_lbl = if is_linux_kernel() { "ThreadPerCore+SO_REUSEPORT" } else { "ThreadPerCore+Kqueue" };
+    println!(
+        "bench_tcp_echo [{mode_lbl}]: clients=64, frames={total_frames}, bytes={total_bytes}, elapsed={ms}ms, frames_per_sec={frames_s}, throughput={kb_s} KiB/s, ok={ok}"
+    );
+    ok
+}
+
+#[partial]
+#[unconfined]
+fn bench_sim_cluster() -> bool {
+    let msgs: usize = 200;
+    let t0 = monotonic_now_ms();
+    let cluster = RuntimeBuilder::new_sim_cluster(77).build_sim_cluster();
+    let ok = cluster.block_on_with(|c| async move {
+        c.add_host("client");
+        c.add_host("server");
+        c.set_latency_ms(2, 8);
+        c.set_drop_rate_pct(10);
+        let Ok(listener) = c.bind("server", 8080) else { return false; };
+        let srv = c.sim().spawn(async move {
+            let Ok((mut s, _)) = listener.accept().await else { return false; };
+            let mut b = [0u8; 16];
+            let mut i: usize = 0;
+            while i < msgs {
+                if read_exact(&pin mut s, &mut b).await.is_err() { return false; }
+                if write_all(&pin mut s, &b).await.is_err() { return false; }
+                i += 1;
+            }
+            true
+        });
+        let Ok(mut cli) = c.connect("client", "server", 8080).await else { return false; };
+        let mut r = [0u8; 16];
+        let mut i: usize = 0;
+        while i < msgs {
+            if write_all(&pin mut cli, b"sim-cluster-rpc!").await.is_err() { return false; }
+            if read_exact(&pin mut cli, &mut r).await.is_err() || &r != b"sim-cluster-rpc!" { return false; }
+            i += 1;
+        }
+        srv.await == Ok(true)
+    });
+    let wall_ms = monotonic_now_ms().saturating_sub(t0);
+    let vms = cluster.now_ms();
+    let st = cluster.stats();
+    let rpcs_s = rate_per_sec(msgs as u64, wall_ms);
+    println!(
+        "bench_sim_cluster: rpcs={msgs}, virtual={vms}ms, wall={wall_ms}ms, rpcs_per_sec={rpcs_s}, drops={}, trace_hash={}, ok={ok}",
+        st.packets_dropped, st.trace_hash
+    );
+    ok
+}
+
+#[partial]
+#[unconfined]
 fn main() -> u8 {
     let b1 = bench_mpsc_local();
     let b2 = bench_mpsc_multi();
     let b3 = bench_sim_runtime();
+    let b_sc = bench_sim_cluster();
     let b4 = bench_tcp_echo(0);
     let b5 = bench_http_loopback(0);
+    let b_tpc = bench_thread_per_core_tcp();
     let b_ep = if is_linux_kernel() && has_linux_io_uring() {
         bench_tcp_echo(2) && bench_http_loopback(2)
     } else {
@@ -358,7 +559,7 @@ fn main() -> u8 {
     };
     let b6 = bench_tcp_echo(1);
     let b7 = bench_http_loopback(1);
-    if b1 && b2 && b3 && b4 && b5 && b_ep && b6 && b7 {
+    if b1 && b2 && b3 && b_sc && b4 && b5 && b_tpc && b_ep && b6 && b7 {
         println!("PASS: benches/async_bench");
         0
     } else {

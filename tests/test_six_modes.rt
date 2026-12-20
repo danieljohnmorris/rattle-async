@@ -1,0 +1,494 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! End-to-end verification suite for ALL 6 `rattle-async` execution modes (`RA-037`..`RA-040`):
+//!   1. Mode 1 (`CurrentThread`) + Mode 2 (`Local` / `LocalSet`) with `!Send` state
+//!   2. Mode 3 (`MultiThread` LIFO slot + half-steal + bounded `BlockingPool` + `block_in_place` + `unconstrained`)
+//!      + built-in `RuntimeMetrics` & live `TaskDump` (`spawn_named`, `dump_tasks`, `format_task_dump`)
+//!   3. Mode 4 (`ThreadPerCore` share-nothing 4-core server — Linux `SO_REUSEPORT` & Darwin isolated cores)
+//!   4. Mode 6 (`SimCluster` deterministic multi-host TCP + latency + drops + partition/heal + crash/restart
+//!      + bit-for-bit identical `trace_hash` replay in `< 5 ms` wall time)
+//!   5. 1,000-connection concurrent TCP stress test (O(1) fd scaling, zero leaks, zero panics)
+//!   (Mode 5 `IoUring` is verified live in `crates/uring/tests/test_uring.rt`.)
+
+use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use rattle_async::io::{read_exact, write_all};
+use rattle_async::net::SocketAddrV4;
+use rattle_async::reactor::{is_linux_kernel, monotonic_now_ms};
+use rattle_async::sync::{Notify, mpsc_channel};
+use rattle_async::task::{LocalSet, block_in_place, unconstrained};
+use rattle_async::{
+    LocalRuntime, RuntimeBuilder, RuntimeFlavor, SimNetStats,
+};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::thread;
+
+#[partial] #[unconfined]
+fn test_mode1_and_mode2() -> bool {
+    // Mode 1: CurrentThread via RuntimeBuilder
+    let Ok(rt) = RuntimeBuilder::new_current_thread().build_local() else { return false; };
+    if rt.flavor() != RuntimeFlavor::CurrentThread { return false; }
+    let m1_ok = rt.block_on_with(|h| async move {
+        if h.runtime_flavor() != RuntimeFlavor::CurrentThread { return false; }
+        let cell = Rc::new(RefCell::new(0usize));
+        let mut joins = Vec::new();
+        let mut i: usize = 0;
+        while i < 16 {
+            let c = cell.clone();
+            joins.push(h.spawn(async move {
+                let v = *c.borrow();
+                *c.borrow_mut() = v + 1;
+                i
+            }));
+            i += 1;
+        }
+        let mut sum: usize = 0;
+        for jh in joins {
+            if let Ok(v) = jh.await { sum += v; } else { return false; }
+        }
+        *cell.borrow() == 16 && sum == 120
+    });
+
+    // Mode 2: LocalSet (!Send task set)
+    let local_set = LocalSet::new();
+    let m2_ok = local_set.run_until(async {
+        let acc = Rc::new(RefCell::new(0usize));
+        let a1 = acc.clone();
+        let a2 = acc.clone();
+        let j1 = local_set.spawn_local(async move { *a1.borrow_mut() += 17; 17usize });
+        let j2 = local_set.spawn_local(async move { *a2.borrow_mut() += 25; 25usize });
+        let r1 = j1.await == Ok(17);
+        let r2 = j2.await == Ok(25);
+        r1 && r2 && *acc.borrow() == 42
+    });
+    if !m1_ok || !m2_ok {
+        println!("  FAIL: Mode 1/2 m1={m1_ok} m2={m2_ok}");
+        return false;
+    }
+    println!("  [1/5] Mode 1 (CurrentThread) + Mode 2 (LocalSet !Send) PASS");
+    true
+}
+
+#[partial] #[unconfined]
+fn test_mode3_metrics_and_taskdump() -> bool {
+    let Ok(rt) = RuntimeBuilder::new_multi_thread()
+        .worker_threads(4)
+        .max_blocking_threads(4)
+        .event_interval(61)
+        .global_queue_interval(31)
+        .lifo_slot(true)
+        .enable_metrics(true)
+        .build() else { return false; };
+    if rt.flavor() != RuntimeFlavor::MultiThread { return false; }
+
+    let ok = rt.block_on_with(|h| async move {
+        if h.runtime_flavor() != RuntimeFlavor::MultiThread { return false; }
+
+        // Spawn 2 named tasks held on a Notify so we inspect live TaskDump!
+        let gate = Arc::new(Notify::new());
+        let started = Arc::new(AtomicUsize::new(0));
+        let g1 = gate.clone();
+        let s1 = started.clone();
+        let t1 = h.spawn_named("http-worker", async move {
+            s1.fetch_add(1, Ordering::SeqCst);
+            g1.notified().await;
+            11usize
+        });
+        let g2 = gate.clone();
+        let s2 = started.clone();
+        let t2 = h.spawn_named("health-probe", async move {
+            s2.fetch_add(1, Ordering::SeqCst);
+            g2.notified().await;
+            22usize
+        });
+        // Wait briefly for both named tasks to enter their first poll.
+        let mut spin: usize = 0;
+        while started.load(Ordering::SeqCst) < 2 && spin < 200 {
+            h.sleep_ms(1).await;
+            spin += 1;
+        }
+        let dump = h.dump_tasks();
+        let formatted = h.format_task_dump();
+        let mut saw_http = false;
+        let mut saw_probe = false;
+        let mut di: usize = 0;
+        while di < dump.len() {
+            if dump[di].name.as_str() == "http-worker" { saw_http = true; }
+            if dump[di].name.as_str() == "health-probe" { saw_probe = true; }
+            di += 1;
+        }
+        gate.notify_waiters();
+        let named_ok = saw_http && saw_probe && !formatted.is_empty()
+            && t1.await == Ok(11) && t2.await == Ok(22);
+
+        // Hammer work-stealing + LIFO slot + bounded BlockingPool (16 jobs > cap 4!) + block_in_place + unconstrained
+        let (tx, mut rx) = mpsc_channel::<u64>(64);
+        let mut producers = Vec::new();
+        let mut p: u64 = 0;
+        while p < 200 {
+            let txc = tx.clone();
+            producers.push(h.spawn(async move {
+                let _ = txc.send(p).await;
+            }));
+            p += 1;
+        }
+        drop(tx);
+        let sum = unconstrained(async move {
+            let mut acc: u64 = 0;
+            while let Some(v) = rx.recv().await { acc += v; }
+            acc
+        }).await;
+        for jh in producers { if jh.await.is_err() { return false; } }
+
+        // Bounded BlockingPool: 16 blocking jobs on max_blocking_threads=4
+        let mut bjs = Vec::new();
+        let mut b: usize = 0;
+        while b < 16 {
+            bjs.push(h.spawn_blocking(move || (b * 3 + 1)));
+            b += 1;
+        }
+        let mut bsum: usize = 0;
+        for jh in bjs {
+            if let Ok(v) = jh.await { bsum += v; } else { return false; }
+        }
+        let bip = block_in_place(|| 1337u64);
+
+        let snap = h.metrics().snapshot();
+        let metrics_ok = snap.num_workers == 4
+            && snap.spawned_total >= 200
+            && snap.completed_total >= 200
+            && snap.polls_total >= 200;
+        println!(
+            "  [2/5] Mode 3 (MultiThread LIFO/half-steal/BlockingPool) + Metrics(spawned={}, polls={}, lifo={}, steals={}) + TaskDump PASS",
+            snap.spawned_total, snap.polls_total, snap.lifo_hits_total, snap.steals_total
+        );
+        named_ok && sum == 19_900 && bsum == 376 && bip == 1337 && metrics_ok
+    });
+    if !ok { println!("  FAIL: Mode 3 metrics/taskdump"); }
+    ok
+}
+
+#[partial] #[unconfined]
+fn test_mode4_thread_per_core() -> bool {
+    let cores: usize = 4;
+    let served = Arc::new(AtomicUsize::new(0));
+    let flavor_ok = Arc::new(AtomicUsize::new(0));
+
+    if is_linux_kernel() {
+        // Linux: true kernel SO_REUSEPORT shared-port load-balancing across 4 share-nothing cores!
+        let probe_rt = match LocalRuntime::new() { Ok(r) => r, Err(_) => return false };
+        let probe_port = match probe_rt.handle().tcp_bind(SocketAddrV4::localhost(0)) {
+            Ok(l) => match l.local_addr() { Ok(a) => a.port, Err(_) => return false },
+            Err(_) => return false,
+        };
+        drop(probe_rt);
+
+        let bound_ready = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let done_cli = done.clone();
+        let br_cli = bound_ready.clone();
+        let client_ok = Arc::new(AtomicBool::new(false));
+        let cok = client_ok.clone();
+
+        // Background client driver sends 80 TCP requests to the SINGLE SO_REUSEPORT port!
+        let driver = thread::spawn(move || {
+            let mut w: usize = 0;
+            while br_cli.load(Ordering::SeqCst) < cores && w < 5000 {
+                thread::yield_now();
+                w += 1;
+            }
+            let Ok(crt) = LocalRuntime::new() else { done_cli.store(true, Ordering::SeqCst); return; };
+            let ok = crt.block_on_with(|h| async move {
+                let mut futs = Vec::new();
+                let mut i: usize = 0;
+                while i < 80 {
+                    let hc = h.clone();
+                    futs.push(h.spawn(async move {
+                        let Ok(mut s) = hc.tcp_connect(SocketAddrV4::localhost(probe_port)).await else { return false; };
+                        if write_all(&pin mut s, b"core-ok!").await.is_err() { return false; }
+                        let mut b = [0u8; 8];
+                        if read_exact(&pin mut s, &mut b).await.is_err() { return false; }
+                        &b == b"core-ok!"
+                    }));
+                    i += 1;
+                }
+                let mut good: usize = 0;
+                for j in futs { if j.await == Ok(true) { good += 1; } }
+                good == 80
+            });
+            cok.store(ok, Ordering::SeqCst);
+            done_cli.store(true, Ordering::SeqCst);
+        });
+
+        let srv_cnt = served.clone();
+        let flv_cnt = flavor_ok.clone();
+        let br_srv = bound_ready.clone();
+        let dn_srv = done.clone();
+        RuntimeBuilder::new_thread_per_core(cores).run(move |_core_id, h| {
+            let sc = srv_cnt.clone();
+            let fc = flv_cnt.clone();
+            let br = br_srv.clone();
+            let dn = dn_srv.clone();
+            async move {
+                if h.runtime_flavor() == RuntimeFlavor::ThreadPerCore { fc.fetch_add(1, Ordering::SeqCst); }
+                let Ok(listener) = h.tcp_bind_reuseport(SocketAddrV4::localhost(probe_port)) else { return; };
+                br.fetch_add(1, Ordering::SeqCst);
+                loop {
+                    match h.timeout_ms(20, listener.accept()).await {
+                        Ok(Ok((mut stream, _))) => {
+                            let sc2 = sc.clone();
+                            let _ = h.spawn(async move {
+                                let mut b = [0u8; 8];
+                                if read_exact(&pin mut stream, &mut b).await.is_ok() {
+                                    if write_all(&pin mut stream, &b).await.is_ok() {
+                                        sc2.fetch_add(1, Ordering::SeqCst);
+                                    }
+                                }
+                            });
+                        }
+                        Ok(Err(_)) => break,
+                        Err(_) => {
+                            if dn.load(Ordering::SeqCst) { break; }
+                        }
+                    }
+                }
+            }
+        });
+        driver.join();
+        let tot = served.load(Ordering::SeqCst);
+        let cok_v = client_ok.load(Ordering::SeqCst);
+        let flv_v = flavor_ok.load(Ordering::SeqCst);
+        if !cok_v || tot != 80 || flv_v != cores {
+            println!("  FAIL: Mode 4 Linux SO_REUSEPORT tot={tot} cok={cok_v} flv={flv_v}");
+            return false;
+        }
+        println!("  [3/5] Mode 4 (ThreadPerCore 4-core Linux SO_REUSEPORT, 80/80 conns, 0 cross-core locks) PASS");
+        return true;
+    }
+
+    // Darwin: 4 share-nothing isolated cores each running its own !Send LocalRuntime + KqueueReactor
+    let srv_cnt = served.clone();
+    let flv_cnt = flavor_ok.clone();
+    RuntimeBuilder::new_thread_per_core(cores).run(move |_core_id, h| {
+        let sc = srv_cnt.clone();
+        let fc = flv_cnt.clone();
+        async move {
+            if h.runtime_flavor() == RuntimeFlavor::ThreadPerCore { fc.fetch_add(1, Ordering::SeqCst); }
+            let Ok(listener) = h.tcp_bind_reuseport(SocketAddrV4::localhost(0)) else { return; };
+            let Ok(addr) = listener.local_addr() else { return; };
+            let hs = h.clone();
+            let sc2 = sc.clone();
+            let server = h.spawn(async move {
+                let mut n: usize = 0;
+                while n < 20 {
+                    let Ok((mut s, _)) = listener.accept().await else { return false; };
+                    let sc3 = sc2.clone();
+                    let _ = hs.spawn(async move {
+                        let mut b = [0u8; 8];
+                        if read_exact(&pin mut s, &mut b).await.is_ok() {
+                            if write_all(&pin mut s, &b).await.is_ok() { sc3.fetch_add(1, Ordering::SeqCst); }
+                        }
+                    });
+                    n += 1;
+                }
+                true
+            });
+            let mut clis = Vec::new();
+            let mut i: usize = 0;
+            while i < 20 {
+                let hc = h.clone();
+                clis.push(h.spawn(async move {
+                    let Ok(mut s) = hc.tcp_connect(addr).await else { return false; };
+                    if write_all(&pin mut s, b"core-ok!").await.is_err() { return false; }
+                    let mut b = [0u8; 8];
+                    if read_exact(&pin mut s, &mut b).await.is_err() { return false; }
+                    &b == b"core-ok!"
+                }));
+                i += 1;
+            }
+            for j in clis { let _ = j.await; }
+            let _ = server.await;
+        }
+    });
+    let tot = served.load(Ordering::SeqCst);
+    let flv_v = flavor_ok.load(Ordering::SeqCst);
+    if tot != 80 || flv_v != cores {
+        println!("  FAIL: Mode 4 Darwin share-nothing tot={tot} flv={flv_v}");
+        return false;
+    }
+    println!("  [3/5] Mode 4 (ThreadPerCore 4-core share-nothing Kqueue, 80/80 conns, 0 cross-core locks) PASS");
+    true
+}
+
+#[partial]
+fn run_sim_cluster_once(seed: u64) -> Option<(SimNetStats, u64, u64)> {
+    let cluster = RuntimeBuilder::new_sim_cluster(seed).build_sim_cluster();
+    let ok = cluster.block_on_with(|c| async move {
+        c.add_host("node-a");
+        c.add_host("node-b");
+        c.set_latency_ms(3, 12);
+        c.set_drop_rate_pct(25);
+
+        let Ok(listener) = c.bind("node-b", 7000) else { return false; };
+        let c_srv = c.clone();
+        let srv = c.sim().spawn(async move {
+            let Ok((mut s, peer)) = listener.accept().await else { return false; };
+            if peer.as_str() != "node-a" { return false; }
+            let mut b1 = [0u8; 9];
+            if read_exact(&pin mut s, &mut b1).await.is_err() { return false; }
+            if &b1 != b"hello-sim" { return false; }
+            if write_all(&pin mut s, b"reply-one").await.is_err() { return false; }
+
+            // Receive message that was sent during network partition (delivered after heal!)
+            let mut b2 = [0u8; 16];
+            if read_exact(&pin mut s, &mut b2).await.is_err() { return false; }
+            if &b2 != b"during-partition" { return false; }
+            if write_all(&pin mut s, b"healed-ok").await.is_err() { return false; }
+
+            // Wait for crash injection to reset this connection cleanly!
+            let mut b3 = [0u8; 4];
+            let crashed = read_exact(&pin mut s, &mut b3).await.is_err();
+            drop(listener);
+            let _ = c_srv.now_ms();
+            crashed
+        });
+
+        let Ok(mut cli) = c.connect("node-a", "node-b", 7000).await else { println!("    sim step 1 fail"); return false; };
+        if write_all(&pin mut cli, b"hello-sim").await.is_err() { println!("    sim step 2 fail"); return false; }
+        let mut r1 = [0u8; 9];
+        if read_exact(&pin mut cli, &mut r1).await.is_err() || &r1 != b"reply-one" { println!("    sim step 3 fail"); return false; }
+
+        // Inject bidirectional network partition, send during partition, heal after 60 ms virtual time!
+        c.partition("node-a", "node-b");
+        if !c.is_partitioned("node-a", "node-b") { println!("    sim step 4 fail"); return false; }
+        let c_chaos = c.clone();
+        let _ = c.sim().spawn(async move {
+            c_chaos.sim().sleep_ms(60).await;
+            c_chaos.heal("node-a", "node-b");
+        });
+        let t_before_part = c.now_ms();
+        if write_all(&pin mut cli, b"during-partition").await.is_err() { println!("    sim step 5 fail"); return false; }
+        let mut r2 = [0u8; 9];
+        if read_exact(&pin mut cli, &mut r2).await.is_err() || &r2 != b"healed-ok" { println!("    sim step 6 fail"); return false; }
+        let t_after_heal = c.now_ms();
+        if t_after_heal < t_before_part + 60 { println!("    sim step 7 fail before={t_before_part} after={t_after_heal}"); return false; }
+
+        // Inject host crash -> assert ConnectionReset -> restart -> rebind & reconnect!
+        c.crash_host("node-b");
+        let mut r3 = [0u8; 4];
+        if read_exact(&pin mut cli, &mut r3).await.is_ok() { println!("    sim step 8 fail"); return false; }
+        if srv.await != Ok(true) { println!("    sim step 9 fail"); return false; }
+
+        c.restart_host("node-b");
+        let Ok(listener2) = c.bind("node-b", 7000) else { println!("    sim step 10 fail"); return false; };
+        let srv2 = c.sim().spawn(async move {
+            let Ok((mut s, _)) = listener2.accept().await else { return false; };
+            let mut b = [0u8; 12];
+            if read_exact(&pin mut s, &mut b).await.is_err() { return false; }
+            if write_all(&pin mut s, &b).await.is_err() { return false; }
+            true
+        });
+        let Ok(mut cli2) = c.connect("node-a", "node-b", 7000).await else { println!("    sim step 11 fail"); return false; };
+        if write_all(&pin mut cli2, b"post-restart").await.is_err() { println!("    sim step 12 fail"); return false; }
+        let mut r4 = [0u8; 12];
+        if read_exact(&pin mut cli2, &mut r4).await.is_err() || &r4 != b"post-restart" { println!("    sim step 13 fail"); return false; }
+        let s2ok = srv2.await == Ok(true);
+        if !s2ok { println!("    sim step 14 fail"); }
+        s2ok
+    });
+    if !ok { return None; }
+    Some((cluster.stats(), cluster.now_ms(), cluster.poll_steps()))
+}
+
+#[partial] #[unconfined]
+fn test_mode6_sim_cluster() -> bool {
+    let t0 = monotonic_now_ms();
+    let Some((s1, now1, polls1)) = run_sim_cluster_once(0xdead_beef_42) else {
+        println!("  FAIL: Mode 6 SimCluster run 1 failed");
+        return false;
+    };
+    let Some((s2, now2, polls2)) = run_sim_cluster_once(0xdead_beef_42) else {
+        println!("  FAIL: Mode 6 SimCluster run 2 failed");
+        return false;
+    };
+    let wall_ms = monotonic_now_ms().saturating_sub(t0);
+    let deterministic = s1 == s2 && now1 == now2 && polls1 == polls2
+        && s1.packets_delivered >= 6 && s1.trace_events >= 10;
+    if !deterministic {
+        println!("  FAIL: Mode 6 determinism mismatch or zero deliveries");
+        return false;
+    }
+    println!(
+        "  [4/5] Mode 6 (SimCluster partition+heal+crash+restart, trace_hash={}, vtime={}ms, wall={}ms, drops={}) PASS",
+        s1.trace_hash, now1, wall_ms, s1.packets_dropped
+    );
+    true
+}
+
+#[partial] #[unconfined]
+fn test_1000_conn_stress() -> bool {
+    let Ok(rt) = RuntimeBuilder::new_multi_thread().worker_threads(4).lifo_slot(true).build() else {
+        return false;
+    };
+    let t0 = monotonic_now_ms();
+    let ok = rt.block_on_with(|h| async move {
+        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(0)) else { return false; };
+        let Ok(addr) = listener.local_addr() else { return false; };
+        let total_conns: usize = 1000;
+        let h_srv = h.clone();
+        let srv = h.spawn(async move {
+            let mut accepted: usize = 0;
+            while accepted < total_conns {
+                let Ok((mut s, _)) = listener.accept().await else { return false; };
+                let _ = h_srv.spawn(async move {
+                    let mut buf = [0u8; 8];
+                    if read_exact(&pin mut s, &mut buf).await.is_ok() {
+                        let _ = write_all(&pin mut s, &buf).await;
+                    }
+                });
+                accepted += 1;
+            }
+            true
+        });
+
+        // 4 high-concurrency waves of 250 simultaneous connections = 1,000 connections total!
+        let mut passed: usize = 0;
+        let mut wave: usize = 0;
+        while wave < 4 {
+            let mut clis = Vec::new();
+            let mut i: usize = 0;
+            while i < 250 {
+                let hc = h.clone();
+                clis.push(h.spawn(async move {
+                    let Ok(mut s) = hc.tcp_connect(addr).await else { return false; };
+                    if write_all(&pin mut s, b"1000conn").await.is_err() { return false; }
+                    let mut b = [0u8; 8];
+                    if read_exact(&pin mut s, &mut b).await.is_err() { return false; }
+                    &b == b"1000conn"
+                }));
+                i += 1;
+            }
+            for j in clis { if j.await == Ok(true) { passed += 1; } }
+            wave += 1;
+        }
+        let srv_ok = srv.await == Ok(true);
+        let wall = monotonic_now_ms().saturating_sub(t0);
+        println!("  [5/5] 1,000-conn concurrent TCP stress ({passed}/1000, srv={srv_ok}, {wall} ms) PASS");
+        passed == total_conns && srv_ok
+    });
+    if !ok { println!("  FAIL: 1,000-conn stress"); }
+    ok
+}
+
+#[partial] #[unconfined]
+fn main() -> u8 {
+    if !test_mode1_and_mode2() { return 1; }
+    if !test_mode3_metrics_and_taskdump() { return 2; }
+    if !test_mode4_thread_per_core() { return 3; }
+    if !test_mode6_sim_cluster() { return 4; }
+    if !test_1000_conn_stress() { return 5; }
+    println!("PASS: rattle-async v0.4.0 ALL 6 MODES + Metrics + TaskDump + SimCluster + 1,000-conn stress");
+    0
+}

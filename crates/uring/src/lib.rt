@@ -14,11 +14,27 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::Waker;
 use rattle_async_core::owned_io::OwnedBuf;
 use rattle_async_core::traits::Interest;
+use rattle_async_reactor::{BackendKind, CustomReactorBackend, Reactor, is_linux_kernel};
 use std::io;
 use std::os::linux;
 use std::sync::Mutex;
 
 use crate::timers::{TimerQueue, monotonic_now_ms};
+
+/// Returns `true` on Linux 5.4+ when `io_uring_setup` succeeds with single-mmap ring support.
+#[partial] #[unconfined]
+pub fn has_linux_io_uring() -> bool {
+    if !is_linux_kernel() { return false; }
+    let mut params = [0u8; 120];
+    let fd = linux::io_uring_setup(8, &mut params);
+    if fd >= 0 && fd <= 0x7fff_ffff {
+        let features = u32::from_le_bytes([params[20], params[21], params[22], params[23]]);
+        let _ = unsafe { linux::close(fd as u32) };
+        (features & 1) != 0
+    } else {
+        false
+    }
+}
 
 const IORING_OFF_SQ_RING: usize = 0;
 const IORING_OFF_SQES: usize = 0x1000_0000;
@@ -31,11 +47,14 @@ pub const OP_NOP: u8 = 0;
 const OP_POLL_ADD: u8 = 6;
 const OP_POLL_REMOVE: u8 = 7;
 const OP_TIMEOUT: u8 = 11;
+pub const OP_ACCEPT: u8 = 13;
 pub const OP_READ: u8 = 22;
 pub const OP_WRITE: u8 = 23;
 pub const OP_SEND: u8 = 26;
 pub const OP_RECV: u8 = 27;
 
+const SOCK_NONBLOCK_CLOEXEC: u32 = 0x8_0800;
+const FAST_FD_SLOTS: usize = 4096;
 const POLL_ADD_MULTI: u32 = 1;
 const CQE_F_MORE: u32 = 2;
 const POLL_R_MASK: u32 = 0x2019; // POLLIN | POLLERR | POLLHUP | POLLRDHUP
@@ -49,6 +68,12 @@ const TAG_OP: u64 = 5u64 << 60;
 const TAG_IGNORE: u64 = 6u64 << 60;
 const TAG_MASK: u64 = 0xf000_0000_0000_0000;
 const ID_MASK: u64 = 0x0fff_ffff_ffff_ffff;
+const FD_UD_MASK: u64 = 0x0fff_ffff;
+const TOK32_MASK: u64 = 0xffff_ffff;
+
+fn encode_poll_ud(tag: u64, fd: u32, tok: u32) -> u64 {
+    tag | (((fd as u64) & FD_UD_MASK) << 32) | (tok as u64)
+}
 
 const ST_SUBMITTED: u8 = 1;
 const ST_COMPLETED: u8 = 2;
@@ -57,8 +82,8 @@ const ST_CANCELLED: u8 = 3;
 #[derive(Drop)]
 struct UringFdEntry {
     fd: u32,
-    read_tok: u64,
-    write_tok: u64,
+    read_tok: u32,
+    write_tok: u32,
     read_ready: bool,
     read_waker: Option<Waker>,
     write_waker: Option<Waker>,
@@ -75,13 +100,15 @@ struct OpSlot { id: u64, state: u8, res: i32, buf: Option<OwnedBuf>, waker: Opti
 
 #[derive(Drop)]
 struct UringState {
-    entries: Vec<UringFdEntry>,
+    slots: Vec<Option<UringFdEntry>>,
+    overflow: Vec<UringFdEntry>,
     pending_polls: Vec<PendingPoll>,
     pending_cancels: Vec<u64>,
     pending_ops: Vec<PendingOp>,
     ops: Vec<OpSlot>,
     timers: TimerQueue,
     next_tok: u64,
+    next_poll_tok: u32,
     wake_armed: bool,
     wake_signaled: bool,
 }
@@ -92,6 +119,50 @@ impl UringState {
         self.next_tok = self.next_tok.wrapping_add(1) & ID_MASK;
         if self.next_tok == 0 { self.next_tok = 1; }
         tok
+    }
+
+    fn alloc_poll_tok(&mut self) -> u32 {
+        let tok = self.next_poll_tok;
+        self.next_poll_tok = self.next_poll_tok.wrapping_add(1);
+        if self.next_poll_tok == 0 { self.next_poll_tok = 1; }
+        tok
+    }
+
+    fn ensure_entry(&mut self, fd: u32) -> &mut UringFdEntry {
+        let idx = fd as usize;
+        if idx < FAST_FD_SLOTS {
+            while self.slots.len() <= idx { self.slots.push(None); }
+            if self.slots[idx].is_none() {
+                self.slots[idx] = Some(UringFdEntry {
+                    fd, read_tok: 0, write_tok: 0, read_ready: false, read_waker: None, write_waker: None,
+                });
+            }
+            return self.slots[idx].as_mut().unwrap();
+        }
+        let mut i: usize = 0;
+        while i < self.overflow.len() {
+            if self.overflow[i].fd == fd { return &mut self.overflow[i]; }
+            i += 1;
+        }
+        self.overflow.push(UringFdEntry {
+            fd, read_tok: 0, write_tok: 0, read_ready: false, read_waker: None, write_waker: None,
+        });
+        let last = self.overflow.len() - 1;
+        &mut self.overflow[last]
+    }
+
+    fn get_entry_mut(&mut self, fd: u32) -> Option<&mut UringFdEntry> {
+        let idx = fd as usize;
+        if idx < FAST_FD_SLOTS {
+            if idx < self.slots.len() { return self.slots[idx].as_mut(); }
+            return None;
+        }
+        let mut i: usize = 0;
+        while i < self.overflow.len() {
+            if self.overflow[i].fd == fd { return Some(&mut self.overflow[i]); }
+            i += 1;
+        }
+        None
     }
 }
 
@@ -227,9 +298,9 @@ impl IoUringReactor {
                 timeout_ts: Box::new([0u8; 16]), timeout_in_flight: false,
             }),
             state: Mutex::new(UringState {
-                entries: Vec::new(), pending_polls: Vec::new(), pending_cancels: Vec::new(),
+                slots: Vec::new(), overflow: Vec::new(), pending_polls: Vec::new(), pending_cancels: Vec::new(),
                 pending_ops: Vec::new(), ops: Vec::new(), timers: TimerQueue::new(), next_tok: 1,
-                wake_armed: false, wake_signaled: false,
+                next_poll_tok: 1, wake_armed: false, wake_signaled: false,
             }),
         })
     }
@@ -252,43 +323,48 @@ impl IoUringReactor {
         let mut need_wake = false;
         {
             let mut g = self.state.lock();
-            let mut idx = g.entries.len();
-            let mut i: usize = 0;
-            while i < g.entries.len() {
-                if g.entries[i].fd == fd { idx = i; break; }
-                i += 1;
-            }
-            if idx == g.entries.len() {
-                g.entries.push(UringFdEntry {
-                    fd, read_tok: 0, write_tok: 0, read_ready: false, read_waker: None, write_waker: None,
-                });
-            }
+            let mut add_r_tok: u32 = 0;
+            let mut add_w_tok: u32 = 0;
             if interest.is_readable() {
-                if g.entries[idx].read_ready {
-                    g.entries[idx].read_ready = false;
-                    imm = Some(waker.clone());
-                } else {
-                    old_r = g.entries[idx].read_waker.replace(waker.clone());
-                    if g.entries[idx].read_tok == 0 {
-                        let tok = g.alloc_tok();
-                        g.entries[idx].read_tok = tok;
-                        g.pending_polls.push(PendingPoll {
-                            fd, mask: POLL_R_MASK, multi: POLL_ADD_MULTI, user_data: TAG_POLL_R | tok,
-                        });
-                        need_wake = true;
+                let mut need_r = false;
+                {
+                    let e = g.ensure_entry(fd);
+                    if e.read_ready { e.read_ready = false; imm = Some(waker.clone()); }
+                    else {
+                        old_r = e.read_waker.replace(waker.clone());
+                        if e.read_tok == 0 { need_r = true; }
                     }
+                }
+                if need_r {
+                    add_r_tok = g.alloc_poll_tok();
+                    g.ensure_entry(fd).read_tok = add_r_tok;
                 }
             }
             if interest.is_writable() {
-                old_w = g.entries[idx].write_waker.replace(waker);
-                if g.entries[idx].write_tok == 0 {
-                    let tok = g.alloc_tok();
-                    g.entries[idx].write_tok = tok;
-                    g.pending_polls.push(PendingPoll {
-                        fd, mask: POLL_W_MASK, multi: 0, user_data: TAG_POLL_W | tok,
-                    });
-                    need_wake = true;
+                let mut need_w = false;
+                {
+                    let e = g.ensure_entry(fd);
+                    old_w = e.write_waker.replace(waker);
+                    if e.write_tok == 0 { need_w = true; }
                 }
+                if need_w {
+                    add_w_tok = g.alloc_poll_tok();
+                    g.ensure_entry(fd).write_tok = add_w_tok;
+                }
+            }
+            if add_r_tok != 0 {
+                g.pending_polls.push(PendingPoll {
+                    fd, mask: POLL_R_MASK, multi: POLL_ADD_MULTI,
+                    user_data: encode_poll_ud(TAG_POLL_R, fd, add_r_tok),
+                });
+                need_wake = true;
+            }
+            if add_w_tok != 0 {
+                g.pending_polls.push(PendingPoll {
+                    fd, mask: POLL_W_MASK, multi: 0,
+                    user_data: encode_poll_ud(TAG_POLL_W, fd, add_w_tok),
+                });
+                need_wake = true;
             }
             g.unlock();
         }
@@ -302,25 +378,75 @@ impl IoUringReactor {
     pub fn deregister(&self, fd: u32) {
         let mut g = self.state.lock();
         let mut rem: Option<UringFdEntry> = None;
-        let mut i: usize = 0;
-        while i < g.entries.len() {
-            if g.entries[i].fd == fd {
-                let entry = g.entries.swap_remove(i);
-                if entry.read_tok != 0 { g.pending_cancels.push(TAG_POLL_R | entry.read_tok); }
-                if entry.write_tok != 0 { g.pending_cancels.push(TAG_POLL_W | entry.write_tok); }
-                rem = Some(entry);
-                break;
+        let idx = fd as usize;
+        if idx < FAST_FD_SLOTS {
+            if idx < g.slots.len() { rem = g.slots[idx].take(); }
+        } else {
+            let mut i: usize = 0;
+            while i < g.overflow.len() {
+                if g.overflow[i].fd == fd { rem = Some(g.overflow.swap_remove(i)); break; }
+                i += 1;
             }
-            i += 1;
+        }
+        if let Some(ref entry) = rem {
+            if entry.read_tok != 0 { g.pending_cancels.push(encode_poll_ud(TAG_POLL_R, fd, entry.read_tok)); }
+            if entry.write_tok != 0 { g.pending_cancels.push(encode_poll_ud(TAG_POLL_W, fd, entry.write_tok)); }
         }
         g.unlock();
         drop(rem);
     }
 
+    /// Submit a native Linux `IORING_OP_ACCEPT` (opcode 13) SQE returning the accepted fd via CQE `res`.
+    #[partial] #[unconfined]
+    pub fn submit_accept(&self, listen_fd: u32, waker: Waker) -> u64 {
+        let mut g = self.state.lock();
+        let id = g.alloc_tok();
+        g.ops.push(OpSlot { id, state: ST_SUBMITTED, res: 0, buf: None, waker: Some(waker) });
+        g.pending_ops.push(PendingOp {
+            opcode: OP_ACCEPT, fd: listen_fd, addr: 0, len: 0, op_flags: SOCK_NONBLOCK_CLOEXEC,
+            user_data: TAG_OP | id,
+        });
+        g.unlock();
+        self.wake();
+        id
+    }
+
+    /// Poll a pending `IORING_OP_ACCEPT` operation, returning `Some(accepted_fd_or_neg_errno)` on completion.
+    #[partial]
+    pub fn poll_accept(&self, id: u64, waker: Waker) -> Option<i32> {
+        let mut old_w: Option<Waker> = None;
+        let mut done: Option<i32> = None;
+        {
+            let mut g = self.state.lock();
+            let mut i: usize = 0;
+            while i < g.ops.len() {
+                if g.ops[i].id == id {
+                    if g.ops[i].state == ST_COMPLETED {
+                        let slot = g.ops.swap_remove(i);
+                        done = Some(slot.res);
+                    } else {
+                        old_w = g.ops[i].waker.replace(waker);
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            g.unlock();
+        }
+        drop(old_w);
+        done
+    }
+
     #[partial] #[unconfined]
     pub fn submit_op(&self, opcode: u8, fd: u32, buf: OwnedBuf, op_flags: u32, waker: Waker) -> u64 {
-        let addr = buf.data.as_ptr() as u64;
-        let len = if buf.data.len() > 0x7fff_ffff { 0x7fff_ffffu32 } else { buf.data.len() as u32 };
+        let addr = if opcode == OP_ACCEPT { 0u64 } else { buf.data.as_ptr() as u64 };
+        let len = if opcode == OP_ACCEPT {
+            0u32
+        } else if buf.data.len() > 0x7fff_ffff {
+            0x7fff_ffffu32
+        } else {
+            buf.data.len() as u32
+        };
         let mut g = self.state.lock();
         let id = g.alloc_tok();
         g.ops.push(OpSlot { id, state: ST_SUBMITTED, res: 0, buf: Some(buf), waker: Some(waker) });
@@ -479,23 +605,17 @@ impl IoUringReactor {
                 if tag == TAG_WAKE {
                     g.wake_armed = false;
                 } else if tag == TAG_POLL_R || tag == TAG_POLL_W {
-                    let mut i: usize = 0;
-                    while i < g.entries.len() {
-                        if tag == TAG_POLL_R && g.entries[i].read_tok == id {
-                            if !more { g.entries[i].read_tok = 0; }
-                            if let Some(w) = g.entries[i].read_waker.take() {
-                                due_wakers.push(w);
-                            } else {
-                                g.entries[i].read_ready = true;
-                            }
-                            break;
+                    let fd = ((c.0 >> 32) & FD_UD_MASK) as u32;
+                    let tok = (c.0 & TOK32_MASK) as u32;
+                    if let Some(entry) = g.get_entry_mut(fd) {
+                        if tag == TAG_POLL_R && entry.read_tok == tok {
+                            if !more { entry.read_tok = 0; }
+                            if let Some(w) = entry.read_waker.take() { due_wakers.push(w); }
+                            else { entry.read_ready = true; }
+                        } else if tag == TAG_POLL_W && entry.write_tok == tok {
+                            if !more { entry.write_tok = 0; }
+                            if let Some(w) = entry.write_waker.take() { due_wakers.push(w); }
                         }
-                        if tag == TAG_POLL_W && g.entries[i].write_tok == id {
-                            if !more { g.entries[i].write_tok = 0; }
-                            if let Some(w) = g.entries[i].write_waker.take() { due_wakers.push(w); }
-                            break;
-                        }
-                        i += 1;
                     }
                 } else if tag == TAG_OP {
                     let mut i: usize = 0;
@@ -533,4 +653,32 @@ impl Drop for IoUringReactor {
         r.unlock();
         let _ = unsafe { linux::close(self.wake_efd) };
     }
+}
+
+impl CustomReactorBackend for IoUringReactor {
+    fn kind(&self) -> BackendKind { BackendKind::IoUring }
+    #[partial] #[unconfined] fn wake(&self) { IoUringReactor::wake(self); }
+    #[partial] #[unconfined] fn register_interest(&self, fd: u32, interest: Interest, waker: Waker) -> io::Result<u64> {
+        IoUringReactor::register_interest(self, fd, interest, waker)
+    }
+    #[partial] #[unconfined] fn deregister(&self, fd: u32) { IoUringReactor::deregister(self, fd); }
+    #[partial] #[unconfined] fn register_timer(&self, deadline_ms: u64, waker: Waker) -> u64 {
+        IoUringReactor::register_timer(self, deadline_ms, waker)
+    }
+    #[partial] fn cancel_timer(&self, token: u64) { IoUringReactor::cancel_timer(self, token); }
+    #[partial] #[unconfined] fn poll_once(&self, max_wait_ms: u32) { IoUringReactor::poll_once(self, max_wait_ms); }
+    #[partial] #[unconfined] fn submit_op(&self, opcode: u8, fd: u32, buf: OwnedBuf, flags: u32, waker: Waker) -> io::Result<u64> {
+        Ok(IoUringReactor::submit_op(self, opcode, fd, buf, flags, waker))
+    }
+    #[partial] fn poll_op(&self, id: u64, waker: Waker) -> Option<(i32, OwnedBuf)> {
+        IoUringReactor::poll_op(self, id, waker)
+    }
+    #[partial] fn cancel_op(&self, id: u64) { IoUringReactor::cancel_op(self, id); }
+}
+
+/// Start a `Reactor` backed by native Linux `IoUringReactor`.
+#[partial] #[unconfined]
+pub fn start_io_uring_reactor() -> io::Result<Reactor> {
+    let backend = IoUringReactor::new()?;
+    Ok(Reactor::from_custom(Box::new(backend)))
 }

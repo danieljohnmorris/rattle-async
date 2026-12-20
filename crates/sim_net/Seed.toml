@@ -1,0 +1,16 @@
+[seed]
+name = "rattle_async_sim_net"
+version = "0.4.0"
+edition = "2026"
+kind = "lib"
+description = "FoundationDB/Turmoil-style deterministic multi-host virtual TCP network & fault simulator (latency, drops, partitions, heals, crashes) for rattle-async."
+license = "Apache-2.0"
+repository = "https://github.com/danieljohnmorris/rattle-async"
+keywords = ["async", "simulation", "testing", "dst", "turmoil", "deterministic"]
+
+[toolchain]
+rattle = "0.1.0"
+
+[dependencies]
+rattle_async_core = "^0.4.0"
+rattle_async_sim = "^0.4.0"

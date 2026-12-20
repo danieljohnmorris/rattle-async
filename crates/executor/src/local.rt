@@ -2,13 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Single-threaded current-thread executor (`CurrentThreadRuntime` / `LocalRuntime`).
-//!
-//! Features:
-//!   - Explicit `LocalHandle` capability (zero `thread_local!` prover walls).
-//!   - Supports `!Send` local futures (`LocalBoxFuture`) woken safely from ANY thread via 1-word `TaskWaker`.
-//!   - Fair batch-bounded scheduling (`MAX_BATCH = 64`) preventing task starvation.
-//!   - `JoinHandle<T>` + `AbortHandle` cancellation.
-//!   - `run_on_threads(n, start)` share-nothing thread-per-core launcher.
 
 use core::cell::RefCell;
 use core::future::Future;
@@ -16,62 +9,34 @@ use core::sync::atomic::Ordering;
 use core::task::{Context, Poll, Waker};
 use rattle_async_core::lifecycle::STATE_SCHEDULED;
 use rattle_async_core::traits::{LocalBoxFuture, LocalSpawner};
+use rattle_async_sync::{OneshotReceiver, RecvError, oneshot};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 
-use rattle_async_sync::{OneshotReceiver, RecvError, oneshot};
 use crate::waker::{ReadyQueue, SignalWake, SignalWaker, TaskWake, TaskWaker};
 
 const MAX_BATCH: usize = 64;
 
-/// Error returned when awaiting a cancelled or dropped task.
 #[derive(Clone, Copy, Drop, PartialEq, Eq)]
-pub enum JoinError {
-    Cancelled,
-}
+pub enum JoinError { Cancelled }
 
-/// Handle to cancel a spawned task cooperatively or drop it immediately if idle.
 #[derive(Clone, Drop)]
-pub struct AbortHandle {
-    wake: Arc<TaskWake>,
-}
+pub struct AbortHandle { wake: Arc<TaskWake> }
 
 impl AbortHandle {
-    pub fn from_wake(wake: Arc<TaskWake>) -> AbortHandle {
-        AbortHandle { wake }
-    }
-
-    #[partial]
-    pub fn abort(&self) {
-        self.wake.abort();
-    }
-
-    pub fn is_aborted(&self) -> bool {
-        self.wake.aborted.load(Ordering::Acquire)
-    }
+    pub fn from_wake(wake: Arc<TaskWake>) -> AbortHandle { AbortHandle { wake } }
+    #[partial] pub fn abort(&self) { self.wake.abort(); }
+    pub fn is_aborted(&self) -> bool { self.wake.aborted.load(Ordering::Acquire) }
 }
 
-/// Future yielding the output of a spawned task (`Result<T, JoinError>`).
 #[derive(Drop)]
-pub struct JoinHandle<T: Drop> {
-    rx: OneshotReceiver<T>,
-    abort: AbortHandle,
-}
+pub struct JoinHandle<T: Drop> { rx: OneshotReceiver<T>, abort: AbortHandle }
 
 impl<T: Drop> JoinHandle<T> {
-    pub fn from_parts(rx: OneshotReceiver<T>, abort: AbortHandle) -> JoinHandle<T> {
-        JoinHandle { rx, abort }
-    }
-
-    #[partial]
-    pub fn abort(&self) {
-        self.abort.abort();
-    }
-
-    pub fn abort_handle(&self) -> AbortHandle {
-        self.abort.clone()
-    }
+    pub fn from_parts(rx: OneshotReceiver<T>, abort: AbortHandle) -> JoinHandle<T> { JoinHandle { rx, abort } }
+    #[partial] pub fn abort(&self) { self.abort.abort(); }
+    pub fn abort_handle(&self) -> AbortHandle { self.abort.clone() }
 }
 
 impl<T: Drop> Future for JoinHandle<T> {
@@ -90,10 +55,7 @@ impl<T: Drop> Future for JoinHandle<T> {
 }
 
 #[derive(Drop)]
-struct LocalSlot {
-    future: LocalBoxFuture,
-    wake: Arc<TaskWake>,
-}
+struct LocalSlot { future: LocalBoxFuture, wake: Arc<TaskWake> }
 
 #[derive(Drop)]
 struct LocalScheduler {
@@ -107,28 +69,17 @@ impl LocalScheduler {
     fn alloc_task(&mut self, future: LocalBoxFuture) -> Arc<TaskWake> {
         let id = match self.free_ids.pop() {
             Some(reused) if reused < self.slots.len() => reused,
-            _ => {
-                let next = self.slots.len();
-                self.slots.push(None);
-                next
-            }
+            _ => { let next = self.slots.len(); self.slots.push(None); next }
         };
         let wake = TaskWake::new(id, STATE_SCHEDULED, self.ready.clone());
-        self.slots[id] = Some(LocalSlot {
-            future,
-            wake: wake.clone(),
-        });
+        self.slots[id] = Some(LocalSlot { future, wake: wake.clone() });
         self.ready.push(id);
         wake
     }
 }
 
-/// Explicit handle for spawning `!Send` tasks onto a `CurrentThreadRuntime`.
 #[derive(Clone, Drop)]
-pub struct LocalHandle {
-    sched: Rc<RefCell<LocalScheduler>>,
-    ready: Arc<ReadyQueue>,
-}
+pub struct LocalHandle { sched: Rc<RefCell<LocalScheduler>>, ready: Arc<ReadyQueue> }
 
 impl LocalHandle {
     #[partial]
@@ -156,54 +107,33 @@ impl LocalHandle {
 
 impl LocalSpawner for LocalHandle {
     #[partial]
-    fn spawn_local_boxed(&self, task: LocalBoxFuture) {
-        let _ = self.sched.borrow_mut().alloc_task(task);
-    }
+    fn spawn_local_boxed(&self, task: LocalBoxFuture) { let _ = self.sched.borrow_mut().alloc_task(task); }
 }
 
-/// Single-threaded event loop supporting `!Send` futures and cross-thread wakeups.
 #[derive(Drop)]
-pub struct CurrentThreadRuntime {
-    handle: LocalHandle,
-}
+pub struct CurrentThreadRuntime { handle: LocalHandle }
 
 impl CurrentThreadRuntime {
     pub fn new() -> CurrentThreadRuntime {
         let ready = ReadyQueue::new();
         let sched = Rc::new(RefCell::new(LocalScheduler {
-            slots: Vec::new(),
-            free_ids: Vec::new(),
-            ready: ready.clone(),
+            slots: Vec::new(), free_ids: Vec::new(), ready: ready.clone(),
         }));
-        CurrentThreadRuntime {
-            handle: LocalHandle { sched, ready },
-        }
+        CurrentThreadRuntime { handle: LocalHandle { sched, ready } }
     }
 
-    pub fn handle(&self) -> LocalHandle {
-        self.handle.clone()
-    }
+    pub fn handle(&self) -> LocalHandle { self.handle.clone() }
 
-    /// Drive up to `MAX_BATCH` ready local tasks, returning true if more tasks may still be ready.
     #[partial]
     pub fn tick_batch(&self) -> bool {
         let mut ran: usize = 0;
         while ran < MAX_BATCH {
-            let Some(id) = self.handle.ready.pop() else {
-                return false;
-            };
-            let mut slot_opt = {
+            let Some(id) = self.handle.ready.pop() else { return false; };
+            let slot_opt = {
                 let mut sched = self.handle.sched.borrow_mut();
-                if id < sched.slots.len() {
-                    sched.slots[id].take()
-                } else {
-                    None
-                }
+                if id < sched.slots.len() { sched.slots[id].take() } else { None }
             };
-            let Some(mut slot) = slot_opt else {
-                continue;
-            };
-
+            let Some(mut slot) = slot_opt else { continue; };
             if slot.wake.aborted.load(Ordering::Acquire) {
                 drop(slot);
                 self.handle.sched.borrow_mut().free_ids.push(id);
@@ -212,16 +142,12 @@ impl CurrentThreadRuntime {
             }
             if !slot.wake.try_begin_poll() {
                 let mut s = self.handle.sched.borrow_mut();
-                if id < s.slots.len() {
-                    s.slots[id] = Some(slot);
-                }
+                if id < s.slots.len() { s.slots[id] = Some(slot); }
                 continue;
             }
-
             let waker = Waker::new(TaskWaker(slot.wake.clone()));
             let mut cx = Context::from_waker(&waker);
-            let res = slot.future.as_mut().poll(&mut cx);
-            match res {
+            match slot.future.as_mut().poll(&mut cx) {
                 Poll::Ready(()) => {
                     slot.wake.finish_poll_ready();
                     drop(slot);
@@ -234,9 +160,7 @@ impl CurrentThreadRuntime {
                     } else {
                         slot.wake.finish_poll_pending();
                         let mut s = self.handle.sched.borrow_mut();
-                        if id < s.slots.len() {
-                            s.slots[id] = Some(slot);
-                        }
+                        if id < s.slots.len() { s.slots[id] = Some(slot); }
                     }
                 }
             }
@@ -245,27 +169,20 @@ impl CurrentThreadRuntime {
         !self.handle.ready.is_empty()
     }
 
-    /// Run a root future to completion alongside spawned local tasks.
     #[partial]
     pub fn block_on<F: Future + Drop>(&self, mut future: F) -> F::Output {
         let signal = SignalWake::new(self.handle.ready.clone());
         let root_waker = Waker::new(SignalWaker(signal.clone()));
         let mut root_cx = Context::from_waker(&root_waker);
-
         loop {
-            if let Poll::Ready(out) = F::poll(&pin mut future, &mut root_cx) {
-                return out;
-            }
+            if let Poll::Ready(out) = F::poll(&pin mut future, &mut root_cx) { return out; }
             let more_tasks = self.tick_batch();
-            if signal.take_fired() || more_tasks {
-                continue;
-            }
+            if signal.take_fired() || more_tasks { continue; }
             self.handle.ready.wait_for_event(&signal.fired);
             let _ = signal.take_fired();
         }
     }
 
-    /// Run a future constructed with an explicit `LocalHandle` capability.
     #[partial]
     pub fn block_on_with<F, Fut>(&self, make: F) -> Fut::Output
     where
@@ -277,7 +194,6 @@ impl CurrentThreadRuntime {
         self.block_on(fut)
     }
 
-    /// Run a root future with a custom idle-park hook (used by `Reactor` integration in M3).
     #[partial]
     pub fn block_on_with_parker<F, P>(&self, mut future: F, mut park: P) -> F::Output
     where
@@ -288,23 +204,16 @@ impl CurrentThreadRuntime {
         let signal = SignalWake::new(self.handle.ready.clone());
         let root_waker = Waker::new(SignalWaker(signal.clone()));
         let mut root_cx = Context::from_waker(&root_waker);
-
         loop {
-            if let Poll::Ready(out) = F::poll(&pin mut future, &mut root_cx) {
-                return out;
-            }
+            if let Poll::Ready(out) = F::poll(&pin mut future, &mut root_cx) { return out; }
             let more_tasks = self.tick_batch();
-            if signal.take_fired() || more_tasks {
-                continue;
-            }
+            if signal.take_fired() || more_tasks { continue; }
             park();
             let _ = signal.take_fired();
         }
     }
 }
 
-/// Share-nothing thread-per-core launcher: spawns `threads` OS threads, each running an
-/// independent `CurrentThreadRuntime` with zero shared scheduler contention.
 #[partial]
 pub fn run_on_threads<F>(threads: usize, start: F)
 where
@@ -324,12 +233,9 @@ where
         }));
         idx += 1;
     }
-    for h in handles {
-        h.join();
-    }
+    for h in handles { h.join(); }
 }
 
-/// Zero-TLS top-level convenience sugar: drive any future to completion on a fresh local runtime.
 #[partial]
 pub fn block_on<F: Future + Drop>(future: F) -> F::Output {
     let rt = CurrentThreadRuntime::new();

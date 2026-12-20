@@ -1,0 +1,666 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle_async_sim_net` — Built-in FoundationDB/Turmoil-style deterministic multi-host
+//! virtual TCP network & fault simulator (`SimCluster`, `SimTcpListener`, `SimTcpStream`).
+//!
+//! Runs complex distributed protocols with jittered latency, packet drops/retransmits,
+//! bidirectional network partitions, heals, and host crashes/restarts in `< 5 ms` wall time
+//! with bit-for-bit reproducible `trace_hash` execution across runs with the same seed.
+
+use core::cell::RefCell;
+use core::future::Future;
+use core::task::{Context, Poll, Waker};
+use rattle_async_core::traits::{AsyncRead, AsyncWrite};
+use rattle_async_sim::{SimHandle, SimRuntime};
+use std::collections::VecDeque;
+use std::io;
+use std::rc::Rc;
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+fn mix_trace(h: u64, tag: u64, a: u64, b: u64) -> u64 {
+    let mut x = h ^ tag;
+    x = x.wrapping_mul(FNV_PRIME);
+    x ^= a;
+    x = x.wrapping_mul(FNV_PRIME);
+    x ^= b;
+    x.wrapping_mul(FNV_PRIME)
+}
+
+/// Deterministic network telemetry & bit-for-bit replay fingerprint.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct SimNetStats {
+    pub packets_sent: u64,
+    pub packets_delivered: u64,
+    pub packets_dropped: u64,
+    pub packets_retransmitted: u64,
+    pub partitions_active: usize,
+    pub trace_events: u64,
+    pub trace_hash: u64,
+}
+
+#[derive(Drop)]
+struct HostState {
+    name: String,
+    alive: bool,
+}
+
+#[derive(Drop)]
+struct PartitionPair {
+    a: String,
+    b: String,
+}
+
+#[derive(Drop)]
+struct ListenerSlot {
+    id: u64,
+    host: String,
+    port: u16,
+    closed: bool,
+    pending: VecDeque<(u64, String)>,
+    accept_waker: Option<Waker>,
+}
+
+#[derive(Drop)]
+struct ConnHalf {
+    rx: VecDeque<u8>,
+    rx_waker: Option<Waker>,
+    in_flight: usize,
+    eof: bool,
+    reset: bool,
+    last_arrival_ms: u64,
+}
+
+impl ConnHalf {
+    fn new() -> ConnHalf {
+        ConnHalf { rx: VecDeque::new(), rx_waker: None, in_flight: 0, eof: false, reset: false, last_arrival_ms: 0 }
+    }
+}
+
+#[derive(Drop)]
+struct SimConn {
+    id: u64,
+    host_a: String,
+    host_b: String,
+    a_to_b: ConnHalf,
+    b_to_a: ConnHalf,
+}
+
+#[derive(Drop)]
+struct ClusterNet {
+    rng: u64,
+    min_latency_ms: u64,
+    max_latency_ms: u64,
+    drop_rate_pct: u8,
+    next_id: u64,
+    hosts: Vec<HostState>,
+    partitions: Vec<PartitionPair>,
+    listeners: Vec<ListenerSlot>,
+    conns: Vec<SimConn>,
+    packets_sent: u64,
+    packets_delivered: u64,
+    packets_dropped: u64,
+    packets_retransmitted: u64,
+    trace_events: u64,
+    trace_hash: u64,
+}
+
+impl ClusterNet {
+    fn new(seed: u64) -> ClusterNet {
+        ClusterNet {
+            rng: if seed == 0 { 0xd1b5_4a32_d192_ed03 } else { seed },
+            min_latency_ms: 1,
+            max_latency_ms: 5,
+            drop_rate_pct: 0,
+            next_id: 1,
+            hosts: Vec::new(),
+            partitions: Vec::new(),
+            listeners: Vec::new(),
+            conns: Vec::new(),
+            packets_sent: 0,
+            packets_delivered: 0,
+            packets_dropped: 0,
+            packets_retransmitted: 0,
+            trace_events: 0,
+            trace_hash: FNV_OFFSET,
+        }
+    }
+
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng;
+        if x == 0 { x = 0x9e37_79b9_7f4a_7c15; }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
+    }
+
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        id
+    }
+
+    fn record(&mut self, tag: u64, now_ms: u64, arg: u64) {
+        self.trace_events = self.trace_events.wrapping_add(1);
+        self.trace_hash = mix_trace(self.trace_hash, tag, now_ms, arg);
+    }
+
+    fn ensure_host(&mut self, name: &str) {
+        let mut i: usize = 0;
+        while i < self.hosts.len() {
+            if self.hosts[i].name.as_str() == name { return; }
+            i += 1;
+        }
+        self.hosts.push(HostState { name: String::from(name), alive: true });
+    }
+
+    fn is_host_alive(&self, name: &str) -> bool {
+        let mut i: usize = 0;
+        while i < self.hosts.len() {
+            if self.hosts[i].name.as_str() == name { return self.hosts[i].alive; }
+            i += 1;
+        }
+        true
+    }
+
+    fn is_partitioned(&self, a: &str, b: &str) -> bool {
+        if a == b { return false; }
+        let mut i: usize = 0;
+        while i < self.partitions.len() {
+            let pa = self.partitions[i].a.as_str();
+            let pb = self.partitions[i].b.as_str();
+            if (pa == a && pb == b) || (pa == b && pb == a) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    fn sample_delay(&mut self) -> (u64, bool) {
+        let span = self.max_latency_ms.saturating_sub(self.min_latency_ms).saturating_add(1);
+        let jitter = if span == 0 { 0 } else { self.next_rand() % span };
+        let mut delay = self.min_latency_ms.saturating_add(jitter);
+        let dropped = self.drop_rate_pct > 0 && ((self.next_rand() % 100) as u8) < self.drop_rate_pct;
+        if dropped {
+            let doubled = self.max_latency_ms.saturating_mul(2);
+            let rto = if doubled > 10 { doubled } else { 10 };
+            delay = delay.saturating_add(rto);
+        }
+        (delay, dropped)
+    }
+
+    fn find_conn_mut(&mut self, id: u64) -> Option<&mut SimConn> {
+        let mut i: usize = 0;
+        while i < self.conns.len() {
+            if self.conns[i].id == id { return Some(&mut self.conns[i]); }
+            i += 1;
+        }
+        None
+    }
+
+    fn find_listener_mut(&mut self, id: u64) -> Option<&mut ListenerSlot> {
+        let mut i: usize = 0;
+        while i < self.listeners.len() {
+            if self.listeners[i].id == id { return Some(&mut self.listeners[i]); }
+            i += 1;
+        }
+        None
+    }
+}
+
+/// Cloneable handle to a `SimCluster` virtual multi-host network & fault injector.
+#[derive(Clone, Drop)]
+pub struct SimClusterHandle {
+    sim: SimHandle,
+    net: Rc<RefCell<ClusterNet>>,
+}
+
+impl SimClusterHandle {
+    pub fn sim(&self) -> SimHandle { self.sim.clone() }
+    pub fn now_ms(&self) -> u64 { self.sim.now_ms() }
+    pub fn poll_steps(&self) -> u64 { self.sim.poll_steps() }
+
+    pub fn add_host(&self, name: &str) {
+        let now = self.sim.now_ms();
+        let mut g = self.net.borrow_mut();
+        g.ensure_host(name);
+        g.record(1, now, name.len() as u64);
+    }
+
+    pub fn set_latency_ms(&self, min_ms: u64, max_ms: u64) {
+        let mut g = self.net.borrow_mut();
+        g.min_latency_ms = min_ms;
+        g.max_latency_ms = if max_ms < min_ms { min_ms } else { max_ms };
+    }
+
+    pub fn set_drop_rate_pct(&self, pct: u8) {
+        let mut g = self.net.borrow_mut();
+        g.drop_rate_pct = if pct > 100 { 100 } else { pct };
+    }
+
+    pub fn partition(&self, host_a: &str, host_b: &str) {
+        let now = self.sim.now_ms();
+        let mut g = self.net.borrow_mut();
+        g.ensure_host(host_a);
+        g.ensure_host(host_b);
+        if !g.is_partitioned(host_a, host_b) {
+            g.partitions.push(PartitionPair { a: String::from(host_a), b: String::from(host_b) });
+            g.record(2, now, 1);
+        }
+    }
+
+    pub fn heal(&self, host_a: &str, host_b: &str) {
+        let now = self.sim.now_ms();
+        let mut g = self.net.borrow_mut();
+        let mut i: usize = 0;
+        while i < g.partitions.len() {
+            let pa = g.partitions[i].a.as_str();
+            let pb = g.partitions[i].b.as_str();
+            if (pa == host_a && pb == host_b) || (pa == host_b && pb == host_a) {
+                g.partitions.remove(i);
+                g.record(3, now, 1);
+                break;
+            }
+            i += 1;
+        }
+    }
+
+    pub fn is_partitioned(&self, host_a: &str, host_b: &str) -> bool {
+        self.net.borrow().is_partitioned(host_a, host_b)
+    }
+
+    #[partial]
+    pub fn crash_host(&self, name: &str) {
+        let now = self.sim.now_ms();
+        let mut wakers: Vec<Waker> = Vec::new();
+        {
+            let mut g = self.net.borrow_mut();
+            g.ensure_host(name);
+            let mut i: usize = 0;
+            while i < g.hosts.len() {
+                if g.hosts[i].name.as_str() == name { g.hosts[i].alive = false; break; }
+                i += 1;
+            }
+            let mut li: usize = 0;
+            while li < g.listeners.len() {
+                if g.listeners[li].host.as_str() == name {
+                    g.listeners[li].closed = true;
+                    if let Some(w) = g.listeners[li].accept_waker.take() { wakers.push(w); }
+                }
+                li += 1;
+            }
+            let mut ci: usize = 0;
+            while ci < g.conns.len() {
+                if g.conns[ci].host_a.as_str() == name || g.conns[ci].host_b.as_str() == name {
+                    g.conns[ci].a_to_b.reset = true;
+                    g.conns[ci].b_to_a.reset = true;
+                    if let Some(w) = g.conns[ci].a_to_b.rx_waker.take() { wakers.push(w); }
+                    if let Some(w) = g.conns[ci].b_to_a.rx_waker.take() { wakers.push(w); }
+                }
+                ci += 1;
+            }
+            g.record(4, now, name.len() as u64);
+        }
+        for w in wakers { w.wake(); }
+    }
+
+    pub fn restart_host(&self, name: &str) {
+        let now = self.sim.now_ms();
+        let mut g = self.net.borrow_mut();
+        g.ensure_host(name);
+        let mut i: usize = 0;
+        while i < g.hosts.len() {
+            if g.hosts[i].name.as_str() == name { g.hosts[i].alive = true; break; }
+            i += 1;
+        }
+        g.record(5, now, name.len() as u64);
+    }
+
+    pub fn stats(&self) -> SimNetStats {
+        let g = self.net.borrow();
+        SimNetStats {
+            packets_sent: g.packets_sent,
+            packets_delivered: g.packets_delivered,
+            packets_dropped: g.packets_dropped,
+            packets_retransmitted: g.packets_retransmitted,
+            partitions_active: g.partitions.len(),
+            trace_events: g.trace_events,
+            trace_hash: g.trace_hash,
+        }
+    }
+
+    pub fn bind(&self, host: &str, port: u16) -> io::Result<SimTcpListener> {
+        let now = self.sim.now_ms();
+        let mut g = self.net.borrow_mut();
+        g.ensure_host(host);
+        if !g.is_host_alive(host) { return Err(io::Error::from(io::ErrorKind::ConnectionReset)); }
+        let mut i: usize = 0;
+        while i < g.listeners.len() {
+            if !g.listeners[i].closed && g.listeners[i].host.as_str() == host && g.listeners[i].port == port {
+                return Err(io::Error::from(io::ErrorKind::AddrInUse));
+            }
+            i += 1;
+        }
+        let id = g.alloc_id();
+        g.listeners.push(ListenerSlot {
+            id, host: String::from(host), port, closed: false, pending: VecDeque::new(), accept_waker: None,
+        });
+        g.record(6, now, (port as u64) | (id << 16));
+        Ok(SimTcpListener { id, host: String::from(host), port, sim: self.sim.clone(), net: self.net.clone() })
+    }
+
+    /// Connect asynchronously from `from_host` to `(to_host, port)` respecting partitions, crashes, and RTT.
+    #[partial]
+    pub async fn connect(&self, from_host: &str, to_host: &str, port: u16) -> io::Result<SimTcpStream> {
+        let delay: u64;
+        {
+            let mut g = self.net.borrow_mut();
+            g.ensure_host(from_host);
+            g.ensure_host(to_host);
+            if !g.is_host_alive(from_host) || !g.is_host_alive(to_host) {
+                return Err(io::Error::from(io::ErrorKind::ConnectionRefused));
+            }
+            let (d, dropped) = g.sample_delay();
+            if dropped {
+                g.packets_dropped = g.packets_dropped.wrapping_add(1);
+                g.packets_retransmitted = g.packets_retransmitted.wrapping_add(1);
+            }
+            delay = d;
+        }
+        self.sim.sleep_ms(delay).await;
+        // Wait while partitioned (real SYN retry) until healed or host crashes.
+        loop {
+            let (alive, part) = {
+                let g = self.net.borrow();
+                (g.is_host_alive(from_host) && g.is_host_alive(to_host), g.is_partitioned(from_host, to_host))
+            };
+            if !alive { return Err(io::Error::from(io::ErrorKind::ConnectionRefused)); }
+            if !part { break; }
+            self.sim.sleep_ms(15).await;
+        }
+        let now = self.sim.now_ms();
+        let mut accept_waker: Option<Waker> = None;
+        let conn_id: u64;
+        {
+            let mut g = self.net.borrow_mut();
+            let mut lidx = g.listeners.len();
+            let mut i: usize = 0;
+            while i < g.listeners.len() {
+                if !g.listeners[i].closed && g.listeners[i].host.as_str() == to_host && g.listeners[i].port == port {
+                    lidx = i;
+                    break;
+                }
+                i += 1;
+            }
+            if lidx >= g.listeners.len() {
+                return Err(io::Error::from(io::ErrorKind::ConnectionRefused));
+            }
+            conn_id = g.alloc_id();
+            g.conns.push(SimConn {
+                id: conn_id,
+                host_a: String::from(from_host),
+                host_b: String::from(to_host),
+                a_to_b: ConnHalf::new(),
+                b_to_a: ConnHalf::new(),
+            });
+            if lidx < g.listeners.len() {
+                g.listeners[lidx].pending.push_back((conn_id, String::from(from_host)));
+                accept_waker = g.listeners[lidx].accept_waker.take();
+            }
+            g.record(7, now, conn_id);
+        }
+        if let Some(w) = accept_waker { w.wake(); }
+        Ok(SimTcpStream {
+            conn_id, is_side_a: true, local_host: String::from(from_host),
+            peer_host: String::from(to_host), sim: self.sim.clone(), net: self.net.clone(),
+        })
+    }
+}
+
+/// Deterministic virtual TCP listener bound to a host and port inside `SimCluster`.
+pub struct SimTcpListener {
+    id: u64,
+    host: String,
+    port: u16,
+    sim: SimHandle,
+    net: Rc<RefCell<ClusterNet>>,
+}
+
+impl SimTcpListener {
+    pub fn port(&self) -> u16 { self.port }
+    pub fn accept(&self) -> SimAcceptFuture<'_> { SimAcceptFuture { listener: self } }
+}
+
+impl Drop for SimTcpListener {
+    fn drop(&mut self) {
+        let mut g = self.net.borrow_mut();
+        if let Some(slot) = g.find_listener_mut(self.id) { slot.closed = true; slot.accept_waker = None; }
+    }
+}
+
+pub struct SimAcceptFuture<'a> { listener: &'a SimTcpListener }
+impl<'a> Drop for SimAcceptFuture<'a> { fn drop(&mut self) {} }
+
+impl<'a> Future for SimAcceptFuture<'a> {
+    type Output = io::Result<(SimTcpStream, String)>;
+
+    #[partial]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut g = self.listener.net.borrow_mut();
+        let Some(slot) = g.find_listener_mut(self.listener.id) else {
+            return Poll::Ready(Err(io::Error::from(io::ErrorKind::ConnectionReset)));
+        };
+        if slot.closed { return Poll::Ready(Err(io::Error::from(io::ErrorKind::ConnectionReset))); }
+        if let Some((conn_id, peer)) = slot.pending.pop_front() {
+            let stream = SimTcpStream {
+                conn_id, is_side_a: false, local_host: self.listener.host.clone(),
+                peer_host: peer.clone(), sim: self.listener.sim.clone(), net: self.listener.net.clone(),
+            };
+            return Poll::Ready(Ok((stream, peer)));
+        }
+        slot.accept_waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+/// Deterministic virtual TCP stream implementing `AsyncRead` and `AsyncWrite`.
+pub struct SimTcpStream {
+    conn_id: u64,
+    is_side_a: bool,
+    local_host: String,
+    peer_host: String,
+    sim: SimHandle,
+    net: Rc<RefCell<ClusterNet>>,
+}
+
+impl SimTcpStream {
+    pub fn local_host(&self) -> &str { self.local_host.as_str() }
+    pub fn peer_host(&self) -> &str { self.peer_host.as_str() }
+}
+
+impl Drop for SimTcpStream {
+    #[partial]
+    fn drop(&mut self) {
+        let waker = {
+            let mut g = self.net.borrow_mut();
+            if let Some(c) = g.find_conn_mut(self.conn_id) {
+                let peer_half = if self.is_side_a { &mut c.a_to_b } else { &mut c.b_to_a };
+                peer_half.eof = true;
+                peer_half.rx_waker.take()
+            } else {
+                None
+            }
+        };
+        if let Some(w) = waker { w.wake(); }
+    }
+}
+
+impl AsyncRead for SimTcpStream {
+    #[partial]
+    fn poll_read(&pin mut self, cx: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
+        if buffer.is_empty() { return Poll::Ready(Ok(0)); }
+        let mut g = self.net.borrow_mut();
+        if !g.is_host_alive(self.local_host.as_str()) {
+            return Poll::Ready(Err(io::Error::from(io::ErrorKind::ConnectionReset)));
+        }
+        let Some(c) = g.find_conn_mut(self.conn_id) else {
+            return Poll::Ready(Err(io::Error::from(io::ErrorKind::ConnectionReset)));
+        };
+        let my_half = if self.is_side_a { &mut c.b_to_a } else { &mut c.a_to_b };
+        if my_half.reset { return Poll::Ready(Err(io::Error::from(io::ErrorKind::ConnectionReset))); }
+        if !my_half.rx.is_empty() {
+            let mut n: usize = 0;
+            while n < buffer.len() {
+                if let Some(b) = my_half.rx.pop_front() { buffer[n] = b; n += 1; } else { break; }
+            }
+            return Poll::Ready(Ok(n));
+        }
+        if my_half.eof && my_half.in_flight == 0 { return Poll::Ready(Ok(0)); }
+        my_half.rx_waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl AsyncWrite for SimTcpStream {
+    #[partial]
+    fn poll_write(&pin mut self, _cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        if bytes.is_empty() { return Poll::Ready(Ok(0)); }
+        let now = self.sim.now_ms();
+        let delay: u64;
+        {
+            let mut g = self.net.borrow_mut();
+            if !g.is_host_alive(self.local_host.as_str()) {
+                return Poll::Ready(Err(io::Error::from(io::ErrorKind::ConnectionReset)));
+            }
+            let (raw_d, dropped) = g.sample_delay();
+            g.packets_sent = g.packets_sent.wrapping_add(1);
+            if dropped {
+                g.packets_dropped = g.packets_dropped.wrapping_add(1);
+                g.packets_retransmitted = g.packets_retransmitted.wrapping_add(1);
+                g.record(8, now, bytes.len() as u64);
+            }
+            let Some(c) = g.find_conn_mut(self.conn_id) else {
+                return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
+            };
+            let dst_half = if self.is_side_a { &mut c.a_to_b } else { &mut c.b_to_a };
+            if dst_half.reset { return Poll::Ready(Err(io::Error::from(io::ErrorKind::ConnectionReset))); }
+            if dst_half.eof { return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe))); }
+            // Preserve in-order TCP stream semantics even under latency jitter / retransmits.
+            let target = now.saturating_add(raw_d);
+            let ordered_arrival = if target < dst_half.last_arrival_ms { dst_half.last_arrival_ms } else { target };
+            dst_half.last_arrival_ms = ordered_arrival;
+            dst_half.in_flight = dst_half.in_flight.saturating_add(1);
+            delay = ordered_arrival.saturating_sub(now);
+            g.record(9, now, (self.conn_id << 16) | (bytes.len() as u64));
+        }
+        let mut payload: Vec<u8> = Vec::with_capacity(bytes.len());
+        let mut i: usize = 0;
+        while i < bytes.len() { payload.push(bytes[i]); i += 1; }
+        let cid = self.conn_id;
+        let side_a = self.is_side_a;
+        let src = self.local_host.clone();
+        let dst = self.peer_host.clone();
+        let sim2 = self.sim.clone();
+        let net2 = self.net.clone();
+        let _ = self.sim.spawn(async move {
+            sim2.sleep_ms(delay).await;
+            loop {
+                let (alive, part) = {
+                    let g = net2.borrow();
+                    (g.is_host_alive(src.as_str()) && g.is_host_alive(dst.as_str()), g.is_partitioned(src.as_str(), dst.as_str()))
+                };
+                if !alive {
+                    let mut g = net2.borrow_mut();
+                    if let Some(c) = g.find_conn_mut(cid) {
+                        let dh = if side_a { &mut c.a_to_b } else { &mut c.b_to_a };
+                        if dh.in_flight > 0 { dh.in_flight -= 1; }
+                    }
+                    return;
+                }
+                if !part { break; }
+                // Partition active: retransmit on virtual clock until healed!
+                sim2.sleep_ms(15).await;
+            }
+            let delivered_at = sim2.now_ms();
+            let wake_opt = {
+                let mut g = net2.borrow_mut();
+                if let Some(c) = g.find_conn_mut(cid) {
+                    let dst_half = if side_a { &mut c.a_to_b } else { &mut c.b_to_a };
+                    if dst_half.in_flight > 0 { dst_half.in_flight -= 1; }
+                    if dst_half.reset {
+                        dst_half.rx_waker.take()
+                    } else {
+                        let plen = payload.len() as u64;
+                        let mut k: usize = 0;
+                        while k < payload.len() { dst_half.rx.push_back(payload[k]); k += 1; }
+                        let w = dst_half.rx_waker.take();
+                        g.packets_delivered = g.packets_delivered.wrapping_add(1);
+                        g.record(10, delivered_at, (cid << 16) | plen);
+                        w
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(w) = wake_opt { w.wake(); }
+        });
+        Poll::Ready(Ok(bytes.len()))
+    }
+
+    fn poll_flush(&pin mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(Ok(())) }
+
+    #[partial]
+    fn poll_shutdown(&pin mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let waker = {
+            let mut g = self.net.borrow_mut();
+            if let Some(c) = g.find_conn_mut(self.conn_id) {
+                let dst_half = if self.is_side_a { &mut c.a_to_b } else { &mut c.b_to_a };
+                dst_half.eof = true;
+                dst_half.rx_waker.take()
+            } else {
+                None
+            }
+        };
+        if let Some(w) = waker { w.wake(); }
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Mode 6: Deterministic multi-host virtual network & fault simulation cluster (`SimCluster`).
+#[derive(Drop)]
+pub struct SimCluster {
+    runtime: SimRuntime,
+    net: Rc<RefCell<ClusterNet>>,
+}
+
+impl SimCluster {
+    pub fn new(seed: u64) -> SimCluster {
+        SimCluster { runtime: SimRuntime::new(seed), net: Rc::new(RefCell::new(ClusterNet::new(seed))) }
+    }
+
+    pub fn handle(&self) -> SimClusterHandle {
+        SimClusterHandle { sim: self.runtime.handle(), net: self.net.clone() }
+    }
+
+    pub fn now_ms(&self) -> u64 { self.runtime.now_ms() }
+    pub fn poll_steps(&self) -> u64 { self.runtime.poll_steps() }
+    pub fn stats(&self) -> SimNetStats { self.handle().stats() }
+
+    #[partial]
+    pub fn block_on_with<F, Fut>(&self, make: F) -> Fut::Output
+    where
+        F: FnOnce(SimClusterHandle) -> Fut,
+        Fut: Future + Drop,
+        requires { (h : _) → F-FnOnce.pre make h }
+    {
+        let net = self.net.clone();
+        self.runtime.block_on_with(move |sim| {
+            make(SimClusterHandle { sim, net })
+        })
+    }
+}

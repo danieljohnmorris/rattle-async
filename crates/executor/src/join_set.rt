@@ -1,0 +1,99 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Structured concurrency `JoinSet<T>` and `!Send` `LocalSet`.
+
+use core::future::Future;
+use core::task::{Context, Poll};
+use rattle_async_sync::{UnboundedReceiver, UnboundedRecvFuture, UnboundedSender, unbounded_channel};
+
+use crate::local::{CurrentThreadRuntime, JoinError, JoinHandle, LocalHandle};
+use crate::pool::{Handle, PoolAbortHandle};
+
+/// `!Send` task set runnable standalone or alongside a `MultiThreadRuntime` (`tokio::task::LocalSet`).
+#[derive(Drop)]
+pub struct LocalSet { rt: CurrentThreadRuntime }
+
+impl LocalSet {
+    pub fn new() -> LocalSet { LocalSet { rt: CurrentThreadRuntime::new() } }
+    pub fn handle(&self) -> LocalHandle { self.rt.handle() }
+
+    #[partial]
+    pub fn spawn_local<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Drop + 'static,
+        F::Output: Drop + 'static,
+    {
+        self.rt.handle().spawn(future)
+    }
+
+    #[partial]
+    pub fn run_until<F: Future + Drop>(&self, future: F) -> F::Output { self.rt.block_on(future) }
+}
+
+/// Dynamic structured-concurrency task group (`tokio::task::JoinSet<T>`).
+pub struct JoinSet<T: Send + Drop + 'static> {
+    tx: UnboundedSender<Result<T, JoinError>>,
+    rx: UnboundedReceiver<Result<T, JoinError>>,
+    aborts: Vec<PoolAbortHandle>,
+    active: usize,
+}
+
+impl<T: Send + Drop + 'static> JoinSet<T> {
+    pub fn new() -> JoinSet<T> {
+        let (tx, rx) = unbounded_channel::<Result<T, JoinError>>();
+        JoinSet { tx, rx, aborts: Vec::new(), active: 0 }
+    }
+    pub fn len(&self) -> usize { self.active }
+    pub fn is_empty(&self) -> bool { self.active == 0 }
+
+    #[partial]
+    pub fn spawn<F>(&mut self, handle: &Handle, future: F) -> PoolAbortHandle
+    where
+        F: Future<Output = T> + Send + Drop + 'static,
+    {
+        let tx = self.tx.clone();
+        let jh = handle.spawn(async move { let val = future.await; let _ = tx.send(Ok(val)); });
+        let ah = jh.abort_handle();
+        if let Some(ref a) = ah { self.aborts.push(a.clone()); }
+        self.active = self.active.saturating_add(1);
+        match ah { Some(a) => a, None => handle.dummy_abort_handle() }
+    }
+
+    #[partial]
+    pub fn abort_all(&mut self) {
+        let mut i: usize = 0;
+        while i < self.aborts.len() { self.aborts[i].abort(); i += 1; }
+        self.aborts.clear();
+        self.active = 0;
+    }
+
+    pub fn join_next(&mut self) -> JoinNextFuture<'_, T> { JoinNextFuture { set: self } }
+}
+
+impl<T: Send + Drop + 'static> Drop for JoinSet<T> {
+    #[partial] fn drop(&mut self) { self.abort_all(); }
+}
+
+pub struct JoinNextFuture<'a, T: Send + Drop + 'static> { set: &'a mut JoinSet<T> }
+impl<'a, T: Send + Drop + 'static> Drop for JoinNextFuture<'a, T> { fn drop(&mut self) {} }
+
+impl<'a, T: Send + Drop + 'static> Future for JoinNextFuture<'a, T> {
+    type Output = Option<Result<T, JoinError>>;
+
+    #[partial]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<Option<Result<T, JoinError>>> {
+        if self.set.active == 0 { return Poll::Ready(None); }
+        let mut fut = self.set.rx.recv();
+        match UnboundedRecvFuture::poll(&pin mut fut, cx) {
+            Poll::Ready(Some(res)) => {
+                if self.set.active > 0 { self.set.active -= 1; }
+                Poll::Ready(Some(res))
+            }
+            Poll::Ready(None) => { self.set.active = 0; Poll::Ready(None) }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn finish(pin self) {}
+}

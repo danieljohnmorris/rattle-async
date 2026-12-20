@@ -30,10 +30,12 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
     all_crates = [
         ("rattle_async_core", crates_dir / "core/src/lib.rt", ["core", "std"]),
         ("rattle_async_sync", crates_dir / "sync/src/lib.rt", ["core", "os", "std", "rattle_async_core"]),
+        ("rattle_async_channels", crates_dir / "channels/src/lib.rt", ["core", "os", "std"]),
+        ("rattle_async_metrics", crates_dir / "metrics/src/lib.rt", ["core", "os", "std"]),
         (
             "rattle_async_executor",
             crates_dir / "executor/src/lib.rt",
-            ["core", "os", "std", "rattle_async_core", "rattle_async_sync"],
+            ["core", "os", "std", "rattle_async_core", "rattle_async_sync", "rattle_async_metrics"],
         ),
         (
             "rattle_async_sim",
@@ -41,19 +43,30 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
             ["core", "os", "std", "rattle_async_core", "rattle_async_sync", "rattle_async_executor"],
         ),
         (
-            "rattle_async_uring",
-            crates_dir / "uring/src/lib.rt",
-            ["core", "os", "std", "rattle_async_core"],
+            "rattle_async_sim_net",
+            crates_dir / "sim_net/src/lib.rt",
+            ["core", "os", "std", "rattle_async_core", "rattle_async_sim"],
         ),
-        (
-            "rattle_async_reactor",
-            crates_dir / "reactor/src/lib.rt",
-            ["core", "os", "std", "rattle_async_core", "rattle_async_uring"],
-        ),
+        ("rattle_async_io", crates_dir / "io/src/lib.rt", ["core", "os", "std", "rattle_async_core"]),
+        ("rattle_async_reactor", crates_dir / "reactor/src/lib.rt", ["core", "os", "std", "rattle_async_core"]),
         (
             "rattle_async_net",
             crates_dir / "net/src/lib.rt",
-            ["core", "os", "std", "rattle_async_core", "rattle_async_uring", "rattle_async_reactor"],
+            ["core", "os", "std", "rattle_async_core", "rattle_async_reactor"],
+        ),
+        (
+            "rattle_async_fs",
+            crates_dir / "fs/src/lib.rt",
+            [
+                "core",
+                "os",
+                "std",
+                "rattle_async_core",
+                "rattle_async_sync",
+                "rattle_async_executor",
+                "rattle_async_reactor",
+                "rattle_async_net",
+            ],
         ),
         (
             "rattle_async",
@@ -64,52 +77,71 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
                 "std",
                 "rattle_async_core",
                 "rattle_async_sync",
+                "rattle_async_channels",
+                "rattle_async_metrics",
                 "rattle_async_executor",
                 "rattle_async_sim",
-                "rattle_async_uring",
+                "rattle_async_sim_net",
+                "rattle_async_io",
                 "rattle_async_reactor",
                 "rattle_async_net",
+                "rattle_async_fs",
             ],
         ),
     ]
+    uring_crate = (
+        "rattle_async_uring",
+        crates_dir / "uring/src/lib.rt",
+        ["core", "os", "std", "rattle_async_core", "rattle_async_reactor"],
+    )
     if layers == "none":
         return [], ["core", "os", "std"]
     if layers == "core":
         return all_crates[:1], ["core", "os", "std", "rattle_async_core"]
     if layers == "executor":
-        return all_crates[:4], [
-            "core",
-            "os",
-            "std",
-            "rattle_async_core",
-            "rattle_async_sync",
-            "rattle_async_executor",
-            "rattle_async_sim",
-        ]
-    if layers == "reactor":
-        return all_crates[:6], [
-            "core",
-            "os",
-            "std",
-            "rattle_async_core",
-            "rattle_async_sync",
-            "rattle_async_executor",
-            "rattle_async_sim",
-            "rattle_async_uring",
-            "rattle_async_reactor",
-        ]
-    if layers == "net":
         return all_crates[:7], [
             "core",
             "os",
             "std",
             "rattle_async_core",
             "rattle_async_sync",
+            "rattle_async_channels",
+            "rattle_async_metrics",
             "rattle_async_executor",
             "rattle_async_sim",
-            "rattle_async_uring",
+            "rattle_async_sim_net",
+        ]
+    if layers == "reactor":
+        return all_crates[:9], [
+            "core",
+            "os",
+            "std",
+            "rattle_async_core",
+            "rattle_async_sync",
+            "rattle_async_channels",
+            "rattle_async_metrics",
+            "rattle_async_executor",
+            "rattle_async_sim",
+            "rattle_async_sim_net",
+            "rattle_async_io",
+            "rattle_async_reactor",
+        ]
+    if layers == "net":
+        return all_crates[:11], [
+            "core",
+            "os",
+            "std",
+            "rattle_async_core",
+            "rattle_async_sync",
+            "rattle_async_channels",
+            "rattle_async_metrics",
+            "rattle_async_executor",
+            "rattle_async_sim",
+            "rattle_async_sim_net",
+            "rattle_async_io",
             "rattle_async_reactor",
             "rattle_async_net",
+            "rattle_async_fs",
         ]
     if layers == "full":
         return all_crates, [
@@ -118,12 +150,35 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
             "std",
             "rattle_async_core",
             "rattle_async_sync",
+            "rattle_async_channels",
+            "rattle_async_metrics",
             "rattle_async_executor",
             "rattle_async_sim",
-            "rattle_async_uring",
+            "rattle_async_sim_net",
+            "rattle_async_io",
             "rattle_async_reactor",
             "rattle_async_net",
+            "rattle_async_fs",
             "rattle_async",
+        ]
+    if layers == "uring":
+        return all_crates + [uring_crate], [
+            "core",
+            "os",
+            "std",
+            "rattle_async_core",
+            "rattle_async_sync",
+            "rattle_async_channels",
+            "rattle_async_metrics",
+            "rattle_async_executor",
+            "rattle_async_sim",
+            "rattle_async_sim_net",
+            "rattle_async_io",
+            "rattle_async_reactor",
+            "rattle_async_net",
+            "rattle_async_fs",
+            "rattle_async",
+            "rattle_async_uring",
         ]
     raise SystemExit(f"unknown layers: {layers}")
 
@@ -394,7 +449,7 @@ def main() -> None:
     ap.add_argument("-o", "--output", type=Path, help="Output executable path")
     ap.add_argument("--crate-name", default=None)
     ap.add_argument("--target", default="arm64-macos", choices=["arm64-macos", "aarch64-linux", "arm64-linux", "x86_64-linux"])
-    ap.add_argument("--layers", default="full", choices=["none", "core", "executor", "reactor", "net", "full"])
+    ap.add_argument("--layers", default="full", choices=["none", "core", "executor", "reactor", "net", "full", "uring"])
     ap.add_argument("--smoke", action="store_true", help="Build examples/smoke/src/main.rt")
     ap.add_argument("--o3", action="store_true", help="Enable -O3 optimization (uses whole build)")
     ap.add_argument("--full-rebuild", action="store_true", help="Rebuild stdlib from source instead of using stage_dev cache")

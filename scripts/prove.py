@@ -86,6 +86,72 @@ SUITES = {
             ),
         ],
     },
+    "scale": {
+        "source": ROOT / "crates/executor/tests/verify_scale.rt",
+        "proof": ROOT / "crates/executor/tests/proofs_scale.antt",
+        "crate_name": "rattle_async_verify_scale",
+        "mutations": [
+            (
+                "steal-deque-overflow",
+                "if bottom - top >= cap {",
+                "if bottom - top > cap {",
+            ),
+            (
+                "slab-aba-no-epoch-bump",
+                "SlabStep { next: SlabSlot { occupied: 0, epoch: epoch + 1 }, key_epoch: epoch + 1, ok: 1 }",
+                "SlabStep { next: SlabSlot { occupied: 0, epoch }, key_epoch: epoch, ok: 1 }",
+            ),
+            (
+                "wheel-wrong-rounds",
+                "let rounds = delta / 64;",
+                "let rounds = delta / 32;",
+            ),
+        ],
+    },
+    "channels": {
+        "source": ROOT / "crates/sync/tests/verify_channels.rt",
+        "proof": ROOT / "crates/sync/tests/proofs_channels.antt",
+        "crate_name": "rattle_async_verify_channels",
+        "mutations": [
+            (
+                "broadcast-missed-lag",
+                "BcastRecvStep { next_cursor: oldest, lagged: oldest - cursor, status: 2 }",
+                "BcastRecvStep { next_cursor: oldest, lagged: 0, status: 2 }",
+            ),
+            (
+                "watch-stale-version",
+                "ver + 1",
+                "ver",
+            ),
+            (
+                "rwlock-reader-writer-race",
+                "if writer == 0 && readers == 0 {",
+                "if writer == 0 {",
+            ),
+        ],
+    },
+    "laws": {
+        "source": ROOT / "crates/executor/tests/verify_runtime_laws.rt",
+        "proof": ROOT / "crates/executor/tests/proofs_laws.antt",
+        "crate_name": "rattle_async_verify_laws",
+        "mutations": [
+            (
+                "lifo-starvation-uncapped",
+                "if has_lifo == 1 && (streak < MAX_LIFO_POLLS || fifo_nonempty == 0) {",
+                "if has_lifo == 1 {",
+            ),
+            (
+                "steal-loses-task",
+                "victim_after: victim_len - stolen,",
+                "victim_after: victim_len - stolen - 1,",
+            ),
+            (
+                "blocking-pool-overflow",
+                "if active < max_threads {",
+                "if active <= max_threads {",
+            ),
+        ],
+    },
 }
 
 
@@ -170,7 +236,7 @@ def run_negative_suite(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Formally prove rattle-async kernels with AnTT")
-    ap.add_argument("--suite", default="core", choices=["core", "sync", "uring", "all"])
+    ap.add_argument("--suite", default="core", choices=["core", "sync", "uring", "scale", "channels", "laws", "all"])
     ap.add_argument("--source", type=Path, default=None)
     ap.add_argument("--proof", type=Path, default=None)
     ap.add_argument("--crate-name", default=None)
@@ -181,7 +247,7 @@ def main() -> None:
     ap.add_argument("--rattle-root", type=Path, default=DEFAULT_RATTLE_ROOT)
     args = ap.parse_args()
 
-    suites = ["core", "sync", "uring"] if args.suite == "all" else [args.suite]
+    suites = ["core", "sync", "uring", "scale", "channels", "laws"] if args.suite == "all" else [args.suite]
     for s in suites:
         cfg = SUITES[s]
         src = args.source or cfg["source"]

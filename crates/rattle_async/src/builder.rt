@@ -1,0 +1,155 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Unified fluent `RuntimeBuilder` covering all 6 execution modes (`RA-037`):
+//!   1. `CurrentThread` (`build_local`)
+//!   2. `Local` / `LocalSet` (`build_local` + `LocalSet`)
+//!   3. `MultiThread` (work-stealing + LIFO slot + half-stealing + bounded `BlockingPool`)
+//!   4. `ThreadPerCore` (share-nothing N independent `LocalRuntime` + per-core `Reactor` + `SO_REUSEPORT`)
+//!   5. `IoUring` (`build_with_reactor(start_io_uring_reactor()?)`)
+//!   6. `SimCluster` (deterministic multi-host virtual TCP network & fault simulator)
+
+use core::future::Future;
+use rattle_async_executor::{MultiThreadRuntime, RuntimeConfig, RuntimeFlavor};
+use rattle_async_reactor::Reactor;
+use rattle_async_sim_net::SimCluster;
+use std::io;
+use std::sync::Arc;
+use std::thread;
+
+use crate::{LocalRuntime, LocalRuntimeHandle, Runtime};
+
+/// Unified Tokio-familiar fluent runtime builder supporting all 6 execution modes.
+#[derive(Clone, Copy, Drop)]
+pub struct RuntimeBuilder {
+    flavor: RuntimeFlavor,
+    config: RuntimeConfig,
+}
+
+impl RuntimeBuilder {
+    pub fn new_current_thread() -> RuntimeBuilder {
+        RuntimeBuilder { flavor: RuntimeFlavor::CurrentThread, config: RuntimeConfig::defaults(1) }
+    }
+
+    pub fn new_local() -> RuntimeBuilder {
+        RuntimeBuilder { flavor: RuntimeFlavor::Local, config: RuntimeConfig::defaults(1) }
+    }
+
+    pub fn new_multi_thread() -> RuntimeBuilder {
+        RuntimeBuilder { flavor: RuntimeFlavor::MultiThread, config: RuntimeConfig::defaults(4) }
+    }
+
+    pub fn new_thread_per_core(cores: usize) -> RuntimeBuilder {
+        RuntimeBuilder { flavor: RuntimeFlavor::ThreadPerCore, config: RuntimeConfig::defaults(cores) }
+    }
+
+    pub fn new_io_uring(workers: usize) -> RuntimeBuilder {
+        RuntimeBuilder { flavor: RuntimeFlavor::IoUring, config: RuntimeConfig::defaults(workers) }
+    }
+
+    pub fn new_sim_cluster(seed: u64) -> RuntimeBuilder {
+        let mut cfg = RuntimeConfig::defaults(1);
+        cfg.seed = seed;
+        RuntimeBuilder { flavor: RuntimeFlavor::SimCluster, config: cfg }
+    }
+
+    pub fn worker_threads(mut self, n: usize) -> RuntimeBuilder {
+        self.config.worker_threads = if n == 0 { 1 } else if n > 256 { 256 } else { n };
+        self
+    }
+
+    pub fn max_blocking_threads(mut self, n: usize) -> RuntimeBuilder {
+        self.config.max_blocking_threads = if n == 0 { 1 } else if n > 512 { 512 } else { n };
+        self
+    }
+
+    pub fn event_interval(mut self, n: u32) -> RuntimeBuilder {
+        self.config.event_interval = if n == 0 { 1 } else { n };
+        self
+    }
+
+    pub fn global_queue_interval(mut self, n: u32) -> RuntimeBuilder {
+        self.config.global_queue_interval = if n == 0 { 1 } else { n };
+        self
+    }
+
+    pub fn lifo_slot(mut self, enabled: bool) -> RuntimeBuilder {
+        self.config.lifo_slot = enabled;
+        self
+    }
+
+    pub fn enable_metrics(mut self, enabled: bool) -> RuntimeBuilder {
+        self.config.enable_metrics = enabled;
+        self
+    }
+
+    pub fn seed(mut self, seed: u64) -> RuntimeBuilder {
+        self.config.seed = seed;
+        self
+    }
+
+    pub fn flavor(&self) -> RuntimeFlavor { self.flavor }
+    pub fn config(&self) -> RuntimeConfig { self.config }
+
+    /// Build a configured `MultiThread` (or `IoUring`-ready) `Runtime`.
+    #[partial] #[unconfined]
+    pub fn build(&self) -> io::Result<Runtime> {
+        let reactor = Reactor::new()?;
+        Ok(Runtime::from_parts(MultiThreadRuntime::with_config(self.config), reactor, self.flavor))
+    }
+
+    /// Build a configured `Runtime` using a custom/pluggable `Reactor` (e.g. `start_io_uring_reactor()`).
+    #[partial]
+    pub fn build_with_reactor(&self, reactor: Reactor) -> Runtime {
+        Runtime::from_parts(MultiThreadRuntime::with_config(self.config), reactor, self.flavor)
+    }
+
+    /// Build a single-threaded `LocalRuntime` (`CurrentThread` or `Local` flavor).
+    #[partial] #[unconfined]
+    pub fn build_local(&self) -> io::Result<LocalRuntime> {
+        LocalRuntime::with_flavor(self.flavor)
+    }
+
+    /// Build a deterministic multi-host `SimCluster` seeded with `.seed(...)`.
+    pub fn build_sim_cluster(&self) -> SimCluster {
+        SimCluster::new(self.config.seed)
+    }
+
+    /// Mode 4 (`ThreadPerCore`): launch `worker_threads` independent share-nothing OS threads,
+    /// each owning its own `!Send` `LocalRuntime` + dedicated per-core `Reactor` (zero cross-core locks!).
+    #[partial] #[unconfined]
+    pub fn run_thread_per_core<F, Fut>(&self, start: F)
+    where
+        F: Fn(usize, LocalRuntimeHandle) -> Fut + Send + Sync + Drop + 'static,
+        Fut: Future<Output = ()> + Drop + 'static,
+        requires { (i : ℕ) → (h : _) → F-Fn.pre start (i, h) }
+    {
+        let count = if self.config.worker_threads == 0 { 1 } else { self.config.worker_threads };
+        let shared = Arc::new(start);
+        let mut threads: Vec<thread::JoinHandle<()>> = Vec::with_capacity(count);
+        let mut cid: usize = 0;
+        while cid < count {
+            let f = shared.clone();
+            let core_id = cid;
+            threads.push(thread::spawn(move || {
+                if let Ok(rt) = LocalRuntime::with_flavor(RuntimeFlavor::ThreadPerCore) {
+                    let h = rt.handle();
+                    rt.block_on(f(core_id, h));
+                }
+            }));
+            cid += 1;
+        }
+        while let Some(t) = threads.pop() { t.join(); }
+    }
+
+    /// Ergonomic alias for `run_thread_per_core`.
+    #[partial] #[unconfined]
+    pub fn run<F, Fut>(&self, start: F)
+    where
+        F: Fn(usize, LocalRuntimeHandle) -> Fut + Send + Sync + Drop + 'static,
+        Fut: Future<Output = ()> + Drop + 'static,
+        requires { (i : ℕ) → (h : _) → F-Fn.pre start (i, h) }
+    {
+        self.run_thread_per_core(start);
+    }
+}

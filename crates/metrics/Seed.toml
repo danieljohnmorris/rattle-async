@@ -1,0 +1,14 @@
+[seed]
+name = "rattle_async_metrics"
+version = "0.4.0"
+edition = "2026"
+kind = "lib"
+description = "Built-in zero-dependency RuntimeMetrics telemetry, poll latency histograms, and live TaskDump registry for rattle-async."
+license = "Apache-2.0"
+repository = "https://github.com/danieljohnmorris/rattle-async"
+keywords = ["async", "metrics", "telemetry", "taskdump", "observability"]
+
+[toolchain]
+rattle = "0.1.0"
+
+[dependencies]

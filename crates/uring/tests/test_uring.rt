@@ -10,16 +10,18 @@
 
 use core::future::Future;
 use core::task::{Context, Poll};
-use rattle_async::io::{OwnedBuf, owned_read, owned_write};
+use rattle_async::io::{OwnedBuf, owned_read, owned_write, read_exact, write_all};
 use rattle_async::net::SocketAddrV4;
-use rattle_async::reactor::{has_linux_io_uring, is_linux_kernel};
+use rattle_async::reactor::is_linux_kernel;
 use rattle_async::time::Elapsed;
-use rattle_async::{BackendKind, Reactor, ReactorHandle, Runtime};
+use rattle_async::{BackendKind, Reactor, ReactorHandle, Runtime, RuntimeBuilder, RuntimeFlavor};
+use rattle_async_uring::{OP_ACCEPT, has_linux_io_uring, start_io_uring_reactor};
 use std::os::linux;
 
 #[derive(Drop)]
 enum UringReq {
     Nop,
+    Accept { listen_fd: u32 },
     Read { fd: u32, buf: Option<OwnedBuf> },
     Write { fd: u32, buf: Option<OwnedBuf> },
 }
@@ -33,6 +35,9 @@ struct UringOpFuture {
 impl UringOpFuture {
     fn nop(reactor: ReactorHandle) -> UringOpFuture {
         UringOpFuture { reactor, req: UringReq::Nop, op_id: None }
+    }
+    fn accept(reactor: ReactorHandle, listen_fd: u32) -> UringOpFuture {
+        UringOpFuture { reactor, req: UringReq::Accept { listen_fd }, op_id: None }
     }
     fn read(reactor: ReactorHandle, fd: u32, buf: OwnedBuf) -> UringOpFuture {
         UringOpFuture { reactor, req: UringReq::Read { fd, buf: Some(buf) }, op_id: None }
@@ -64,6 +69,9 @@ impl Future for UringOpFuture {
         }
         let res = match self.req {
             UringReq::Nop => self.reactor.submit_uring_nop(cx.waker().clone()),
+            UringReq::Accept { listen_fd } => {
+                self.reactor.submit_uring_op(OP_ACCEPT, listen_fd, OwnedBuf::zeroed(0), 0x8_0800, cx.waker().clone())
+            }
             UringReq::Read { fd, ref mut buf } => {
                 let b = match buf.take() { Some(x) => x, None => OwnedBuf::zeroed(0) };
                 self.reactor.submit_uring_read(fd, b, cx.waker().clone())
@@ -85,15 +93,16 @@ impl Future for UringOpFuture {
 
 #[partial] #[unconfined]
 fn test_uring_live() -> bool {
-    let Ok(rt) = Runtime::new_multi_thread(2) else {
-        println!("  FAIL: Runtime::new_multi_thread failed");
+    let Ok(reactor) = start_io_uring_reactor() else {
+        println!("  FAIL: start_io_uring_reactor failed");
         return false;
     };
-    if rt.backend_kind() != BackendKind::IoUring {
-        println!("  FAIL: auto-selected {}, expected IoUringReactor", rt.backend_kind().name());
+    let rt = RuntimeBuilder::new_io_uring(4).build_with_reactor(reactor);
+    if rt.backend_kind() != BackendKind::IoUring || rt.flavor() != RuntimeFlavor::IoUring {
+        println!("  FAIL: got {}, expected IoUringReactor", rt.backend_kind().name());
         return false;
     }
-    println!("  auto-selected backend = {}", rt.backend_kind().name());
+    println!("  pluggable backend = {}", rt.backend_kind().name());
 
     rt.block_on_with(|h| async move {
         // 1. 16x concurrent IORING_OP_NOP completions
@@ -189,14 +198,101 @@ fn test_uring_live() -> bool {
             println!("  FAIL: TCP OwnedRead/OwnedWrite over IoUringReactor");
             return false;
         }
-        println!("  [4/4] TCP loopback OwnedRead/OwnedWrite (8x IORING_OP_SEND/RECV) PASS");
+        println!("  [4/5] TCP loopback OwnedRead/OwnedWrite (8x IORING_OP_SEND/RECV) PASS");
+
+        // 5. Native IORING_OP_ACCEPT (opcode 13) + 200-conn O(1) fd slot table stress!
+        let lfd_rc = linux::socket(2, 1 | 0x800 | 0x8_0000, 0);
+        if lfd_rc < 0 { return false; }
+        let lfd = lfd_rc as u32;
+        let one = [1u8, 0, 0, 0];
+        let _ = linux::setsockopt_reuseaddr(lfd, 1, 2, Some(&one), 4);
+        let sa = [2u8, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        if linux::bind(lfd, Some(&sa), 16) < 0 || linux::listen(lfd, 128) < 0 {
+            let _ = unsafe { linux::close(lfd) };
+            return false;
+        }
+        let mut ab = [0u8; 128];
+        let mut al = [128u8, 0, 0, 0];
+        if linux::getsockname(lfd, &mut ab, &mut al) < 0 {
+            let _ = unsafe { linux::close(lfd) };
+            return false;
+        }
+        let port = u16::from_be_bytes([ab[2], ab[3]]);
+        let acc_hr = h.reactor.clone();
+        let acc_task = h.spawn(async move {
+            let (cfd, _) = UringOpFuture::accept(acc_hr.clone(), lfd).await;
+            if cfd < 0 { return false; }
+            let fd = cfd as u32;
+            let (rn, rbuf) = UringOpFuture::read(acc_hr.clone(), fd, OwnedBuf::zeroed(13)).await;
+            let ok = rn == 13 && rbuf.as_slice() == b"uring-accept!";
+            let (wn, _) = UringOpFuture::write(acc_hr, fd, OwnedBuf::from_slice(b"accepted-ok!!")).await;
+            let _ = unsafe { linux::close(fd) };
+            ok && wn == 13
+        });
+        let Ok(mut ac) = h.tcp_connect(SocketAddrV4::localhost(port)).await else {
+            let _ = unsafe { linux::close(lfd) };
+            return false;
+        };
+        if write_all(&pin mut ac, b"uring-accept!").await.is_err() {
+            let _ = unsafe { linux::close(lfd) };
+            return false;
+        }
+        let mut reply = [0u8; 13];
+        if read_exact(&pin mut ac, &mut reply).await.is_err() {
+            let _ = unsafe { linux::close(lfd) };
+            return false;
+        }
+        let acc_ok = acc_task.await == Ok(true) && &reply == b"accepted-ok!!";
+        let _ = unsafe { linux::close(lfd) };
+        if !acc_ok {
+            println!("  FAIL: native IORING_OP_ACCEPT");
+            return false;
+        }
+
+        // O(1) fd slot table stress: 200 concurrent TCP echo connections on IoUringReactor!
+        let Ok(l200) = h.tcp_bind(SocketAddrV4::localhost(0)) else { return false; };
+        let Ok(a200) = l200.local_addr() else { return false; };
+        let h_srv = h.clone();
+        let srv200 = h.spawn(async move {
+            let mut n: usize = 0;
+            while n < 200 {
+                let Ok((mut s, _)) = l200.accept().await else { return false; };
+                let _ = h_srv.spawn(async move {
+                    let mut b = [0u8; 8];
+                    if read_exact(&pin mut s, &mut b).await.is_ok() { let _ = write_all(&pin mut s, &b).await; }
+                });
+                n += 1;
+            }
+            true
+        });
+        let mut c200 = Vec::new();
+        let mut ci: usize = 0;
+        while ci < 200 {
+            let hc = h.clone();
+            c200.push(h.spawn(async move {
+                let Ok(mut s) = hc.tcp_connect(a200).await else { return false; };
+                if write_all(&pin mut s, b"uring200").await.is_err() { return false; }
+                let mut b = [0u8; 8];
+                if read_exact(&pin mut s, &mut b).await.is_err() { return false; }
+                &b == b"uring200"
+            }));
+            ci += 1;
+        }
+        let mut pass200: usize = 0;
+        for jh in c200 { if jh.await == Ok(true) { pass200 += 1; } }
+        let s200_ok = srv200.await == Ok(true);
+        if pass200 != 200 || !s200_ok {
+            println!("  FAIL: IoUring 200-conn stress pass={pass200}/200 srv={s200_ok}");
+            return false;
+        }
+        println!("  [5/5] native IORING_OP_ACCEPT (opcode 13) + 200-conn O(1) fd table PASS");
         true
     })
 }
 
 #[partial] #[unconfined]
 fn test_fallback() -> bool {
-    let u_err = Reactor::new_io_uring().is_err();
+    let u_err = start_io_uring_reactor().is_err();
     let Ok(r) = Reactor::new() else {
         println!("  FAIL: Reactor::new() fallback failed");
         return false;

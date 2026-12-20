@@ -17,7 +17,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CRATES = ["core", "sync", "executor", "sim", "uring", "reactor", "net", "rattle_async"]
+CRATES = ["core", "sync", "channels", "metrics", "executor", "sim", "sim_net", "io", "reactor", "net", "fs", "rattle_async", "uring"]
 MAX_CRATE_LOC = 1000
 BANNED_RT_TOKENS = [
     "Pin::new_unchecked",
@@ -50,7 +50,9 @@ def check_manifests() -> str:
             assert data["package"]["version"] == version, f"{rel} version mismatch"
         elif rel.endswith("maraca.toml"):
             assert data["seed"]["version"] == version, f"{rel} version mismatch"
-    print(f"[ci] PASS: {len(manifests)} TOML manifests valid (version={version})")
+    assert (ROOT / "rattlebell.json").exists(), "missing rattlebell.json"
+    assert (ROOT / "snekpm.toml").exists(), "missing snekpm.toml"
+    print(f"[ci] PASS: {len(manifests)} TOML manifests + rattlebell.json + snekpm.toml valid (version={version})")
     return version
 
 

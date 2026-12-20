@@ -1,0 +1,217 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Standalone `#![total]` AnTT verification target for `v0.4.0` runtime scheduling laws (`RA-039`):
+//!   1. LIFO slot + fairness cap (`lifo_step`): consecutive LIFO polls strictly NEVER exceed
+//!      `MAX_LIFO_POLLS = 3` (proving zero FIFO queue starvation under hot ping-pong handoffs).
+//!   2. Half-steal batch conservation (`steal_half`): stealing `ceil(victim_len / 2)` tasks preserves
+//!      exact task count (`victim_after + stolen == victim_before`), never steals from an empty queue,
+//!      and never overflows the thief's bounded local ring (`thief_after <= cap`).
+//!   3. Bounded blocking pool accounting (`blocking_acquire` / `blocking_release`): active threads
+//!      never exceed `max_threads` and pending jobs drain cleanly without underflow.
+//!   4. Cooperative poll budget termination (`coop_consume`): hot tasks MUST yield within `<= 128`
+//!      polls (`remaining == 0 -> must_yield == 1`).
+
+#![total]
+
+const MAX_LIFO_POLLS: u32 = 3;
+const COOP_BUDGET_LIMIT: u32 = 128;
+
+struct LifoState {
+    has_lifo: u8,
+    streak: u32,
+}
+
+struct LifoDecision {
+    next: LifoState,
+    use_lifo: u8,
+}
+
+fn lifo_step(s: LifoState, fifo_nonempty: u8) -> LifoDecision
+    requires valid { (s.has_lifo ≤ 1) × (s.streak ≤ 3) × (fifo_nonempty ≤ 1) }
+    ensures closed { (result.next.has_lifo ≤ 1) × (result.next.streak ≤ 3) × (result.use_lifo ≤ 1) }
+    ensures never_starves_fifo {
+        (s.streak ≡ 3) × (fifo_nonempty ≡ 1)
+            → (result.use_lifo ≡ 0) × (result.next.streak ≡ 0)
+    }
+    ensures takes_lifo_under_cap {
+        (s.has_lifo ≡ 1) × (s.streak < 3)
+            → (result.use_lifo ≡ 1) × (result.next.has_lifo ≡ 0) × (result.next.streak ≡ s.streak + 1)
+    }
+    ensures empty_lifo_resets {
+        (s.has_lifo ≡ 0)
+            → (result.use_lifo ≡ 0) × (result.next.has_lifo ≡ 0) × (result.next.streak ≡ 0)
+    }
+{
+    let LifoState { has_lifo, streak } = s;
+    if has_lifo == 1 && (streak < MAX_LIFO_POLLS || fifo_nonempty == 0) {
+        let next_streak = if streak < MAX_LIFO_POLLS { streak + 1 } else { MAX_LIFO_POLLS };
+        LifoDecision {
+            next: LifoState { has_lifo: 0, streak: next_streak },
+            use_lifo: 1,
+        }
+    } else {
+        LifoDecision {
+            next: LifoState { has_lifo, streak: 0 },
+            use_lifo: 0,
+        }
+    }
+}
+
+struct StealBatch {
+    victim_after: u32,
+    thief_after: u32,
+    stolen: u32,
+}
+
+fn steal_half(victim_len: u32, thief_len: u32, cap: u32) -> StealBatch
+    requires valid {
+        (cap > 0) × (cap ≤ 1024) × (victim_len ≤ cap) × (thief_len ≤ cap)
+    }
+    ensures conservation {
+        (result.victim_after + result.stolen ≡ victim_len)
+            × (result.thief_after ≡ thief_len + result.stolen)
+            × (result.thief_after ≤ cap)
+            × (result.victim_after ≤ cap)
+    }
+    ensures empty_victim_no_steal {
+        (victim_len ≡ 0) → (result.stolen ≡ 0) × (result.victim_after ≡ 0) × (result.thief_after ≡ thief_len)
+    }
+    ensures positive_steal_when_possible {
+        (victim_len > 0) × (thief_len < cap) → (result.stolen > 0)
+    }
+    ensures exact_half_when_room {
+        (victim_len > 0) × ((victim_len + 1) / 2 ≤ cap - thief_len)
+            → (result.stolen ≡ (victim_len + 1) / 2)
+    }
+{
+    if victim_len == 0 || thief_len >= cap {
+        StealBatch { victim_after: victim_len, thief_after: thief_len, stolen: 0 }
+    } else {
+        let want = (victim_len + 1) / 2;
+        let room = cap - thief_len;
+        let stolen = if want <= room { want } else { room };
+        StealBatch {
+            victim_after: victim_len - stolen,
+            thief_after: thief_len + stolen,
+            stolen,
+        }
+    }
+}
+
+struct BlockingPoolModel {
+    active: u32,
+    queued: u32,
+    max_threads: u32,
+}
+
+struct BlockingStep {
+    next: BlockingPoolModel,
+    spawned: u8,
+}
+
+fn blocking_submit(m: BlockingPoolModel) -> BlockingStep
+    requires valid {
+        (m.max_threads > 0) × (m.max_threads ≤ 512)
+            × (m.active ≤ m.max_threads) × (m.queued < 1000000)
+    }
+    ensures inv {
+        (result.next.max_threads ≡ m.max_threads)
+            × (result.next.active ≤ result.next.max_threads)
+            × (result.spawned ≤ 1)
+    }
+    ensures runs_when_room {
+        (m.active < m.max_threads)
+            → (result.spawned ≡ 1) × (result.next.active ≡ m.active + 1) × (result.next.queued ≡ m.queued)
+    }
+    ensures queues_when_full {
+        (m.active ≡ m.max_threads)
+            → (result.spawned ≡ 0) × (result.next.active ≡ m.active) × (result.next.queued ≡ m.queued + 1)
+    }
+{
+    let BlockingPoolModel { active, queued, max_threads } = m;
+    if active < max_threads {
+        BlockingStep {
+            next: BlockingPoolModel { active: active + 1, queued, max_threads },
+            spawned: 1,
+        }
+    } else {
+        BlockingStep {
+            next: BlockingPoolModel { active, queued: queued + 1, max_threads },
+            spawned: 0,
+        }
+    }
+}
+
+fn blocking_finish(m: BlockingPoolModel) -> BlockingPoolModel
+    requires valid {
+        (m.max_threads > 0) × (m.max_threads ≤ 512)
+            × (m.active > 0) × (m.active ≤ m.max_threads)
+    }
+    ensures inv {
+        (result.max_threads ≡ m.max_threads)
+            × (result.active ≤ result.max_threads)
+    }
+    ensures drains_queue {
+        (m.queued > 0) → (result.active ≡ m.active) × (result.queued + 1 ≡ m.queued)
+    }
+    ensures idles_when_empty {
+        (m.queued ≡ 0) → (result.active + 1 ≡ m.active) × (result.queued ≡ 0)
+    }
+{
+    let BlockingPoolModel { active, queued, max_threads } = m;
+    if queued > 0 {
+        BlockingPoolModel { active, queued: queued - 1, max_threads }
+    } else {
+        BlockingPoolModel { active: active - 1, queued: 0, max_threads }
+    }
+}
+
+struct CoopStep {
+    remaining: u32,
+    must_yield: u8,
+}
+
+fn coop_consume(remaining: u32) -> CoopStep
+    requires valid { remaining ≤ 128 }
+    ensures closed { (result.remaining ≤ 128) × (result.must_yield ≤ 1) }
+    ensures yields_at_zero { (remaining ≡ 0) → (result.must_yield ≡ 1) × (result.remaining ≡ 0) }
+    ensures decrements_positive { (remaining > 0) → (result.must_yield ≡ 0) × (result.remaining + 1 ≡ remaining) }
+{
+    if remaining == 0 {
+        CoopStep { remaining: 0, must_yield: 1 }
+    } else {
+        CoopStep { remaining: remaining - 1, must_yield: 0 }
+    }
+}
+
+fn main() -> u8
+    ensures ok { result ≡ 0 }
+{
+    let LifoDecision { next: l1, use_lifo: u1 } = lifo_step(LifoState { has_lifo: 1, streak: 2 }, 1);
+    let LifoState { has_lifo: _, streak: st1 } = l1;
+    let LifoDecision { next: l2, use_lifo: u2 } = lifo_step(LifoState { has_lifo: 1, streak: st1 }, 1);
+    let LifoState { has_lifo: _, streak: st2 } = l2;
+
+    let StealBatch { victim_after: va, thief_after: ta, stolen: sb } = steal_half(5, 1, 8);
+
+    let b0 = BlockingPoolModel { active: 0, queued: 0, max_threads: 1 };
+    let BlockingStep { next: b1, spawned: sp1 } = blocking_submit(b0);
+    let BlockingStep { next: b2, spawned: sp2 } = blocking_submit(b1);
+    let b3 = blocking_finish(b2);
+    let b4 = blocking_finish(b3);
+    let BlockingPoolModel { active: end_a, queued: end_q, max_threads: _ } = b4;
+
+    let CoopStep { remaining: c1, must_yield: y1 } = coop_consume(1);
+    let CoopStep { remaining: c2, must_yield: y2 } = coop_consume(c1);
+
+    if u1 == 1 && st1 == 3 && u2 == 0 && st2 == 0
+        && sb == 3 && va == 2 && ta == 4
+        && sp1 == 1 && sp2 == 0 && end_a == 0 && end_q == 0
+        && c1 == 0 && y1 == 0 && c2 == 0 && y2 == 1
+    {
+        0
+    } else {
+        1
+    }
+}
