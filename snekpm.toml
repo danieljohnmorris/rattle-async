@@ -1,0 +1,13 @@
+[package]
+name = "rattle_async"
+version = "0.4.0"
+edition = "2026"
+license = "Apache-2.0"
+repository = "https://github.com/danieljohnmorris/rattle-async"
+description = "Tokio-parity, pure-Rattle, AnTT-verified async runtime supporting arm64-macos, aarch64-linux, and x86_64-linux."
+
+[audit]
+allow-axioms = []
+allow-foreign = []
+allow-unproved = []
+allow-unknown = []

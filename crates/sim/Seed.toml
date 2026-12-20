@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_sim"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2026"
 kind = "lib"
 description = "Deterministic virtual-clock async simulator (SimRuntime) with seeded scheduling and instant timer jumps."
@@ -12,6 +12,6 @@ keywords = ["async", "simulation", "testing", "deterministic"]
 rattle = "0.1.0"
 
 [dependencies]
-rattle_async_core = "^0.3.0"
-rattle_async_sync = "^0.3.0"
-rattle_async_executor = "^0.3.0"
+rattle_async_core = "^0.4.0"
+rattle_async_sync = "^0.4.0"
+rattle_async_executor = "^0.4.0"

@@ -1,21 +1,25 @@
 [seed]
 name = "rattle_async"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2026"
 kind = "lib"
-description = "Tokio-familiar, pure-Rattle, AnTT-verified, cross-platform async runtime umbrella."
+description = "6-mode, Tokio-surpassing, pure-Rattle, AnTT-verified async runtime: CurrentThread/LocalSet/MultiThread(LIFO+half-steal)/ThreadPerCore(SO_REUSEPORT)/IoUring/SimCluster, built-in RuntimeMetrics+TaskDump, 6 proved AnTT kernels."
 license = "Apache-2.0"
 repository = "https://github.com/danieljohnmorris/rattle-async"
-keywords = ["async", "runtime", "antt", "verified", "networking", "arm64", "sim"]
+keywords = ["async", "runtime", "tokio", "antt", "verified", "networking", "arm64", "sim"]
 
 [toolchain]
 rattle = "0.1.0"
 
 [dependencies]
-rattle_async_core = "^0.3.0"
-rattle_async_sync = "^0.3.0"
-rattle_async_executor = "^0.3.0"
-rattle_async_sim = "^0.3.0"
-rattle_async_uring = "^0.3.0"
-rattle_async_reactor = "^0.3.0"
-rattle_async_net = "^0.3.0"
+rattle_async_core = "^0.4.0"
+rattle_async_sync = "^0.4.0"
+rattle_async_channels = "^0.4.0"
+rattle_async_metrics = "^0.4.0"
+rattle_async_executor = "^0.4.0"
+rattle_async_sim = "^0.4.0"
+rattle_async_sim_net = "^0.4.0"
+rattle_async_io = "^0.4.0"
+rattle_async_reactor = "^0.4.0"
+rattle_async_net = "^0.4.0"
+rattle_async_fs = "^0.4.0"

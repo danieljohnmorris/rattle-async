@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_uring"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2026"
 kind = "lib"
 description = "Pure-Rattle Linux io_uring completion & readiness reactor with AnTT-proved SQ/CQ ring and cancelled-in-flight buffer ownership."
@@ -12,4 +12,5 @@ keywords = ["async", "io_uring", "linux", "reactor", "antt", "arm64"]
 rattle = "0.1.0"
 
 [dependencies]
-rattle_async_core = "^0.3.0"
+rattle_async_core = "^0.4.0"
+rattle_async_reactor = "^0.4.0"

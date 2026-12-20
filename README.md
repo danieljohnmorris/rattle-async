@@ -2,17 +2,17 @@
 
 # rattle-async
 
-**A formally verified, Tokio-familiar, cross-platform async runtime and core for [Rattle](https://github.com/anthropics/rattle).**
+**A 6-mode, formally verified, Tokio-surpassing pure-Rattle async runtime and core for [Rattle](https://github.com/anthropics/rattle).**
 
-Zero C dependencies · Pure-Rattle Linux `io_uring` + Darwin `kqueue` · Zero `unsafe` pinning · Static-PIE binaries down to 79 KB.
+Zero C dependencies · 6 Execution Modes · 6 Proved AnTT Kernels (`0 axioms`, `18/18` neg tests) · `12/12` `maraca.dev` Verified · Static-PIE binaries down to 79 KB.
 
-[![Release v0.3.0](https://img.shields.io/badge/release-v0.3.0-0d9488?style=flat-square)](https://github.com/danieljohnmorris/rattle-async/releases/tag/v0.3.0)
-[![maraca.dev](https://img.shields.io/badge/maraca.dev-7%2F7%20verified%20(v0.2.0)-0891b2?style=flat-square)](https://maraca.dev)
+[![Release v0.4.0](https://img.shields.io/badge/release-v0.4.0-0d9488?style=flat-square)](https://github.com/danieljohnmorris/rattle-async/releases/tag/v0.4.0)
+[![maraca.dev](https://img.shields.io/badge/maraca.dev-12%2F12%20verified%20(v0.4.0)-0891b2?style=flat-square)](https://maraca.dev)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-2563eb?style=flat-square)](LICENSE)
-[![AnTT Verified](https://img.shields.io/badge/AnTT%203%20kernels-0%20axioms%20%C2%B7%200%20holes%20%C2%B7%209%20neg%20tests-0f766e?style=flat-square)](#what-is-formally-proved)
-[![Targets](https://img.shields.io/badge/targets-arm64--macos%20(kqueue)%20%7C%20aarch64--linux%20(io__uring)%20%7C%20x86__64--linux-f97316?style=flat-square)](#verified-gate-results-v030)
+[![AnTT Verified](https://img.shields.io/badge/AnTT%206%20kernels-18%2F18%20verdicts%20%C2%B7%200%20axioms%20%C2%B7%2018%20neg%20tests-0f766e?style=flat-square)](#what-is-formally-proved)
+[![Targets](https://img.shields.io/badge/targets-arm64--macos%20(kqueue)%20%7C%20aarch64--linux%20(io__uring)%20%7C%20x86__64--linux-f97316?style=flat-square)](#verified-gate-results-v040)
 
-[Overview](#overview) ·
+[6 Modes](#six-runtime-modes-under-one-builder) ·
 [Quickstart](#quickstart) ·
 [Formal Proofs](#what-is-formally-proved) ·
 [Why Not Tokio 1:1?](#designed-for-rattle-not-just-ported-from-rust) ·
@@ -23,158 +23,140 @@ Zero C dependencies · Pure-Rattle Linux `io_uring` + Darwin `kqueue` · Zero `u
 
 <br/>
 
-<img src="docs/assets/banner.svg" alt="rattle-async v0.3.0 layered architecture" width="920"/>
+<img src="docs/assets/banner.svg" alt="rattle-async v0.4.0 6-mode architecture" width="940"/>
 
 </div>
 
 ---
 
-## Overview
+## Six Runtime Modes Under One `RuntimeBuilder`
 
-`rattle-async` is a pure-Rattle async runtime and shared ecosystem core built around Rattle's unique strengths: native `pin` fields, linear types, 1-word `core::task::Task` wakers, leveled mutexes, and machine-checked AnTT proofs.
+Tokio gives you 2 runtime flavors (`CurrentThread` + `MultiThread`) and leaves share-nothing (`glommio`/`monoio`), completion `io_uring` (`tokio-uring`), distributed fault simulation (`turmoil`), and task inspection (`tokio-console`) to 4 separate incompatible ecosystems. **`rattle-async v0.4.0`** unifies **all 6 execution modes + built-in live telemetry** in pure Rattle with zero C dependencies:
 
-* **Pure-Rattle Native Linux `io_uring` Backend (`v0.3.0`):** Paired with upstream compiler PR [`xymoxy/rattle#5`](https://github.com/xymoxy/rattle/pull/5) (`io_uring_setup`, `io_uring_enter`, `io_uring_register`, `mmap_fd`, `munmap_raw`), [`rattle_async_uring`](crates/uring) drives Linux 5.4+/6.12 `io_uring` rings with **zero C code and zero `liburing`** — supporting multishot `IORING_POLL_ADD_MULTI`, `IORING_OP_TIMEOUT`, direct `IORING_OP_READ`/`IORING_OP_WRITE`/`IORING_OP_NOP`, and true completion-based TCP `OwnedRead`/`OwnedWrite` via `IORING_OP_RECV`/`IORING_OP_SEND`. Automatically falls back to `EpollReactor` under restricted Docker seccomp or stock compilers.
-* **Three Formally Verified AnTT Kernels (`v0.3.0`):** Pure `#![total]` protocol kernels for **`core`** (6-state task lifecycle, FIFO ring, timer wheel), **`sync`** (`oneshot`, bounded `mpsc`, `Semaphore`, `Notify`), and **`uring`** (SQ/CQ ring bounds + 4-state `InflightOp` cancelled-in-flight zero-UAF DMA ownership) all pass `rattle theorem` + `rattle verdict` with **0 axioms and 0 holes** across all 3 targets — guarded by **9/9 automated negative mutation tests**.
-* **Native O(1) `KqueueReactor` on Apple Silicon (`v0.2.0`+):** Paired with upstream PR [`xymoxy/rattle#4`](https://github.com/xymoxy/rattle/pull/4), `Reactor::new()` selects `KqueueReactor` on upgraded `arm64-macos` (**4.4× faster median HTTP/1.1 throughput** vs `PollReactor`: `7,111` vs `1,600 req/s`) with automatic `PollReactor` fallback.
-* **Live & Server-Verified on [`maraca.dev`](https://maraca.dev):** All 7 `v0.2.0` crates (`rattle_async_core`, `rattle_async_sync`, `rattle_async_executor`, `rattle_async_sim`, `rattle_async_reactor`, `rattle_async_net`, `rattle_async`) are published live and **server-side AnTT-verified (`VERIFIED: yes`)** on `maraca.dev` (`maraca search rattle_async`).
-* **Tokio-Familiar Ergonomics + `SimRuntime`:** `Runtime`, `Handle`, `block_on`, `spawn`, `spawn_blocking`, `join!`, `select!`, `oneshot`, bounded `mpsc` (**up to 2.63M msg/s**), `Notify`, `Semaphore`, `AsyncTcp*`, `AsyncUdp*`, `OwnedRead`/`OwnedWrite`, `sleep_ms`, `timeout_ms`, and deterministic virtual-clock **`SimRuntime`** (**up to 76,923×** virtual-time speedup).
-* **True 3-Target Native & Static-PIE Binaries:** Native Mach-O on Apple Silicon **`arm64-macos`** (`codesign`-verified), zero-libc `FROM scratch` static-PIE **`aarch64-linux`** (**0 ARMv8.1 LSE opcodes** — Raspberry Pi Zero 2 W / Cortex-A53 safe), and static-PIE **`x86_64-linux`** ELF64 — with zero C code and zero external linkers.
+| # | Mode (`RuntimeFlavor`) | Entry Point | What It Delivers |
+|---|---|---|---|
+| **1** | **`CurrentThread`** | `RuntimeBuilder::new_current_thread().build_local()` | Zero-overhead single-thread event loop (`!Send` allowed, **12.5M msg/s** MPSC at `-O3`) |
+| **2** | **`Local` / `LocalSet`** | `LocalSet::new()` / `RuntimeBuilder::new_local()` | Dedicated `!Send` task sets runnable standalone or alongside `MultiThread` |
+| **3** | **`MultiThread`** | `RuntimeBuilder::new_multi_thread().worker_threads(4).lifo_slot(true).build()` | Work-stealing scheduler with **LIFO slot (`MAX_LIFO_POLLS = 3` cap)**, **batch half-stealing**, bounded `max_blocking_threads` gate, `block_in_place`, `coop` budget (`128`), `unconstrained`, **`JoinSet`**, plus built-in **`RuntimeMetrics` & `dump_tasks()`** |
+| **4** | **`ThreadPerCore`** | `RuntimeBuilder::new_thread_per_core(4).run(\|cid, h\| ...)` | Share-nothing N independent `LocalRuntime` + per-core `Reactor` + **`SO_REUSEPORT`** kernel load-balancing — **zero cross-core locks**, up to **56.9 MiB/s** (`6.7×` over shared-pool) |
+| **5** | **`IoUring`** | `RuntimeBuilder::new_io_uring(4).build_with_reactor(start_io_uring_reactor()?)` | Pure-Rattle Linux 5.4+/6.12 `io_uring` (zero C, **O(1) fd slot table**, **`IORING_OP_ACCEPT`**, `READ`/`WRITE`/`SEND`/`RECV`/`NOP`/`POLL_ADD_MULTI`/`TIMEOUT`) via [`xymoxy/rattle#5`](https://github.com/xymoxy/rattle/pull/5) with automatic `Epoll`/`Kqueue`/`Poll` fallback |
+| **6** | **`SimCluster`** | `RuntimeBuilder::new_sim_cluster(seed).build_sim_cluster()` | Built-in FoundationDB / Turmoil deterministic multi-host virtual TCP network: latency jitter, packet drops/retransmits, `partition`/`heal`, `crash_host`/`restart_host`, and **bit-for-bit identical `trace_hash`** replay in `< 5 ms` wall time (**200k RPC/s** at `-O3`) |
+
+### Full Tokio-Parity Feature Surface
+- **Sync & Channels:** `oneshot`, bounded & unbounded `mpsc`, `broadcast` (exact `Lagged(n)`), `watch`, `Notify`, `Semaphore`, `AsyncMutex`, `AsyncRwLock`, `Barrier`, hierarchical `CancellationToken`, `TaskTracker`.
+- **Buffered I/O & Framing:** Zero-`unsafe` `BufReader<R>`, `read_until`, `read_line_bytes`, `BufWriter<W>`, `flush`, `io::copy`, `io::copy_bidirectional`, `LengthDelimitedCodec`, plus `OwnedRead`/`OwnedWrite` completion I/O.
+- **Networking, DNS, FS & Signals:** IPv4 & IPv6 TCP (`into_split`, `set_nodelay`, `set_keepalive`, `peer_addr`, `bind_reuseport`), UDP, Unix domain sockets, pure-Rattle RFC-1035 async DNS (`lookup_host_v4`), async `fs` (`read_file`, `write_file`, `remove_file`), `Interval` (`Burst`/`Delay`/`Skip`), `SignalHandle`/`ctrl_c`, and O(1) generational `Slab<T>`.
+- **Built-in Observability (No External Daemon):** Lock-free `rt.metrics().snapshot()` (spawned, completed, polls, LIFO hits, steals, parks, worker queue depths, latency buckets) + `h.spawn_named("http-worker", ...)` + `rt.dump_tasks()` / `rt.format_task_dump()`.
 
 ---
 
 ## Quickstart
 
-### 1. Async TCP Echo Server (`Runtime::new_multi_thread`)
+### 1. Unified `RuntimeBuilder`, Named Tasks & Built-in `RuntimeMetrics` / `TaskDump`
 
 ```rattle
 use rattle_async::io::{read, write_all};
 use rattle_async::net::SocketAddrV4;
-use rattle_async::Runtime;
+use rattle_async::RuntimeBuilder;
 
 #[partial]
 #[unconfined]
 fn main() -> u8 {
-    // Auto-selects IoUringReactor (Linux 5.4+) -> EpollReactor (Linux) -> KqueueReactor (macOS) -> PollReactor
-    let Ok(rt) = Runtime::new_multi_thread(4) else { return 1; };
+    let Ok(rt) = RuntimeBuilder::new_multi_thread()
+        .worker_threads(4)
+        .max_blocking_threads(64)
+        .lifo_slot(true)
+        .enable_metrics(true)
+        .build() else { return 1; };
 
     rt.block_on_with(|h| async move {
         let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(8080)) else { return 1; };
-
-        loop {
-            let Ok((mut socket, _peer)) = listener.accept().await else { break; };
-
-            let _ = h.spawn(async move {
-                let mut buf = [0u8; 1024];
-                loop {
-                    match read(&pin mut socket, &mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            if write_all(&pin mut socket, &buf[..n]).await.is_err() {
-                                break;
-                            }
-                        }
+        let _ = h.spawn_named("accept-loop", async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break; };
+                let _ = h.spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    while let Ok(n) = read(&pin mut sock, &mut buf).await {
+                        if n == 0 || write_all(&pin mut sock, &buf[..n]).await.is_err() { break; }
                     }
-                }
-            });
-        }
+                });
+            }
+        });
+        println!("{}", h.format_task_dump());
+        let snap = h.metrics().snapshot();
+        println!("workers={} spawned={} lifo={} steals={}", snap.num_workers, snap.spawned_total, snap.lifo_hits_total, snap.steals_total);
         0
     })
 }
 ```
 
-### 2. Three Execution Modes & Completion I/O
+### 2. Share-Nothing `ThreadPerCore` (`SO_REUSEPORT`) & Deterministic `SimCluster` Fault Testing
 
 <table>
 <tr>
-<th>Zero-TLS One-Liner (<code>block_on</code>)</th>
-<th>Completion I/O (<code>IORING_OP_SEND</code>/<code>RECV</code>)</th>
-<th>Deterministic Simulation (<code>SimRuntime</code>)</th>
+<th>Mode 4: <code>ThreadPerCore</code> (<code>SO_REUSEPORT</code>)</th>
+<th>Mode 6: <code>SimCluster</code> (Partition + Crash + Replay)</th>
 </tr>
 <tr>
 <td>
 
 ```rattle
-let sum = rattle_async::block_on(async {
-    let (a, b) = rattle_async::join!(
-        async { 20u32 },
-        async { 22u32 },
-    );
-    a + b
+// 4 OS threads, each owning its own !Send LocalRuntime
+// + dedicated Reactor + kernel SO_REUSEPORT (0 cross-core locks!)
+RuntimeBuilder::new_thread_per_core(4).run(|_core, h| async move {
+    let Ok(l) = h.tcp_bind_reuseport(SocketAddrV4::localhost(8080)) else { return; };
+    while let Ok((mut s, _)) = l.accept().await {
+        let _ = h.spawn(async move {
+            let mut b = [0u8; 1024];
+            if let Ok(n) = read(&pin mut s, &mut b).await {
+                let _ = write_all(&pin mut s, &b[..n]).await;
+            }
+        });
+    }
 });
-assert!(sum == 42);
 ```
 
 </td>
 <td>
 
 ```rattle
-use rattle_async::io::{OwnedBuf, owned_read, owned_write};
-
-let buf = OwnedBuf::from_slice(b"ok");
-let (wres, buf) = owned_write(&pin mut sock, buf).await;
-assert!(wres.is_ok());
-let (rres, reply) = owned_read(&pin mut sock, buf).await;
-assert!(rres == Ok(2) && reply.as_slice() == b"ok");
-```
-
-</td>
-<td>
-
-```rattle
-let sim = SimRuntime::new(42); // fixed seed
-let expired = sim.block_on_with(|h| async move {
-    // 5s timeout vs 25s sleep -> runs in <1ms!
-    h.timeout_ms(5_000, h.sleep_ms(25_000))
-        .await == Err(SimElapsed)
+let cluster = RuntimeBuilder::new_sim_cluster(0xdead_beef).build_sim_cluster();
+cluster.block_on_with(|c| async move {
+    c.add_host("node-a"); c.add_host("node-b");
+    c.set_latency_ms(3, 12); c.set_drop_rate_pct(25);
+    c.partition("node-a", "node-b");
+    // heal after 60 ms virtual time -> runs in < 1 ms wall time!
+    let c2 = c.clone();
+    let _ = c.sim().spawn(async move {
+        c2.sim().sleep_ms(60).await;
+        c2.heal("node-a", "node-b");
+    });
+    // ... SimTcpListener / SimTcpStream (AsyncRead + AsyncWrite) ...
 });
-assert!(expired && sim.now_ms() == 5_000);
+// Same seed => bit-for-bit identical cluster.stats().trace_hash!
 ```
 
 </td>
 </tr>
 </table>
 
-Runnable examples, tests & benchmarks:
-- [`crates/uring/tests/test_uring.rt`](crates/uring/tests/test_uring.rt) — Live `IORING_OP_NOP`, pipe `IORING_OP_WRITE`/`READ`, cancelled-in-flight zero-UAF DMA test, TCP `IORING_OP_SEND`/`RECV`, and automatic seccomp/macOS fallback verification.
-- [`examples/tcp_echo`](examples/tcp_echo/src/main.rt) — 48 concurrent async TCP clients, 192 frames byte-for-byte + timeout cancellation + graceful `Notify` shutdown.
-- [`examples/http_server`](examples/http_server/src/main.rt) — Concurrent HTTP/1.1 server (`GET /health`, `POST /echo`, `404`) + graceful shutdown via `select!`.
-- [`examples/sim_deterministic`](examples/sim_deterministic/src/main.rt) — Multi-seed deterministic replay of 8 actors spanning 120,000 ms virtual time in 1 ms wall time.
-- [`benches/async_bench`](benches/async_bench/src/main.rt) — Reproducible MPSC, `SimRuntime`, TCP echo, and HTTP/1.1 head-to-head `IoUring` vs `Epoll` vs `Kqueue` vs `Poll` benchmark suite ([full results in `docs/benchmarks.md`](docs/benchmarks.md)).
-
 ---
 
 ## What Is Formally Proved
 
-Three `#![total]` protocol kernels — [`verify_core.rt`](crates/core/tests/verify_core.rt), [`verify_sync.rt`](crates/sync/tests/verify_sync.rt), and [`verify_uring.rt`](crates/uring/tests/verify_uring.rt) — carry machine-checked AnTT `requires` / `ensures` contracts proved end-to-end by `rattle theorem` + `rattle verdict` with **0 axioms and 0 holes** across all 3 targets:
+Six `#![total]` protocol kernels pass `rattle theorem` + `rattle verdict` with **0 axioms and 0 holes** across **all 3 targets** (`18/18` verdicts), guarded by **18/18 automated negative mutation tests** (`scripts/prove.py --suite all --negative`) proving every mutated invariant is rejected with zero binary emitted:
 
-```rattle
-// crates/uring: proves dropping an in-flight io_uring op NEVER frees DMA buffer before CQE arrives
-fn op_on_drop(state: u8) -> OpStep
-    requires valid { state ≤ 3 }
-    ensures closed            { (result.next ≤ 3) × (result.action ≤ 2) }
-    ensures no_uaf_inflight   { state ≡ 1 → (result.next ≡ 3) × (result.action ≡ 0) }
-    ensures free_when_done    { state ≡ 2 → (result.next ≡ 0) × (result.action ≡ 2) }
-{ ... }
-
-fn op_on_cqe(state: u8) -> OpStep
-    requires valid { state ≤ 3 }
-    ensures deliver_active          { state ≡ 1 → (result.next ≡ 2) × (result.action ≡ 1) }
-    ensures deferred_free_cancelled { state ≡ 3 → (result.next ≡ 0) × (result.action ≡ 2) }
-{ ... }
-```
-
-### Automated 9/9 Negative Proof Guard
-
-To guarantee contracts are never vacuous, [`scripts/prove.py --suite all --negative`](scripts/prove.py) injects 9 distinct protocol bugs across all 3 kernels and asserts AnTT rejects every broken build with **zero executable emitted**:
-
-```text
-[prove] `rattle_async_verify_core`  -> PROVED (0 axioms, 0 holes) | 3/3 mutations rejected (lost-wakeup, ring-off-by-one, deadline-underflow)
-[prove] `rattle_async_verify_sync`  -> PROVED (0 axioms, 0 holes) | 3/3 mutations rejected (oneshot-clobber, semaphore-leak, notify-epoch)
-[prove] `rattle_async_verify_uring` -> PROVED (0 axioms, 0 holes) | 3/3 mutations rejected (sq-overflow, uaf-on-cancel, cqe-lost-delivery)
-```
+| # | AnTT Kernel | Source | Proved Properties (`0 axioms`, `0 holes`) | Negative Mutations Rejected (18/18) |
+|---|---|---|---|---|
+| **1** | **`core`** | [`verify_core.rt`](crates/core/tests/verify_core.rt) | 6-state task lifecycle (single-poller exclusivity, no lost wakeups, terminal finality, safe cancel), bounded FIFO ring math, overflow-free timer wheel | `lost-wakeup-during-poll`, `ring-push-off-by-one`, `deadline-underflow-guard` |
+| **2** | **`sync`** | [`verify_sync.rt`](crates/sync/tests/verify_sync.rt) | `oneshot` single-delivery, `Semaphore` permit conservation (zero leak/underflow), `Notify` monotonic broadcast epoch | `oneshot-drop-clobbers-sent`, `semaphore-permit-leak`, `notify-broadcast-missed-epoch` |
+| **3** | **`uring`** | [`verify_uring.rt`](crates/uring/tests/verify_uring.rt) | SQ/CQ ring index wrap & bounds, 4-state `InflightOp` DMA ownership (**cancelling an in-flight op NEVER frees DMA buffer before CQE**) | `uring-sq-overflow`, `uring-uaf-on-cancel`, `uring-cqe-lost-delivery` |
+| **4** | **`scale`** | [`verify_scale.rt`](crates/executor/tests/verify_scale.rt) | Chase-Lev work-stealing deque FIFO/LIFO conservation, generational `Slab` ABA epoch monotonicity, 64-slot hashed timer wheel placement | `steal-deque-overflow`, `slab-aba-no-epoch-bump`, `wheel-wrong-rounds` |
+| **5** | **`channels`** | [`verify_channels.rt`](crates/sync/tests/verify_channels.rt) | `broadcast` exact lag arithmetic (`Lagged(n)`), `watch` monotonic version, `AsyncRwLock` reader/writer mutual exclusion | `broadcast-missed-lag`, `watch-stale-version`, `rwlock-reader-writer-race` |
+| **6** | **`laws`** | [`verify_runtime_laws.rt`](crates/executor/tests/verify_runtime_laws.rt) | **LIFO starvation cap (`<= 3` consecutive LIFO polls)**, **half-steal batch conservation**, **bounded blocking pool cap**, **coop budget termination (`<= 128`)** | `lifo-starvation-uncapped`, `steal-loses-task`, `blocking-pool-overflow` |
 
 > [!NOTE]
-> **Verification Boundary (`v0.3.0`):** All three pure `#![total]` protocol kernels (`core`, `sync`, `uring`) pass `rattle verdict` with `0 axioms`, `0 holes` across `arm64-macos`, `aarch64-linux`, and `x86_64-linux` (9/9 verdicts + 9/9 negative mutations). Additionally, all 7 `v0.2.0` crates pass full server-side AnTT verification on `maraca.dev`. The `v0.3.0` OS-facing runtime drivers (`IoUringReactor`, `EpollReactor`, `KqueueReactor`, `net`) compile with `--unproved` and are verified via deterministic simulation, live Linux 6.12 Docker `io_uring` + macOS `kqueue` suites, and static-PIE/0-LSE binary audits.
+> **Verification Boundary (`v0.4.0`):** All 6 pure `#![total]` protocol kernels pass full end-to-end `rattle theorem` + `rattle verdict` (`18/18` verdicts, `0 axioms`, `0 holes`, `18/18` negative mutations rejected, `FROM scratch` `linux/arm64` Docker exit `0`, `0` LSE). In addition, **all 12 base crates (`rattle_async_core` through `rattle_async`) pass server-side AnTT verification on [`https://maraca.dev`](https://maraca.dev) (`VERIFIED: yes`)**. OS-facing runtime test binaries (`test_six_modes`, `test_v04_tokio_parity`, `test_uring`, `async_bench`) compile with `--unproved` and are verified via live macOS `Kqueue`, Linux 6.12 `io_uring` + `SO_REUSEPORT`, `SimCluster` deterministic fault replay, and static-PIE/0-LSE binary audits.
 
 ---
 
@@ -182,44 +164,47 @@ To guarantee contracts are never vacuous, [`scripts/prove.py --suite all --negat
 
 | Tokio / Rust Pattern | Why It Hurts in Rattle | How `rattle-async` Solves It |
 |---|---|---|
-| `Pin::new_unchecked` & `pin-project` | Requires `unsafe` pointer discipline across every combinator | **Native `pin` fields** (`Waiting(pin F)`, `&pin mut self`) — **0 `unsafe`** in all combinators |
+| `Pin::new_unchecked` & `pin-project` | Requires `unsafe` pointer discipline across every combinator | **Native `pin` fields** (`Waiting(pin F)`, `&pin mut self`) — **0 `unsafe`** in all combinators & buffered I/O |
 | `RawWaker` + `Waker::from_raw` | Heap-boxes 16 B per clone and breaks `will_wake()` | **1-word `core::task::Task`** on `Arc<TaskWake>` (8 B inline, 0 alloc on clone, exact `Task::id()`) |
 | Global `thread_local!` (`tokio::spawn`) | Rattle `thread_local!` is `#[partial]` and trips prover rules | **Explicit `Handle` capability** primary API + zero-TLS `rattle_async::block_on(fut)` sugar |
 | `async fn` in traits | AnTT forbids contracts on trait `async fn` and generic `async` bounds | **`poll_*(&pin mut self)`** + `ghost` predicates + free `async fn` helpers (`read_exact`, `owned_read`) |
 | C11 `liburing` FFI driver | Introduces C build deps & FFI axioms | **Pure-Rattle `rattle_async_uring`** invoking Linux `io_uring` syscalls directly (`0` C, `0` FFI axioms) |
-| Flaky wall-clock async tests | Non-deterministic schedules hide lost-wakeup & cancel bugs | **First-class `SimRuntime`** with monotonic virtual clock and seeded replay |
+| External `turmoil` + `tokio-console` | Separate crates, separate runtimes, heavyweight gRPC daemon | **Built-in `SimCluster` fault lab + lock-free `RuntimeMetrics` & `dump_tasks()`** in the box |
 
 ---
 
 ## Workspace Crates
 
-Every crate uses plain `.rt` roots and stays strictly **`<= 1,000 LOC`** (enforced in CI via [`scripts/ci_check.py`](scripts/ci_check.py)). Ships manifests for **Bazel** ([`MODULE.bazel`](MODULE.bazel)), **`maraca.dev`** (`Seed.toml` per crate — see [`docs/packaging.md`](docs/packaging.md)), and **`shed`** (`Rattle.toml`).
+Every crate uses plain `.rt` roots and stays strictly **`<= 1,000 LOC`** (enforced in CI via [`scripts/ci_check.py`](scripts/ci_check.py)). Packaged for **`maraca.dev`** (`12/12` `VERIFIED: yes`), **`rattlebell`** ([`rattlebell.json`](rattlebell.json)), **`snekpm`** ([`snekpm.toml`](snekpm.toml)), **`shed`** ([`Rattle.toml`](Rattle.toml)), and **Bazel/`hiss`** ([`MODULE.bazel`](MODULE.bazel)).
 
-| Crate | LOC | AnTT Kernel | Description |
-|---|---|---|---|
-| [`rattle_async_core`](crates/core) | 979 / 1000 | **Proved (0 axioms)** | Zero-OS-dep shared standard: 6-state lifecycle, ring & timer wheel math, native-`pin` combinators, `AsyncRead`/`AsyncWrite`/`Stream`, `OwnedRead`/`OwnedWrite`, driver traits |
-| [`rattle_async_sync`](crates/sync) | 643 / 1000 | **Proved (0 axioms)** | `oneshot`, bounded `mpsc`, `Notify`, `Semaphore` — strict wake-outside-lock discipline |
-| [`rattle_async_executor`](crates/executor) | 991 / 1000 | — | 1-word `TaskWaker`, `CurrentThreadRuntime` (`!Send`, `run_on_threads`), `MultiThreadRuntime` (`spawn_blocking`), `JoinHandle`, `AbortHandle`, `block_on` |
-| [`rattle_async_sim`](crates/sim) | 456 / 1000 | — | Deterministic virtual-clock `SimRuntime`, `SimHandle`, `SimSleep`, `SimTimeout` |
-| [`rattle_async_uring`](crates/uring) | 599 / 1000 | **Proved (0 axioms)** | Pure-Rattle Linux `io_uring` completion & multishot readiness reactor (`IORING_OP_READ`/`WRITE`/`SEND`/`RECV`/`NOP`/`POLL_ADD_MULTI`/`TIMEOUT`) |
-| [`rattle_async_reactor`](crates/reactor) | 889 / 1000 | — | Unified cross-platform reactor: `IoUringReactor` → `EpollReactor` → `KqueueReactor` → `PollReactor` with automatic capability probing |
-| [`rattle_async_net`](crates/net) | 995 / 1000 | — | Cross-platform `AsyncTcpListener`, `AsyncTcpStream` (`AsyncRead`/`Write` + `OwnedRead`/`Write` over `io_uring`), `AsyncUdpSocket`, `OwnedMemIo`, `sleep_ms`, `timeout_ms` |
-| [`rattle_async`](crates/rattle_async) | 308 / 1000 | — | Batteries-included Tokio-familiar umbrella facade re-exporting all layers (`5,860` total LOC across 8 crates) |
+| Crate | LOC | `maraca.dev` | AnTT Kernel | Description |
+|---|---|:---:|---|---|
+| [`rattle_async_core`](crates/core) | 979 / 1000 | **`0.4.0` yes** | **Proved** | Zero-OS-dep shared standard: lifecycle, ring/wheel math, native-`pin` combinators, `AsyncRead`/`Write`, `OwnedRead`/`Write` |
+| [`rattle_async_sync`](crates/sync) | 933 / 1000 | **`0.4.0` yes** | **Proved** | `oneshot`, bounded & unbounded `mpsc`, `Notify`, `Semaphore`, `CancellationToken`, `TaskTracker` |
+| [`rattle_async_channels`](crates/channels) | 616 / 1000 | **`0.4.0` yes** | **Proved** | `broadcast` (`Lagged(n)`), `watch`, `AsyncMutex`, `AsyncRwLock`, `Barrier` |
+| [`rattle_async_metrics`](crates/metrics) | 507 / 1000 | **`0.4.0` yes** | — | Lock-free `RuntimeMetrics`, latency buckets, live `TaskDump`, `BlockingPool`, `CoopBudget`, `Unconstrained`, `block_in_place` |
+| [`rattle_async_executor`](crates/executor) | 989 / 1000 | **`0.4.0` yes** | **Proved (×2)** | `CurrentThread`, `LocalSet`, `MultiThread` (LIFO + half-steal + bounded blocking), `JoinSet`, 1-word `TaskWaker` |
+| [`rattle_async_sim`](crates/sim) | 456 / 1000 | **`0.4.0` yes** | — | Deterministic virtual-clock `SimRuntime`, `SimHandle`, `SimSleep`, `SimTimeout` |
+| [`rattle_async_sim_net`](crates/sim_net) | 666 / 1000 | **`0.4.0` yes** | — | Multi-host `SimCluster`, `SimTcpListener`, `SimTcpStream` (latency, drops, partitions, heals, crash/restart) |
+| [`rattle_async_io`](crates/io) | 449 / 1000 | **`0.4.0` yes** | — | Zero-`unsafe` `BufReader`, `BufWriter`, `read_until`, `read_line_bytes`, `copy`, `copy_bidirectional`, `LengthDelimitedCodec` |
+| [`rattle_async_reactor`](crates/reactor) | 993 / 1000 | **`0.4.0` yes** | — | O(1) `Slab`, 64-slot wheel, O(1) `EpollReactor`, `KqueueReactor`, `PollReactor`, pluggable `CustomReactorBackend` |
+| [`rattle_async_net`](crates/net) | 971 / 1000 | **`0.4.0` yes** | — | `AsyncTcpListener` (`bind_reuseport`), `AsyncTcpStream` (`into_split`, `nodelay`, `keepalive`), `AsyncUdpSocket`, `Interval` |
+| [`rattle_async_fs`](crates/fs) | 563 / 1000 | **`0.4.0` yes** | — | IPv6 TCP, Unix domain sockets, pure-Rattle RFC-1035 async DNS, async `fs`, `SignalHandle`/`ctrl_c` |
+| [`rattle_async`](crates/rattle_async) | 519 / 1000 | **`0.4.0` yes** | — | Unified 6-mode `RuntimeBuilder` + Tokio-surpassing umbrella facade |
+| [`rattle_async_uring`](crates/uring) | 747 / 1000 | _pending `#5`_ | **Proved** | Pure-Rattle Linux `io_uring` reactor: O(1) fd slot table, `IORING_OP_ACCEPT`, `READ`/`WRITE`/`SEND`/`RECV`/`NOP`/`POLL_ADD_MULTI` |
 
 ---
 
-## Verified Gate Results (`v0.3.0`)
+## Verified Gate Results (`v0.4.0`)
 
-All verification gates executed with real command output on Apple Silicon macOS (with [`xymoxy/rattle#4`](https://github.com/xymoxy/rattle/pull/4) + [`xymoxy/rattle#5`](https://github.com/xymoxy/rattle/pull/5)), Linux 6.12.76 `linux/arm64` Docker (`--security-opt seccomp=unconfined`, default seccomp, and `FROM scratch`), and `x86_64-linux`:
+All verification gates executed with real command output across Apple Silicon `arm64-macos`, `linux/arm64` Docker (`Linux 6.12.76` with `--security-opt seccomp=unconfined`, default seccomp, and `FROM scratch`), and `x86_64-linux`:
 
-| Gate | Target / Environment | Binary & Size | Measured Result |
+| Gate | Target / Environment | Artifacts & Audits | Measured Result |
 |---|---|---|---|
-| **AnTT Core Verdict** | `arm64-macos` / `aarch64-linux` / `x86_64-linux` | `verify_core` (`99.9 KB` / `131 KB` / `79.2 KB`) | **PASS** — `0 axioms`, `0 holes`, `0` LSE, `FROM scratch` exit `0`, **3/3 negative mutations rejected** |
-| **AnTT Sync Verdict** | `arm64-macos` / `aarch64-linux` / `x86_64-linux` | `verify_sync` (`99.9 KB` / `131 KB` / `79.2 KB`) | **PASS** — `0 axioms`, `0 holes`, `0` LSE, `FROM scratch` exit `0`, **3/3 negative mutations rejected** |
-| **AnTT `io_uring` Verdict** | `arm64-macos` / `aarch64-linux` / `x86_64-linux` | `verify_uring` (`99.9 KB` / `131 KB` / `79.2 KB`) | **PASS** — `0 axioms`, `0 holes`, `0` LSE, `FROM scratch` exit `0`, **3/3 negative mutations rejected** |
-| **Live Linux 6.12 `io_uring`** | `linux/arm64` Docker (`seccomp=unconfined`, `0` LSE) | `test_uring` (`461 KB`), `tcp_echo` (`395 KB`), `http_server` (`395 KB`) | **PASS** — 16× `OP_NOP`, pipe `OP_READ`/`WRITE`, cancel-inflight zero-UAF, TCP `OP_SEND`/`RECV`, `tcp_echo` `58–75 ms`, `http_server` `2–6 ms`, HTTP bench up to `12.8k–21.3k req/s` |
-| **Graceful Seccomp & macOS Fallback** | Default Docker seccomp (`Epoll`) & `arm64-macos` (`Kqueue`) | `test_uring`, `test_net`, `test_owned_io`, `tcp_echo`, `http_server` | **PASS** — Auto-falls back to `EpollReactor` under seccomp & `KqueueReactor` on macOS (`codesign` valid; MPSC `2.50M msg/s`, `SimRuntime` `76,923×`) |
-| **`maraca.dev` & `x86_64-linux`** | `https://maraca.dev` + `x86_64-linux` + `ci_check.py` | 7/7 `v0.2.0` seeds `(verified)`; `x86_64` `tcp_echo` (`282 KB`), `test_uring` (`286 KB`) | **PASS** — Static-PIE ELF64 (`EM_X86_64`), 13 TOML manifests (`0.3.0`), all 8 crates `<= 1,000 LOC`, 0 banned tokens |
+| **Gate 1 — 6 AnTT Kernels (`18/18` Verdicts)** | `arm64-macos` / `aarch64-linux` / `x86_64-linux` | `verify_{core,sync,uring,scale,channels,laws}` (`99.9 KB` / `131 KB` / `79.2 KB`) | **PASS** — `18/18` verdicts (`0 axioms`, `0 holes`), **`18/18` negative mutations rejected**, `6/6` `FROM scratch` Docker exit `0`, **`0` LSE opcodes** |
+| **Gate 2 — All 6 Modes + 1,000-Conn + Live `io_uring`** | `arm64-macos` (`codesign`) & `aarch64-linux` Docker (`0` LSE) + `x86_64-linux` | `test_six_modes`, `test_v04_tokio_parity`, `test_uring` | **PASS** — `1000/1000` TCP conns (`112 ms` Linux / `161 ms` macOS), 4-core Linux `SO_REUSEPORT` `ThreadPerCore`, `SimCluster` bit-for-bit replay (`0 ms` wall), live Linux 6.12 `IORING_OP_ACCEPT` + 200-conn O(1) fd table + seccomp/macOS fallback |
+| **Gate 3 — Dev & `-O3` Benchmarks + CI** | `arm64-macos` & `aarch64-linux` Docker + `ci_check.py` | `async_bench-{dev,o3}`, 18 manifests + `rattlebell.json` + `snekpm.toml` | **PASS** — **`12.5M msg/s`** MPSC 1T `-O3`, **`250,000×`** `SimRuntime`, **`200k RPC/s`** `SimCluster`, **`56.9 MiB/s`** `ThreadPerCore+Kqueue`, `IoUring` **`14.6 MiB/s`** (`2.2×` over `v0.3.0`), all 13 crates `<= 1,000 LOC` |
+| **Gate 4 — Registries, Awesome Lists & Release** | [`maraca.dev`](https://maraca.dev) + GitHub Release `v0.4.0` | `12/12` `v0.4.0` seeds `VERIFIED: yes`, `SHA256SUMS.txt` | **PASS** — All 12 base crates server-verified on `maraca.dev`; PRs live across active Rattle awesome lists & `rattle-lang.org` |
 
 ---
 
@@ -228,57 +213,35 @@ All verification gates executed with real command output on Apple Silicon macOS 
 Set `RATTLE_ROOT` to your local Rattle checkout (defaults to `/Users/dan/code/rattle`).
 
 ```bash
-# 1. Prove ALL THREE AnTT kernels (core + sync + uring) + run all 9 negative mutation checks
+# 1. Prove ALL 6 AnTT kernels (core, sync, uring, scale, channels, laws) + all 18 negative mutations
 python3 scripts/prove.py --suite all --target arm64-macos --negative
 python3 scripts/prove.py --suite all --target aarch64-linux
 python3 scripts/prove.py --suite all --target x86_64-linux
 
-# 2. Run static guardrails (13 manifests, <=1000 LOC/crate, 0 unsafe pin, 0 Waker::from_raw)
+# 2. Run static guardrails (18 TOML manifests + rattlebell.json + snekpm.toml, <=1000 LOC/crate, 0 banned tokens)
 python3 scripts/ci_check.py
 
-# 3. Build & run live Linux io_uring verification suite + flagship examples
-python3 scripts/build.py --layers full --target aarch64-linux crates/uring/tests/test_uring.rt -o build/test_uring-aarch64-linux
+# 3. Run ALL 6 Modes + RuntimeMetrics + TaskDump + SimCluster + 1,000-conn TCP stress
+python3 scripts/build.py --layers full tests/test_six_modes.rt -o build/test_six_modes && ./build/test_six_modes
+python3 scripts/build.py --layers full tests/test_v04_tokio_parity.rt -o build/test_v04_tokio_parity && ./build/test_v04_tokio_parity
+
+# 4. Run live Linux 6.12 io_uring suite (OP_ACCEPT + O(1) fd table + SEND/RECV + cancel-inflight DMA)
+python3 scripts/build.py --layers uring --target aarch64-linux crates/uring/tests/test_uring.rt -o build/test_uring-aarch64-linux
 docker run --rm --platform linux/arm64 --security-opt seccomp=unconfined -v "$PWD/build:/b:ro" alpine:3.21 /b/test_uring-aarch64-linux
 
-# 4. Run native examples & head-to-head reactor benchmarks
-python3 scripts/build.py --layers full examples/tcp_echo/src/main.rt -o build/tcp_echo && ./build/tcp_echo
-python3 scripts/build.py --layers full benches/async_bench/src/main.rt -o build/async_bench && ./build/async_bench
+# 5. Build & run -O3 benchmarks
+python3 scripts/build.py --layers uring --o3 benches/async_bench/src/main.rt -o build/async_bench-o3 && ./build/async_bench-o3
 ```
-
-<details>
-<summary><b>Unit tests, completion I/O test, static-PIE / 0-LSE ELF audit, and maraca.dev install</b></summary>
-
-```bash
-# Install v0.2.0 server-verified crates from maraca.dev
-maraca search rattle_async
-maraca add rattle_async_core
-maraca add rattle_async
-
-# Local test binaries
-python3 scripts/build.py --layers core crates/core/tests/test_core.rt -o build/test_core && ./build/test_core
-python3 scripts/build.py --layers executor crates/executor/tests/test_executor.rt -o build/test_executor && ./build/test_executor
-python3 scripts/build.py --layers full crates/net/tests/test_net.rt -o build/test_net && ./build/test_net
-python3 scripts/build.py --layers full crates/net/tests/test_owned_io.rt -o build/test_owned_io && ./build/test_owned_io
-
-# Audit aarch64-linux binaries for static-PIE (0 PT_INTERP) and 0 ARMv8.1 LSE opcodes
-python3 scripts/check_aarch64_elf.py build/rattle_async_verify_core-aarch64-linux build/rattle_async_verify_sync-aarch64-linux build/rattle_async_verify_uring-aarch64-linux build/test_uring-aarch64-linux
-```
-
-</details>
 
 ---
 
 ## Project Docs & Ecosystem Research
 
 - [`PLAN.md`](PLAN.md) — Architecture, locked design decisions (`1B, 2A, 3B`), and engineering rationale
-- [`docs/benchmarks.md`](docs/benchmarks.md) — Full `IoUring` vs `Epoll` vs `Kqueue` vs `Poll` benchmark results & honest comparison vs `coil`, `ratio`, `rokio`
-- [`docs/packaging.md`](docs/packaging.md) — Live [`maraca.dev`](https://maraca.dev) verified seeds, `shed`, and Bazel manifests
+- [`docs/benchmarks.md`](docs/benchmarks.md) — Full `v0.4.0` dev vs `-O3` benchmark results & honest comparison vs `coil`, `ratio`, `rokio`
+- [`docs/packaging.md`](docs/packaging.md) — Live [`maraca.dev`](https://maraca.dev) `12/12` verified seeds, `rattlebell`, `snekpm`, `shed`, and Bazel manifests
 - [`docs/ecosystem-roadmap.md`](docs/ecosystem-roadmap.md) & [`docs/rattle-ecosystem-opportunities.pdf`](docs/rattle-ecosystem-opportunities.pdf) — Evidence-cited Rattle ecosystem survey, compiler gap audit, and top-3 high-impact next projects
 - [`PM_BOARD.md`](PM_BOARD.md) & [`docs/pm-board.html`](docs/pm-board.html) — Live Kanban board & epic specs ([`docs/epics/`](docs/epics/))
-
-## Contributing
-
-Issues, proof extensions, benchmarks, and PRs are welcome. Keep each crate `<= 1,000 LOC`, avoid `unsafe` pinning or `Waker::from_raw`, and ensure `python3 scripts/ci_check.py` and `python3 scripts/prove.py --suite all --negative` pass before opening a PR.
 
 ## License
 

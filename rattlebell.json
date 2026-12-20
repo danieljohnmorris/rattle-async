@@ -1,0 +1,28 @@
+{
+  "name": "rattle_async",
+  "version": "0.4.0",
+  "description": "6-mode, Tokio-surpassing, pure-Rattle, AnTT-verified async runtime: CurrentThread/LocalSet/MultiThread(LIFO+half-steal)/ThreadPerCore(SO_REUSEPORT)/IoUring/SimCluster, built-in RuntimeMetrics+TaskDump, 6 proved AnTT kernels.",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/danieljohnmorris/rattle-async",
+  "keywords": ["async", "runtime", "tokio", "antt", "verified", "io-uring", "kqueue", "arm64", "sim"],
+  "root": "crates/rattle_async/src/lib.rt",
+  "targets": [],
+  "proof": {
+    "proved": true,
+    "unprovedModules": [],
+    "axioms": []
+  },
+  "dependencies": {
+    "rattle_async_core": { "path": "crates/core", "version": "^0.4.0" },
+    "rattle_async_sync": { "path": "crates/sync", "version": "^0.4.0" },
+    "rattle_async_channels": { "path": "crates/channels", "version": "^0.4.0" },
+    "rattle_async_metrics": { "path": "crates/metrics", "version": "^0.4.0" },
+    "rattle_async_executor": { "path": "crates/executor", "version": "^0.4.0" },
+    "rattle_async_sim": { "path": "crates/sim", "version": "^0.4.0" },
+    "rattle_async_sim_net": { "path": "crates/sim_net", "version": "^0.4.0" },
+    "rattle_async_io": { "path": "crates/io", "version": "^0.4.0" },
+    "rattle_async_reactor": { "path": "crates/reactor", "version": "^0.4.0" },
+    "rattle_async_net": { "path": "crates/net", "version": "^0.4.0" },
+    "rattle_async_fs": { "path": "crates/fs", "version": "^0.4.0" }
+  }
+}

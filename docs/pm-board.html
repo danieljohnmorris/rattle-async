@@ -294,7 +294,7 @@ const MILESTONES = [
   { id: 'M2', title: 'Local + Sim', cls: 'm2' },
   { id: 'M3', title: 'Reactor & Net', cls: 'm3' },
   { id: 'M4', title: 'PoolRuntime', cls: 'm4' },
-  { id: 'M5', title: 'v0.1–v0.2 & Eco', cls: 'm5' },
+  { id: 'M5', title: 'v0.1–v0.4 & Eco', cls: 'm5' },
 ];
 
 const TASKS = [
@@ -332,7 +332,14 @@ const TASKS = [
   { id: 'RA-027', ms: 'M5', col: 'done', title: 'Release rattle-async v0.2.0', desc: '12 manifests bumped to 0.2.0, README/banner/benchmarks updated, tagged v0.2.0 and published GitHub Release with SHA256SUMS.', tags: ['Release', 'Gate B'], deps: ['RA-019', 'RA-025', 'RA-026'] },
 
   { id: 'RA-028', ms: 'M5', col: 'done', title: 'Rattle Ecosystem Research & Contribution Map', desc: 'Live GitHub survey (35+ repos), compiler gap audit, 10-candidate scored matrix + visually verified 3-page PDF (docs/rattle-ecosystem-opportunities.pdf).', tags: ['Strategy', 'Gate C'], deps: ['RA-027'] },
-  { id: 'RA-029', ms: 'M5', col: 'done', title: 'Pure-Rattle Linux io_uring (xymoxy/rattle#5), maraca.dev & v0.3.0', desc: 'Published 7/7 verified v0.2.0 seeds on maraca.dev, opened awesome-rattle PRs + xymoxy/rattle#5, proved verify_uring (0 axioms, 3 neg tests), shipped rattle_async_uring IoUringReactor (SEND/RECV/READ/WRITE/POLL_ADD_MULTI) & released v0.3.0.', tags: ['AnTT Proved', 'OS Edge', 'Release'], deps: ['RA-026'] },
+  { id: 'RA-029', ms: 'M5', col: 'done', title: 'Pure-Rattle Linux io_uring (xymoxy/rattle#5), maraca.dev & v0.3.0', desc: 'Published 7/7 verified v0.2.0 seeds on maraca.dev, opened awesome-rattle PRs + xymoxy/rattle#5, proved verify_uring (0 axioms, 3 neg tests), shipped rattle_async_uring IoUringReactor & released v0.3.0.', tags: ['AnTT Proved', 'OS Edge', 'Release'], deps: ['RA-026'] },
+  { id: 'RA-030', ms: 'M5', col: 'done', title: 'Tokio-Parity Channels, Buffered I/O & IPv6/Unix/DNS/FS (E9)', desc: 'Shipped broadcast/watch/AsyncMutex/AsyncRwLock/Barrier, unbounded_channel/CancelToken/TaskTracker, BufReader/BufWriter/copy_bidirectional/LengthDelimitedCodec, into_split, IPv6, Unix sockets, RFC-1035 DNS, async fs, Interval, and SignalHandle + proved verify_scale & verify_channels.', tags: ['AnTT Proved', 'Tokio Parity'], deps: ['RA-029'] },
+  { id: 'RA-037', ms: 'M5', col: 'done', title: 'Unified 6-Mode RuntimeBuilder + LIFO/Half-Steal + SimCluster', desc: 'CurrentThread, LocalSet, MultiThread (LIFO slot cap<=3 + half-stealing + bounded blocking + block_in_place), ThreadPerCore (SO_REUSEPORT), IoUring (O(1) fd + OP_ACCEPT), and SimCluster virtual multi-host TCP fault simulator.', tags: ['6 Modes', 'Gate 2'], deps: ['RA-030'] },
+  { id: 'RA-038', ms: 'M5', col: 'done', title: 'Built-in RuntimeMetrics & Live TaskDump (crates/metrics)', desc: 'Lock-free atomic counters, per-worker queue gauges, poll latency buckets, spawn_named, dump_tasks(), and format_task_dump().', tags: ['Observability'], deps: ['RA-037'] },
+  { id: 'RA-039', ms: 'M5', col: 'done', title: '6th Proved AnTT Kernel: verify_runtime_laws (18/18 Verdicts)', desc: 'Proved LIFO starvation cap<=3, half-steal conservation, bounded blocking cap, and coop budget termination across all 3 targets (18/18 verdicts, 18/18 negative mutations rejected, 6/6 FROM scratch Docker exit 0).', tags: ['AnTT Proved', 'Gate 1'], deps: ['RA-037'] },
+  { id: 'RA-040', ms: 'M5', col: 'done', title: '1,000-Conn TCP Scale + Dev vs -O3 Benchmarks', desc: '1,000/1,000 concurrent TCP conns in 112 ms Linux / 161 ms macOS; -O3 benchmarks: 12.5M msg/s MPSC, 250,000x SimRuntime, 200k RPC/s SimCluster, 56.9 MiB/s ThreadPerCore, 14.6 MiB/s IoUring.', tags: ['Benchmarks', 'Gate 3'], deps: ['RA-037', 'RA-038'] },
+  { id: 'RA-041', ms: 'M5', col: 'done', title: '12/12 maraca.dev VERIFIED + All Package Managers', desc: 'All 12 base v0.4.0 crates published & server-side AnTT-verified (VERIFIED: yes) on maraca.dev; rattlebell.json, snekpm.toml, Rattle.toml, and Bazel validated.', tags: ['Packaging', 'Gate 4'], deps: ['RA-039', 'RA-040'] },
+  { id: 'RA-042', ms: 'M5', col: 'done', title: 'Awesome Lists, rattle-lang.org & GitHub Release v0.4.0', desc: 'Updated lahavi/awesome-rattle#8 & rattlelang/awesome-rattle#13; opened PRs on linyiru/awesome-rattle, mikamika06/awesome-rattle, and rattle-community/rattle-lang.org; published v0.4.0 GitHub Release with 3-target verified binaries & SHA256SUMS.txt.', tags: ['Release', 'Gate 4'], deps: ['RA-041'] },
 ];
 
 let activeMs = 'ALL';

@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_reactor"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2026"
 kind = "lib"
 description = "Cross-platform pure-Rattle readiness and timer reactor (KqueueReactor + PollReactor + self-probing 12B/16B EpollReactor)."
@@ -12,5 +12,4 @@ keywords = ["async", "reactor", "epoll", "poll", "arm64"]
 rattle = "0.1.0"
 
 [dependencies]
-rattle_async_core = "^0.3.0"
-rattle_async_uring = "^0.3.0"
+rattle_async_core = "^0.4.0"
