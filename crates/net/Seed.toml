@@ -1,0 +1,16 @@
+[seed]
+name = "rattle_async_net"
+version = "0.1.0"
+edition = "2026"
+kind = "lib"
+description = "Cross-platform async TCP, UDP, and real-time timers for Rattle (arm64-macos, aarch64-linux, x86_64-linux)."
+license = "Apache-2.0"
+repository = "https://github.com/danieljohnmorris/rattle-async"
+keywords = ["async", "tcp", "udp", "net", "timers"]
+
+[toolchain]
+rattle = "0.1.0"
+
+[dependencies]
+rattle_async_core = "^0.1.0"
+rattle_async_reactor = "^0.1.0"

@@ -1,0 +1,20 @@
+[seed]
+name = "rattle_async"
+version = "0.1.0"
+edition = "2026"
+kind = "lib"
+description = "Tokio-familiar, pure-Rattle, AnTT-verified, cross-platform async runtime umbrella."
+license = "Apache-2.0"
+repository = "https://github.com/danieljohnmorris/rattle-async"
+keywords = ["async", "runtime", "antt", "verified", "networking", "arm64", "sim"]
+
+[toolchain]
+rattle = "0.1.0"
+
+[dependencies]
+rattle_async_core = "^0.1.0"
+rattle_async_sync = "^0.1.0"
+rattle_async_executor = "^0.1.0"
+rattle_async_sim = "^0.1.0"
+rattle_async_reactor = "^0.1.0"
+rattle_async_net = "^0.1.0"

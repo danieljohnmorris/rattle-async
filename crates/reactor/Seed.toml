@@ -1,0 +1,15 @@
+[seed]
+name = "rattle_async_reactor"
+version = "0.1.0"
+edition = "2026"
+kind = "lib"
+description = "Cross-platform pure-Rattle readiness and timer reactor (PollReactor + self-probing 12B/16B EpollReactor)."
+license = "Apache-2.0"
+repository = "https://github.com/danieljohnmorris/rattle-async"
+keywords = ["async", "reactor", "epoll", "poll", "arm64"]
+
+[toolchain]
+rattle = "0.1.0"
+
+[dependencies]
+rattle_async_core = "^0.1.0"
