@@ -20,6 +20,7 @@
 | **M8 — `v0.3.0` Pure-Rattle Linux `io_uring` & `maraca.dev` (`E8`)** | Upstream `io_uring` PR (`xymoxy/rattle#5`), proved `verify_uring` (`0 axioms`, 3 neg tests), `rattle_async_uring` (`IoUringReactor`), 7/7 `maraca.dev` verified seeds, `awesome-rattle` PRs | **Gate D**: Live Linux 6.12 `io_uring`, 9/9 verdicts, 9/9 neg tests, `v0.3.0` live | **Done** |
 | **M9 — `v0.4.0` Tokio Parity & Proved Scale (`E9`)** | `broadcast`/`watch`/`RwLock`/`Barrier`/`JoinSet`/`CancellationToken`/`TaskTracker`, `BufReader`/`BufWriter`/`copy_bidirectional`/`LengthDelimitedCodec`, `into_split`/IPv6/Unix/DNS/fs/`Interval`/`signal`, O(1) `Slab` & `Epoll` fd table, 2 new AnTT kernels (`scale` + `channels`) | **Parity Gate**: `test_v04_tokio_parity` (`200/200` conns) + 5/5 AnTT kernels | **Done** |
 | **M10 — `v0.4.0` 6-Mode Runtime, Runtime Laws, Telemetry & Full Ecosystem Launch (`E10`)** | Unified `RuntimeBuilder` (all 6 modes incl. `ThreadPerCore` `SO_REUSEPORT`, `IoUring` O(1) fd + `OP_ACCEPT`, `SimCluster` fault lab), built-in `RuntimeMetrics` + `TaskDump`, 6th AnTT kernel (`laws` -> `18/18` verdicts, `18/18` neg), `-O3` benches, `12/12` `maraca.dev` verified, all awesome lists & `v0.4.0` release | **Gates 1–4**: `18/18` verdicts, `1,000`-conn stress, `-O3` benches, `12/12` `maraca.dev` verified, `v0.4.0` live | **Done** |
+| **M11 — `v0.5.0` Inline Reactor, Lock-Free Deque, `LocalIoUring`, Direct Proofs & Docs Site (`E11`)** | Inline same-thread reactor parking (0 bg threads), lock-free Vyukov `WorkerRing` + `num_searching` (**13.5×** 4T MPSC), lock-free ring-per-thread `LocalIoUring` (**13.11M ops/s**), automatic `CoopBudget=128`, reusable `BlockingPool` (`ghost pre_ok`), live `record_poll_us` + all-task `TaskDump`, direct proof-to-code `laws`, GitHub Pages docs site, `12/12` `0.5.0` `maraca.dev` verified, Release `v0.5.0` | **Gate 1**: `18/18` verdicts, `54/54` neg mutations, `6/6` `FROM scratch`, `v0.5.0` vs `v0.4.0` `-O3` benches, `12/12` `maraca.dev`, live Pages site & Release `v0.5.0` | **Done** |
 
 ---
 
@@ -70,9 +71,15 @@
 - [x] **RA-041** `[E10]` **`maraca.dev` `12/12` Verified Publishing + All Package Managers:** All 12 base `v0.4.0` crates live & `VERIFIED: yes` on `https://maraca.dev`; `rattlebell.json`, `snekpm.toml`, `Rattle.toml`, and Bazel manifests validated.
 - [x] **RA-042** `[E10]` **Community Awesome Lists & `rattle-lang.org` PRs:** Updated `lahavi/awesome-rattle#8` & `rattlelang/awesome-rattle#13`; opened PRs on `linyiru/awesome-rattle`, `mikamika06/awesome-rattle`, and `rattle-community/rattle-lang.org`.
 - [x] **RA-043** `[E10]` **Docs, Visual Banner & GitHub Release `v0.4.0`:** Synced `README.md`, `docs/benchmarks.md`, `docs/packaging.md`, visually verified `docs/assets/banner.svg`, `PM_BOARD.md`, `docs/pm-board.html`, tagged `v0.4.0`, and published GitHub Release with verified 3-target binaries + `SHA256SUMS.txt`.
+- [x] **RA-044** `[E11]` **Inline Same-Thread Reactor Parking:** Added `Reactor::new_inline()`, `ParkWaker`, `IoDriver`, `driver_lock` + `event_interval = 61` — eliminated dedicated background reactor thread across `LocalRuntime`, `ThreadPerCore`, and `MultiThreadRuntime` (**3.25×** Kqueue TCP, **4.80×** Linux `SO_REUSEPORT`).
+- [x] **RA-045** `[E11]` **Lock-Free Ring-per-Thread `LocalIoUring`:** Shipped `!Send` `LocalIoUring` (0 Mutex, 0 eventfd) + `run_thread_per_core_uring` hitting **13.11M ops/s** on Linux 6.12 `-O3` + `start_io_uring_reactor_inline()`.
+- [x] **RA-046** `[E11]` **Lock-Free Bounded Vyukov Worker Deque + `num_searching`:** Replaced `Mutex<WorkerShard>` with 256-slot sequence-numbered `WorkerRing<T>` + `num_searching` cap (**13.5×** 4T MPSC speedup: `114k -> 1.54M msg/s`).
+- [x] **RA-047** `[E11]` **Full Tokio Plumbing & Live Telemetry:** Automatic `CoopBudget=128`, reusable `BlockingPool::submit_fn` (`ghost pre_ok`), real `Handle::block_in_place`, `Runtime::shutdown_timeout`, live `record_poll_us`, `LocalRuntime::metrics()`, and zero-lock all-task `TaskDump`.
+- [x] **RA-048** `[E11]` **Direct Proof-to-Code Wiring:** Live runtime paths call `#![total]` proved `rattle_async_core::laws` (`lifo_step`, `steal_half`, `coop_consume`, `broadcast_lag`, `slab_slot_valid`, `uring_op_on_drop`, `uring_op_on_cqe`).
+- [x] **RA-049..RA-051** `[E11]` **Benchmarks, GitHub Pages Docs Site, `maraca.dev` `0.5.0` & Release `v0.5.0`:** Live 5-page `site/`, visually inspected `banner.svg` & `1280×640` `social-preview.png`, full OSS templates, `12/12` `maraca.dev` `VERIFIED: yes`, and GitHub Release `v0.5.0`.
 
 ### Backlog
-- _All 43 planned tickets complete (`43/43`)! See [`docs/ecosystem-roadmap.md`](docs/ecosystem-roadmap.md) for the next standalone Rattle ecosystem projects (`rattle-tls`, `rattle-h2`, `rattle-cli`)._
+- _All 51 planned tickets complete (`51/51`)! Paired with the Rattle Verified Stack (`rattle-cli`, `rattle-tls`, `rattle-h2`)._
 
 ---
 

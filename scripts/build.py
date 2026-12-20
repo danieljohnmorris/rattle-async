@@ -30,8 +30,8 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
     all_crates = [
         ("rattle_async_core", crates_dir / "core/src/lib.rt", ["core", "std"]),
         ("rattle_async_sync", crates_dir / "sync/src/lib.rt", ["core", "os", "std", "rattle_async_core"]),
-        ("rattle_async_channels", crates_dir / "channels/src/lib.rt", ["core", "os", "std"]),
-        ("rattle_async_metrics", crates_dir / "metrics/src/lib.rt", ["core", "os", "std"]),
+        ("rattle_async_channels", crates_dir / "channels/src/lib.rt", ["core", "os", "std", "rattle_async_core"]),
+        ("rattle_async_metrics", crates_dir / "metrics/src/lib.rt", ["core", "os", "std", "rattle_async_core"]),
         (
             "rattle_async_executor",
             crates_dir / "executor/src/lib.rt",

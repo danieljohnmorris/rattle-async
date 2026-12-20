@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="rattle-async v0.5.0 OpenGraph social preview">
+  <rect width="1280" height="640" fill="#FAF9F5"/>
+  <rect x="0" y="0" width="1280" height="8" fill="#C25120"/>
+
+  <!-- Top bar -->
+  <text x="72" y="76" fill="#525B66" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600">RATTLE VERIFIED STACK  /  danieljohnmorris/rattle-async</text>
+  <rect x="1010" y="48" width="198" height="38" rx="19" fill="#EBF6F0" stroke="#1B6B4A" stroke-width="1.5"/>
+  <text x="1109" y="73" fill="#1B6B4A" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700" text-anchor="middle">maraca.dev VERIFIED</text>
+
+  <!-- Title & subtitle -->
+  <text x="72" y="196" fill="#15181C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="84" font-weight="800" letter-spacing="-2.4">rattle-async</text>
+  <rect x="572" y="138" width="126" height="44" rx="22" fill="#15181C"/>
+  <text x="635" y="167" fill="#FAF9F5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700" text-anchor="middle">v0.5.0</text>
+  <text x="72" y="254" fill="#3B434E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="30" font-weight="500">6-mode, inline-reactor, formally verified async runtime for Rattle.</text>
+
+  <!-- Crisp 3-row architectural ledger (no card grid slop!) -->
+  <line x1="72" y1="306" x2="1208" y2="306" stroke="#D8D4C9" stroke-width="1.5"/>
+
+  <text x="72" y="352" fill="#C25120" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">PROVED ENGINE</text>
+  <text x="270" y="352" fill="#15181C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="600">6 AnTT Kernels · 18/18 Verdicts · 0 Axioms · 18 Negative Mutations Rejected</text>
+  <line x1="72" y1="382" x2="1208" y2="382" stroke="#E6E2D8" stroke-width="1"/>
+
+  <text x="72" y="428" fill="#1B6B4A" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">6 EXECUTION MODES</text>
+  <text x="270" y="428" fill="#15181C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="600">CurrentThread · LocalSet · MultiThread · ThreadPerCore · LocalIoUring · SimCluster</text>
+  <line x1="72" y1="458" x2="1208" y2="458" stroke="#E6E2D8" stroke-width="1"/>
+
+  <text x="72" y="504" fill="#525B66" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">ZERO C · 3 TARGETS</text>
+  <text x="270" y="504" fill="#15181C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="600">arm64-macos (Inline Kqueue) · aarch64-linux (0 LSE, LocalIoUring) · x86_64-linux</text>
+  <line x1="72" y1="534" x2="1208" y2="534" stroke="#D8D4C9" stroke-width="1.5"/>
+
+  <!-- Bottom install pill + docs URL -->
+  <rect x="72" y="558" width="420" height="46" rx="8" fill="#15181C"/>
+  <text x="94" y="587" fill="#FAF9F5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">$ maraca add rattle_async</text>
+  <text x="1208" y="587" fill="#525B66" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" text-anchor="end">danieljohnmorris.github.io/rattle-async</text>
+</svg>

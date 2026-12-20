@@ -1,0 +1,36 @@
+name: Bug Report
+description: Report a runtime bug, hang, cross-target regression, or unexpected error
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Clear description of what happened and what you expected.
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Target Architecture / OS
+      options:
+        - arm64-macos (Kqueue / Poll)
+        - aarch64-linux (Epoll / IoUring / Poll)
+        - x86_64-linux (Epoll / IoUring / Poll)
+        - SimRuntime / SimCluster
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction (`.rt`)
+      description: Paste a minimal Rattle snippet or command that triggers the issue.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Compiler / Runtime Output
+      render: shell

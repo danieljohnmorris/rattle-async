@@ -1,0 +1,26 @@
+name: Proof Gap / Verification Issue
+description: Report an unverified invariant, weak contract, or missing negative mutation test
+title: "[Proof]: "
+labels: ["verification"]
+body:
+  - type: dropdown
+    id: kernel
+    attributes:
+      label: Proved Kernel / Crate
+      options:
+        - verify_core (rattle_async_core)
+        - verify_sync (rattle_async_sync)
+        - verify_uring (rattle_async_uring)
+        - verify_scale (rattle_async_reactor)
+        - verify_channels (rattle_async_channels)
+        - verify_laws (rattle_async_core::laws)
+        - Other crate
+    validations:
+      required: true
+  - type: textarea
+    id: gap
+    attributes:
+      label: Invariant or Mutation Not Caught
+      description: Describe the edge case, protocol invariant, or code mutation that should be proved and rejected by AnTT.
+    validations:
+      required: true

@@ -9,14 +9,19 @@
 //!   5. Graceful fallback check when `io_uring` is unavailable (macOS or restricted seccomp)
 
 use core::future::Future;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use core::task::{Context, Poll};
 use rattle_async::io::{OwnedBuf, owned_read, owned_write, read_exact, write_all};
 use rattle_async::net::SocketAddrV4;
 use rattle_async::reactor::is_linux_kernel;
 use rattle_async::time::Elapsed;
 use rattle_async::{BackendKind, Reactor, ReactorHandle, Runtime, RuntimeBuilder, RuntimeFlavor};
-use rattle_async_uring::{OP_ACCEPT, has_linux_io_uring, start_io_uring_reactor};
+use rattle_async_uring::{
+    LocalIoUring, OP_ACCEPT, has_linux_io_uring, run_thread_per_core_uring,
+    start_io_uring_reactor_inline,
+};
 use std::os::linux;
+use std::sync::Arc;
 
 #[derive(Drop)]
 enum UringReq {
@@ -93,16 +98,16 @@ impl Future for UringOpFuture {
 
 #[partial] #[unconfined]
 fn test_uring_live() -> bool {
-    let Ok(reactor) = start_io_uring_reactor() else {
-        println!("  FAIL: start_io_uring_reactor failed");
+    let Ok(reactor) = start_io_uring_reactor_inline() else {
+        println!("  FAIL: start_io_uring_reactor_inline failed");
         return false;
     };
     let rt = RuntimeBuilder::new_io_uring(4).build_with_reactor(reactor);
-    if rt.backend_kind() != BackendKind::IoUring || rt.flavor() != RuntimeFlavor::IoUring {
-        println!("  FAIL: got {}, expected IoUringReactor", rt.backend_kind().name());
+    if rt.backend_kind() != BackendKind::IoUring || rt.flavor() != RuntimeFlavor::IoUring || !rt.is_inline_reactor() {
+        println!("  FAIL: got {}, expected inline IoUringReactor", rt.backend_kind().name());
         return false;
     }
-    println!("  pluggable backend = {}", rt.backend_kind().name());
+    println!("  pluggable inline backend = {}", rt.backend_kind().name());
 
     rt.block_on_with(|h| async move {
         // 1. 16x concurrent IORING_OP_NOP completions
@@ -285,16 +290,42 @@ fn test_uring_live() -> bool {
             println!("  FAIL: IoUring 200-conn stress pass={pass200}/200 srv={s200_ok}");
             return false;
         }
-        println!("  [5/5] native IORING_OP_ACCEPT (opcode 13) + 200-conn O(1) fd table PASS");
+        println!("  [5/6] native IORING_OP_ACCEPT (opcode 13) + 200-conn O(1) fd table PASS");
+
+        // 6. Lock-free ring-per-thread LocalIoUring (`RA-045`, ZERO Mutex, ZERO eventfd!)
+        let completed_cores = Arc::new(AtomicUsize::new(0));
+        let cc = completed_cores.clone();
+        run_thread_per_core_uring(4, 128, move |cid, res| {
+            let Ok(mut ring) = res else { return; };
+            let mut cqes: Vec<(u64, i32, u32)> = Vec::new();
+            let mut batch: u64 = 0;
+            while batch < 4 {
+                let mut i: u64 = 0;
+                while i < 32 {
+                    ring.queue_nop(((cid as u64) << 32) | (batch * 32 + i));
+                    i += 1;
+                }
+                let _ = ring.submit_and_wait(32, &mut cqes);
+                batch += 1;
+            }
+            if cqes.len() == 128 { cc.fetch_add(1, Ordering::SeqCst); }
+        });
+        let local_ok = completed_cores.load(Ordering::SeqCst) == 4;
+        if !local_ok {
+            println!("  FAIL: LocalIoUring ring-per-thread cores={}", completed_cores.load(Ordering::SeqCst));
+            return false;
+        }
+        println!("  [6/6] lock-free ring-per-thread LocalIoUring (4 cores x 128 batched SQEs, 0 Mutex, 0 eventfd) PASS");
         true
     })
 }
 
 #[partial] #[unconfined]
 fn test_fallback() -> bool {
-    let u_err = start_io_uring_reactor().is_err();
-    let Ok(r) = Reactor::new() else {
-        println!("  FAIL: Reactor::new() fallback failed");
+    let u_err = start_io_uring_reactor_inline().is_err();
+    let local_err = LocalIoUring::new(64).is_err();
+    let Ok(r) = Reactor::new_inline() else {
+        println!("  FAIL: Reactor::new_inline() fallback failed");
         return false;
     };
     let kind = r.backend_kind();
@@ -303,8 +334,8 @@ fn test_fallback() -> bool {
     } else {
         kind == BackendKind::Kqueue || kind == BackendKind::Poll
     };
-    println!("  io_uring unavailable -> graceful fallback to {} (new_io_uring_err={u_err})", kind.name());
-    u_err && expected_ok
+    println!("  io_uring unavailable -> graceful fallback to {} (inline_err={u_err}, local_err={local_err})", kind.name());
+    u_err && local_err && expected_ok
 }
 
 #[partial] #[unconfined]

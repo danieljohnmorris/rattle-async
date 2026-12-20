@@ -15,20 +15,13 @@ use crate::pool::{Handle, PoolAbortHandle};
 pub struct LocalSet { rt: CurrentThreadRuntime }
 
 impl LocalSet {
-    pub fn new() -> LocalSet { LocalSet { rt: CurrentThreadRuntime::new() } }
+    #[partial] pub fn new() -> LocalSet { LocalSet { rt: CurrentThreadRuntime::new() } }
     pub fn handle(&self) -> LocalHandle { self.rt.handle() }
-
     #[partial]
     pub fn spawn_local<F>(&self, future: F) -> JoinHandle<F::Output>
-    where
-        F: Future + Drop + 'static,
-        F::Output: Drop + 'static,
-    {
-        self.rt.handle().spawn(future)
-    }
-
-    #[partial]
-    pub fn run_until<F: Future + Drop>(&self, future: F) -> F::Output { self.rt.block_on(future) }
+    where F: Future + Drop + 'static, F::Output: Drop + 'static
+    { self.rt.handle().spawn(future) }
+    #[partial] pub fn run_until<F: Future + Drop>(&self, future: F) -> F::Output { self.rt.block_on(future) }
 }
 
 /// Dynamic structured-concurrency task group (`tokio::task::JoinSet<T>`).
@@ -46,11 +39,9 @@ impl<T: Send + Drop + 'static> JoinSet<T> {
     }
     pub fn len(&self) -> usize { self.active }
     pub fn is_empty(&self) -> bool { self.active == 0 }
-
     #[partial]
     pub fn spawn<F>(&mut self, handle: &Handle, future: F) -> PoolAbortHandle
-    where
-        F: Future<Output = T> + Send + Drop + 'static,
+    where F: Future<Output = T> + Send + Drop + 'static
     {
         let tx = self.tx.clone();
         let jh = handle.spawn(async move { let val = future.await; let _ = tx.send(Ok(val)); });
@@ -59,41 +50,31 @@ impl<T: Send + Drop + 'static> JoinSet<T> {
         self.active = self.active.saturating_add(1);
         match ah { Some(a) => a, None => handle.dummy_abort_handle() }
     }
-
     #[partial]
     pub fn abort_all(&mut self) {
         let mut i: usize = 0;
         while i < self.aborts.len() { self.aborts[i].abort(); i += 1; }
-        self.aborts.clear();
-        self.active = 0;
+        self.aborts.clear(); self.active = 0;
     }
-
     pub fn join_next(&mut self) -> JoinNextFuture<'_, T> { JoinNextFuture { set: self } }
 }
 
-impl<T: Send + Drop + 'static> Drop for JoinSet<T> {
-    #[partial] fn drop(&mut self) { self.abort_all(); }
-}
+impl<T: Send + Drop + 'static> Drop for JoinSet<T> { #[partial] fn drop(&mut self) { self.abort_all(); } }
 
 pub struct JoinNextFuture<'a, T: Send + Drop + 'static> { set: &'a mut JoinSet<T> }
 impl<'a, T: Send + Drop + 'static> Drop for JoinNextFuture<'a, T> { fn drop(&mut self) {} }
 
 impl<'a, T: Send + Drop + 'static> Future for JoinNextFuture<'a, T> {
     type Output = Option<Result<T, JoinError>>;
-
     #[partial]
     fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<Option<Result<T, JoinError>>> {
         if self.set.active == 0 { return Poll::Ready(None); }
         let mut fut = self.set.rx.recv();
         match UnboundedRecvFuture::poll(&pin mut fut, cx) {
-            Poll::Ready(Some(res)) => {
-                if self.set.active > 0 { self.set.active -= 1; }
-                Poll::Ready(Some(res))
-            }
+            Poll::Ready(Some(res)) => { if self.set.active > 0 { self.set.active -= 1; } Poll::Ready(Some(res)) }
             Poll::Ready(None) => { self.set.active = 0; Poll::Ready(None) }
             Poll::Pending => Poll::Pending,
         }
     }
-
     fn finish(pin self) {}
 }

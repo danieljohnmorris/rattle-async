@@ -1,13 +1,15 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! 1-word zero-allocation `core::task::Task` wakers (`Arc<...>` inline inside `Waker`).
+//! 1-word zero-allocation `core::task::Task` wakers (`Arc<...>` inline inside `Waker`)
+//! and race-free `ParkWaker` hook for inline same-thread reactor parking (`RA-044`).
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use core::task::{Task, Waker};
 use rattle_async_core::lifecycle::{
     STATE_CANCELLED, STATE_IDLE, on_begin_poll, on_cancel, on_poll_pending, on_poll_ready, on_wake,
 };
+use rattle_async_core::traits::ParkWaker;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -37,28 +39,45 @@ pub fn cas_lifecycle(state: &AtomicU8, op: LifecycleOp) -> (bool, u8, u8) {
 pub struct ReadyInner { pub ids: VecDeque<usize>, pub closed: bool }
 
 #[derive(Drop)]
-pub struct ReadyQueue { pub inner: Mutex<ReadyInner>, pub notify: Condvar, pub next_id: AtomicUsize }
+pub struct ReadyQueue {
+    pub inner: Mutex<ReadyInner>,
+    pub notify: Condvar,
+    pub next_id: AtomicUsize,
+    pub parked: AtomicBool,
+    pub park_waker: Mutex<Option<Arc<dyn ParkWaker + Send + Sync + Drop>>>,
+}
 
 impl ReadyQueue {
     pub fn new() -> Arc<ReadyQueue> {
         Arc::new(ReadyQueue {
             inner: Mutex::new(ReadyInner { ids: VecDeque::new(), closed: false }),
-            notify: Condvar::new(),
-            next_id: AtomicUsize::new(1),
+            notify: Condvar::new(), next_id: AtomicUsize::new(1),
+            parked: AtomicBool::new(false), park_waker: Mutex::new(None),
         })
     }
-
     pub fn alloc_id(&self) -> usize { self.next_id.fetch_add(1, Ordering::Relaxed) }
-
+    #[partial]
+    pub fn set_park_waker(&self, waker: Arc<dyn ParkWaker + Send + Sync + Drop>) {
+        let mut g = self.park_waker.lock(); let old = g.replace(waker); g.unlock(); drop(old);
+    }
+    pub fn set_parked(&self, parked: bool) { self.parked.store(parked, Ordering::SeqCst); }
+    #[partial]
+    pub fn wake_parker_if_parked(&self) {
+        if self.parked.load(Ordering::SeqCst) {
+            let g = self.park_waker.lock();
+            let pw = match *g { Some(ref p) => Some(p.clone()), None => None };
+            g.unlock();
+            if let Some(p) = pw { p.wake_parker(); }
+        }
+    }
     #[partial]
     pub fn push(&self, id: usize) {
         let mut g = self.inner.lock(); if !g.closed { g.ids.push_back(id); }
         self.notify.notify_one(); g.unlock();
+        self.wake_parker_if_parked();
     }
-    #[partial]
-    pub fn pop(&self) -> Option<usize> { let mut g = self.inner.lock(); let out = g.ids.pop_front(); g.unlock(); out }
-    #[partial]
-    pub fn is_empty(&self) -> bool { let g = self.inner.lock(); let e = g.ids.is_empty(); g.unlock(); e }
+    #[partial] pub fn pop(&self) -> Option<usize> { let mut g = self.inner.lock(); let out = g.ids.pop_front(); g.unlock(); out }
+    #[partial] pub fn is_empty(&self) -> bool { let g = self.inner.lock(); let e = g.ids.is_empty(); g.unlock(); e }
     #[partial]
     pub fn wait_for_event(&self, extra_flag: &AtomicBool) {
         loop {
@@ -69,17 +88,18 @@ impl ReadyQueue {
         }
     }
     #[partial]
-    pub fn close(&self) { let mut g = self.inner.lock(); g.closed = true; self.notify.notify_all(); g.unlock(); }
+    pub fn close(&self) {
+        let mut g = self.inner.lock(); g.closed = true; self.notify.notify_all(); g.unlock();
+        self.wake_parker_if_parked();
+    }
 }
 
 #[derive(Drop)]
 pub struct TaskWake { pub id: usize, pub state: AtomicU8, pub aborted: AtomicBool, pub ready: Arc<ReadyQueue> }
-
 impl TaskWake {
     pub fn new(id: usize, initial_state: u8, ready: Arc<ReadyQueue>) -> Arc<TaskWake> {
         Arc::new(TaskWake { id, state: AtomicU8::new(initial_state), aborted: AtomicBool::new(false), ready })
     }
-
     #[partial] pub fn wake_task(&self) { let (c, _, f) = cas_lifecycle(&self.state, LifecycleOp::Wake); if c && f == 1 { self.ready.push(self.id); } }
     #[partial] pub fn try_begin_poll(&self) -> bool { let (c, _, f) = cas_lifecycle(&self.state, LifecycleOp::BeginPoll); c && f == 1 }
     #[partial] pub fn finish_poll_pending(&self) { let (c, _, f) = cas_lifecycle(&self.state, LifecycleOp::PollPending); if c && f == 1 { self.ready.push(self.id); } }
@@ -93,7 +113,6 @@ impl TaskWake {
 
 #[derive(Drop)]
 pub struct TaskWaker(pub Arc<TaskWake>);
-
 impl Task for TaskWaker {
     #[partial] fn wake_by_ref(&self) { self.0.wake_task(); }
     #[partial] fn waker(&self) -> Waker { Waker::new(TaskWaker(self.0.clone())) }
@@ -102,27 +121,19 @@ impl Task for TaskWaker {
 
 #[derive(Drop)]
 pub struct SignalWake { pub id: usize, pub fired: AtomicBool, pub ready: Arc<ReadyQueue> }
-
 impl SignalWake {
-    pub fn new(ready: Arc<ReadyQueue>) -> Arc<SignalWake> {
-        let id = ready.alloc_id();
-        Arc::new(SignalWake { id, fired: AtomicBool::new(false), ready })
-    }
-
+    pub fn new(ready: Arc<ReadyQueue>) -> Arc<SignalWake> { Arc::new(SignalWake { id: ready.alloc_id(), fired: AtomicBool::new(false), ready }) }
     #[partial]
     pub fn notify(&self) {
-        self.fired.store(true, Ordering::Release);
-        let g = self.ready.inner.lock();
-        self.ready.notify.notify_all();
-        g.unlock();
+        self.fired.store(true, Ordering::SeqCst);
+        let g = self.ready.inner.lock(); self.ready.notify.notify_all(); g.unlock();
+        self.ready.wake_parker_if_parked();
     }
-
     pub fn take_fired(&self) -> bool { self.fired.swap(false, Ordering::AcqRel) }
 }
 
 #[derive(Drop)]
 pub struct SignalWaker(pub Arc<SignalWake>);
-
 impl Task for SignalWaker {
     #[partial] fn wake_by_ref(&self) { self.0.notify(); }
     #[partial] fn waker(&self) -> Waker { Waker::new(SignalWaker(self.0.clone())) }

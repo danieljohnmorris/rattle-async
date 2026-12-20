@@ -1,17 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 330" width="980" height="330" role="img" aria-label="rattle-async v0.4.0 6-mode formally verified async runtime architecture">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 330" width="980" height="330" role="img" aria-label="rattle-async v0.5.0 6-mode inline-reactor formally verified async runtime architecture">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0A101F"/>
-      <stop offset="100%" stop-color="#131E35"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#14B8A6"/>
-      <stop offset="50%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#F97316"/>
-    </linearGradient>
-    <linearGradient id="coreGrad" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#0E2C2E"/>
-      <stop offset="100%" stop-color="#122B3E"/>
+      <stop offset="0%" stop-color="#0C1118"/>
+      <stop offset="100%" stop-color="#151D2B"/>
     </linearGradient>
     <clipPath id="cardClip">
       <rect x="2" y="2" width="976" height="326" rx="14"/>
@@ -19,80 +10,80 @@
   </defs>
 
   <!-- Card frame -->
-  <rect x="2" y="2" width="976" height="326" rx="14" fill="url(#bg)" stroke="#24334D" stroke-width="2"/>
-  <rect x="2" y="2" width="976" height="5" fill="url(#accent)" clip-path="url(#cardClip)"/>
+  <rect x="2" y="2" width="976" height="326" rx="14" fill="url(#bg)" stroke="#263244" stroke-width="2"/>
+  <rect x="2" y="2" width="976" height="4" fill="#D96B38" clip-path="url(#cardClip)"/>
 
   <!-- Header row -->
-  <text x="32" y="42" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="24" font-weight="800" letter-spacing="-0.5">rattle-async</text>
-  <rect x="188" y="24" width="68" height="22" rx="11" fill="#0F2E2E" stroke="#14B8A6" stroke-width="1"/>
-  <text x="222" y="39" fill="#5EEAD4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" text-anchor="middle">v0.4.0</text>
-  <rect x="266" y="24" width="136" height="22" rx="11" fill="#10253E" stroke="#38BDF8" stroke-width="1"/>
-  <text x="334" y="39" fill="#7DD3FC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700" text-anchor="middle">maraca.dev VERIFIED</text>
-  <text x="948" y="39" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" text-anchor="end">Pure Rattle · Zero C · 0 unsafe pin · 13 crates · ≤1,000 LOC</text>
+  <text x="32" y="42" fill="#F6F7F9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="24" font-weight="800" letter-spacing="-0.5">rattle-async</text>
+  <rect x="186" y="24" width="66" height="22" rx="11" fill="#132A23" stroke="#22A06B" stroke-width="1"/>
+  <text x="219" y="39" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" text-anchor="middle">v0.5.0</text>
+  <rect x="262" y="24" width="144" height="22" rx="11" fill="#2A1B12" stroke="#D96B38" stroke-width="1"/>
+  <text x="334" y="39" fill="#FDBA8C" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700" text-anchor="middle">maraca.dev VERIFIED</text>
+  <text x="948" y="39" fill="#9AA5B4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.8" text-anchor="end">Pure Rattle · Zero C · 0 unsafe pin · 13 crates · ≤991 LOC</text>
 
   <!-- Layer 1: Unified RuntimeBuilder & 6 Modes -->
-  <rect x="32" y="58" width="916" height="44" rx="8" fill="#17243D" stroke="#334155" stroke-width="1.2"/>
-  <text x="48" y="77" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">rattle_async :: RuntimeBuilder</text>
-  <text x="288" y="77" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">6 Runtime Modes · Built-in RuntimeMetrics &amp; TaskDump · Tokio-Parity API</text>
-  <text x="48" y="94" fill="#7DD3FC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">1. CurrentThread  ·  2. LocalSet  ·  3. MultiThread (LIFO+HalfSteal)  ·  4. ThreadPerCore (SO_REUSEPORT)  ·  5. IoUring  ·  6. SimCluster</text>
+  <rect x="32" y="58" width="916" height="44" rx="8" fill="#182232" stroke="#2E3C52" stroke-width="1.2"/>
+  <text x="48" y="77" fill="#F6F7F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">rattle_async :: RuntimeBuilder</text>
+  <text x="292" y="77" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.4">Inline Same-Thread Parking · Lock-Free Deque · Built-in Metrics &amp; TaskDump</text>
+  <text x="48" y="94" fill="#7DD3FC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.1">1. CurrentThread  ·  2. LocalSet  ·  3. MultiThread (Vyukov+LIFO)  ·  4. ThreadPerCore (SO_REUSEPORT)  ·  5. LocalIoUring  ·  6. SimCluster</text>
 
   <!-- Layer 2: 5 vertical domain pillars -->
   <!-- Pillar 1: executor + metrics -->
-  <rect x="32" y="112" width="176" height="72" rx="8" fill="#10272E" stroke="#14B8A6" stroke-width="1.3"/>
-  <text x="44" y="131" fill="#5EEAD4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.2" font-weight="700">executor+metrics</text>
-  <rect x="44" y="137" width="108" height="14" rx="4" fill="#0D9488"/>
-  <text x="98" y="147" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.3" font-weight="700" text-anchor="middle">2 AnTT KERNELS</text>
-  <text x="44" y="164" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10">LIFO · Half-Steal · Pool</text>
-  <text x="44" y="177" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.8">JoinSet · TaskDump · Metrics</text>
+  <rect x="32" y="112" width="176" height="72" rx="8" fill="#112420" stroke="#22A06B" stroke-width="1.3"/>
+  <text x="44" y="131" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.1" font-weight="700">executor+metrics</text>
+  <rect x="44" y="137" width="118" height="14" rx="4" fill="#177A52"/>
+  <text x="103" y="147" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.2" font-weight="700" text-anchor="middle">LOCK-FREE DEQUE</text>
+  <text x="44" y="164" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10">Inline IoDriver · LIFO</text>
+  <text x="44" y="177" fill="#9AA5B4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.7">Reusable Pool · Histograms</text>
 
   <!-- Pillar 2: sync + channels -->
-  <rect x="218" y="112" width="176" height="72" rx="8" fill="#10272E" stroke="#14B8A6" stroke-width="1.3"/>
-  <text x="230" y="131" fill="#5EEAD4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.2" font-weight="700">sync + channels</text>
-  <rect x="230" y="137" width="108" height="14" rx="4" fill="#0D9488"/>
-  <text x="284" y="147" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.3" font-weight="700" text-anchor="middle">2 AnTT KERNELS</text>
-  <text x="230" y="164" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10">oneshot · mpsc · broadcast</text>
-  <text x="230" y="177" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.8">watch · RwLock · CancelToken</text>
+  <rect x="218" y="112" width="176" height="72" rx="8" fill="#112420" stroke="#22A06B" stroke-width="1.3"/>
+  <text x="230" y="131" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.1" font-weight="700">sync + channels</text>
+  <rect x="230" y="137" width="112" height="14" rx="4" fill="#177A52"/>
+  <text x="286" y="147" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.2" font-weight="700" text-anchor="middle">2 AnTT KERNELS</text>
+  <text x="230" y="164" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10">Coop=128 · mpsc · watch</text>
+  <text x="230" y="177" fill="#9AA5B4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.7">broadcast · RwLock · Barrier</text>
 
   <!-- Pillar 3: sim + sim_net -->
-  <rect x="404" y="112" width="172" height="72" rx="8" fill="#181F3A" stroke="#8B5CF6" stroke-width="1.3"/>
-  <text x="416" y="131" fill="#C4B5FD" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.2" font-weight="700">sim + sim_net</text>
-  <rect x="416" y="137" width="96" height="14" rx="4" fill="#6D28D9"/>
-  <text x="464" y="147" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.3" font-weight="700" text-anchor="middle">DST FAULT LAB</text>
+  <rect x="404" y="112" width="172" height="72" rx="8" fill="#191F33" stroke="#7C8BF5" stroke-width="1.3"/>
+  <text x="416" y="131" fill="#C7D2FE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.1" font-weight="700">sim + sim_net</text>
+  <rect x="416" y="137" width="102" height="14" rx="4" fill="#4F46E5"/>
+  <text x="467" y="147" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.2" font-weight="700" text-anchor="middle">DST FAULT LAB</text>
   <text x="416" y="164" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10">SimRuntime · SimCluster</text>
-  <text x="416" y="177" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.8">Partitions · Drops · Replay</text>
+  <text x="416" y="177" fill="#9AA5B4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.7">Partitions · Drops · Replay</text>
 
   <!-- Pillar 4: uring -->
-  <rect x="586" y="112" width="174" height="72" rx="8" fill="#10272E" stroke="#14B8A6" stroke-width="1.3"/>
-  <text x="598" y="131" fill="#5EEAD4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.2" font-weight="700">uring (Linux)</text>
-  <rect x="598" y="137" width="98" height="14" rx="4" fill="#0D9488"/>
-  <text x="647" y="147" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.3" font-weight="700" text-anchor="middle">AnTT PROVED</text>
-  <text x="598" y="164" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10">O(1) fd · OP_ACCEPT</text>
-  <text x="598" y="177" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.8">Zero-C DMA · Cancel-safe</text>
+  <rect x="586" y="112" width="174" height="72" rx="8" fill="#112420" stroke="#22A06B" stroke-width="1.3"/>
+  <text x="598" y="131" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.1" font-weight="700">uring (Linux)</text>
+  <rect x="598" y="137" width="114" height="14" rx="4" fill="#177A52"/>
+  <text x="655" y="147" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.2" font-weight="700" text-anchor="middle">RING-PER-THREAD</text>
+  <text x="598" y="164" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10">LocalIoUring · 0 Mutex</text>
+  <text x="598" y="177" fill="#9AA5B4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.7">Proved DMA Cancel-Safe</text>
 
   <!-- Pillar 5: reactor + net + io + fs -->
-  <rect x="770" y="112" width="178" height="72" rx="8" fill="#141F33" stroke="#FB923C" stroke-width="1.2"/>
-  <text x="782" y="131" fill="#FDBA74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.2" font-weight="700">reactor·net·io·fs</text>
-  <rect x="782" y="137" width="94" height="14" rx="4" fill="#C2410C"/>
-  <text x="829" y="147" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.3" font-weight="700" text-anchor="middle">O(1) BACKENDS</text>
-  <text x="782" y="164" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10">Kqueue · Epoll · Poll · DNS</text>
-  <text x="782" y="177" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.8">IPv4/6 · Unix · BufIO · fs</text>
+  <rect x="770" y="112" width="178" height="72" rx="8" fill="#231914" stroke="#D96B38" stroke-width="1.2"/>
+  <text x="782" y="131" fill="#FDBA8C" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.1" font-weight="700">reactor·net·io·fs</text>
+  <rect x="782" y="137" width="110" height="14" rx="4" fill="#B5491C"/>
+  <text x="837" y="147" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.2" font-weight="700" text-anchor="middle">0 BG THREADS</text>
+  <text x="782" y="164" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10">Inline Kqueue · Epoll · Poll</text>
+  <text x="782" y="177" fill="#9AA5B4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.7">IPv4/6 · Unix · BufIO · DNS</text>
 
   <!-- Layer 3: AnTT-Proved Core -->
-  <rect x="32" y="196" width="916" height="58" rx="8" fill="url(#coreGrad)" stroke="#14B8A6" stroke-width="1.6"/>
-  <text x="48" y="218" fill="#5EEAD4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="800">rattle_async_core</text>
-  <rect x="200" y="204" width="388" height="20" rx="4" fill="#0D9488"/>
-  <text x="394" y="218" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.4" font-weight="700" text-anchor="middle">AnTT: 6 kernels · 18/18 verdicts · 0 axioms · 18 neg tests</text>
-  <text x="932" y="218" fill="#5EEAD4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" text-anchor="end">979 LOC</text>
-  <text x="48" y="241" fill="#CCFBF1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.2">Zero-OS-dep shared standard: 6-state lifecycle · LIFO/half-steal/coop laws · Chase-Lev/Slab/Wheel · AsyncRead/Write · OwnedRead/Write</text>
+  <rect x="32" y="196" width="916" height="58" rx="8" fill="#102521" stroke="#22A06B" stroke-width="1.6"/>
+  <text x="48" y="218" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="800">rattle_async_core :: laws</text>
+  <rect x="254" y="204" width="388" height="20" rx="4" fill="#177A52"/>
+  <text x="448" y="218" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.3" font-weight="700" text-anchor="middle">AnTT: 6 kernels · 18/18 verdicts · 0 axioms · 18 neg tests</text>
+  <text x="932" y="218" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" text-anchor="end">915 LOC</text>
+  <text x="48" y="241" fill="#D1FAE5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.1">Direct proof-to-code laws invoked live: lifecycle · lifo_step · steal_half · coop_consume · broadcast_lag · slab_slot · uring_dma</text>
 
   <!-- Footer targets bar -->
-  <text x="32" y="294" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">VERIFIED TARGETS:</text>
-  <rect x="158" y="279" width="246" height="23" rx="4" fill="#17233A" stroke="#334155" stroke-width="1"/>
-  <text x="281" y="294" fill="#E2E8F0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" text-anchor="middle">arm64-macos · Kqueue / Poll</text>
+  <text x="32" y="294" fill="#9AA5B4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">VERIFIED TARGETS:</text>
+  <rect x="158" y="279" width="246" height="23" rx="4" fill="#182232" stroke="#2E3C52" stroke-width="1"/>
+  <text x="281" y="294" fill="#E2E8F0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" text-anchor="middle">arm64-macos · Inline Kqueue</text>
 
-  <rect x="414" y="279" width="298" height="23" rx="4" fill="#17233A" stroke="#14B8A6" stroke-width="1"/>
-  <text x="563" y="294" fill="#5EEAD4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" text-anchor="middle">aarch64-linux · 0 LSE · io_uring / Epoll</text>
+  <rect x="414" y="279" width="298" height="23" rx="4" fill="#182232" stroke="#22A06B" stroke-width="1"/>
+  <text x="563" y="294" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" text-anchor="middle">aarch64-linux · 0 LSE · LocalIoUring</text>
 
-  <rect x="722" y="279" width="226" height="23" rx="4" fill="#17233A" stroke="#334155" stroke-width="1"/>
+  <rect x="722" y="279" width="226" height="23" rx="4" fill="#182232" stroke="#2E3C52" stroke-width="1"/>
   <text x="835" y="294" fill="#E2E8F0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" text-anchor="middle">x86_64-linux · io_uring / Epoll</text>
 </svg>

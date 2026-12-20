@@ -91,17 +91,17 @@ impl RuntimeBuilder {
     pub fn flavor(&self) -> RuntimeFlavor { self.flavor }
     pub fn config(&self) -> RuntimeConfig { self.config }
 
-    /// Build a configured `MultiThread` (or `IoUring`-ready) `Runtime`.
+    /// Build a configured `MultiThread` (or `IoUring`-ready) `Runtime` with inline reactor parking.
     #[partial] #[unconfined]
     pub fn build(&self) -> io::Result<Runtime> {
-        let reactor = Reactor::new()?;
-        Ok(Runtime::from_parts(MultiThreadRuntime::with_config(self.config), reactor, self.flavor))
+        let reactor = Reactor::new_inline()?;
+        Ok(Runtime::from_config_and_reactor(self.config, reactor, self.flavor))
     }
 
     /// Build a configured `Runtime` using a custom/pluggable `Reactor` (e.g. `start_io_uring_reactor()`).
     #[partial]
     pub fn build_with_reactor(&self, reactor: Reactor) -> Runtime {
-        Runtime::from_parts(MultiThreadRuntime::with_config(self.config), reactor, self.flavor)
+        Runtime::from_config_and_reactor(self.config, reactor, self.flavor)
     }
 
     /// Build a single-threaded `LocalRuntime` (`CurrentThread` or `Local` flavor).

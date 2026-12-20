@@ -294,7 +294,7 @@ const MILESTONES = [
   { id: 'M2', title: 'Local + Sim', cls: 'm2' },
   { id: 'M3', title: 'Reactor & Net', cls: 'm3' },
   { id: 'M4', title: 'PoolRuntime', cls: 'm4' },
-  { id: 'M5', title: 'v0.1–v0.4 & Eco', cls: 'm5' },
+  { id: 'M5', title: 'v0.1–v0.5 & Eco', cls: 'm5' },
 ];
 
 const TASKS = [
@@ -340,6 +340,12 @@ const TASKS = [
   { id: 'RA-040', ms: 'M5', col: 'done', title: '1,000-Conn TCP Scale + Dev vs -O3 Benchmarks', desc: '1,000/1,000 concurrent TCP conns in 112 ms Linux / 161 ms macOS; -O3 benchmarks: 12.5M msg/s MPSC, 250,000x SimRuntime, 200k RPC/s SimCluster, 56.9 MiB/s ThreadPerCore, 14.6 MiB/s IoUring.', tags: ['Benchmarks', 'Gate 3'], deps: ['RA-037', 'RA-038'] },
   { id: 'RA-041', ms: 'M5', col: 'done', title: '12/12 maraca.dev VERIFIED + All Package Managers', desc: 'All 12 base v0.4.0 crates published & server-side AnTT-verified (VERIFIED: yes) on maraca.dev; rattlebell.json, snekpm.toml, Rattle.toml, and Bazel validated.', tags: ['Packaging', 'Gate 4'], deps: ['RA-039', 'RA-040'] },
   { id: 'RA-042', ms: 'M5', col: 'done', title: 'Awesome Lists, rattle-lang.org & GitHub Release v0.4.0', desc: 'Updated lahavi/awesome-rattle#8 & rattlelang/awesome-rattle#13; opened PRs on linyiru/awesome-rattle, mikamika06/awesome-rattle, and rattle-community/rattle-lang.org; published v0.4.0 GitHub Release with 3-target verified binaries & SHA256SUMS.txt.', tags: ['Release', 'Gate 4'], deps: ['RA-041'] },
+  { id: 'RA-044', ms: 'M5', col: 'done', title: 'Inline Same-Thread Reactor Parking (0 Background Threads)', desc: 'Added Reactor::new_inline() + ParkWaker + IoDriver across Kqueue/Epoll/Poll/CustomReactorBackend; LocalRuntime & ThreadPerCore run on 1 OS thread/core; MultiThread uses atomic driver_lock + event_interval=61.', tags: ['v0.5.0', 'Engine'], deps: ['RA-042'] },
+  { id: 'RA-045', ms: 'M5', col: 'done', title: 'Lock-Free Ring-per-Thread LocalIoUring (13.11M ops/s)', desc: 'Added !Send LocalIoUring + run_thread_per_core_uring in crates/uring (0 Mutex, 0 eventfd) achieving 13.11M ops/s (5 ms) on Linux 6.12 Docker -O3.', tags: ['v0.5.0', 'io_uring'], deps: ['RA-044'] },
+  { id: 'RA-046', ms: 'M5', col: 'done', title: 'Lock-Free Vyukov Worker Deque + num_searching Cap', desc: 'Replaced Mutex<WorkerShard> hot path with 256-slot atomic ring buffer + private LIFO slot + lock-free batch half-stealing -> 13.5x faster 4T -O3 MPSC (1.54M msg/s).', tags: ['v0.5.0', 'Lock-Free'], deps: ['RA-044'] },
+  { id: 'RA-047', ms: 'M5', col: 'done', title: 'Complete Tokio Plumbing & Live Telemetry', desc: 'Wired COOP_BUDGET=128 + unconstrained, Unconditional reusable BlockingPool, real block_in_place, shutdown_timeout(ms), live poll latency histograms, and all-task TaskDump.', tags: ['v0.5.0', 'Tokio Parity'], deps: ['RA-046'] },
+  { id: 'RA-048', ms: 'M5', col: 'done', title: 'Direct Proof-to-Code Wiring (6 Kernels / 18 Verdicts)', desc: 'Wired proved lifo_step, steal_half, coop_consume, broadcast_lag, slab_slot_valid, and uring_op_on_drop/cqe directly into live runtime code (18/18 verdicts, 54/54 neg mutations rejected).', tags: ['v0.5.0', 'AnTT Proved'], deps: ['RA-047'] },
+  { id: 'RA-051', ms: 'M5', col: 'done', title: 'tokio.rs-Grade Site, 12/12 maraca.dev & Release v0.5.0', desc: 'Shipped 5-page editorial GitHub Pages site, OSS templates, visually inspected banner + 1280x640 social preview, clean -O3 benchmarks, 12/12 v0.5.0 maraca.dev VERIFIED: yes, and GitHub Release v0.5.0.', tags: ['v0.5.0', 'Release'], deps: ['RA-048'] },
 ];
 
 let activeMs = 'ALL';

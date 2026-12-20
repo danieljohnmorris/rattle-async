@@ -8,10 +8,12 @@
 //! (`crates/uring/tests/verify_uring.rt`) so cancelling a future mid-flight NEVER frees a buffer
 //! while kernel DMA holds it.
 
+pub mod local_uring;
 mod timers;
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::Waker;
+use rattle_async_core::laws::{URING_OP_CANCELLED, URING_OP_COMPLETED, URING_OP_SUBMITTED, uring_op_on_cqe, uring_op_on_drop};
 use rattle_async_core::owned_io::OwnedBuf;
 use rattle_async_core::traits::Interest;
 use rattle_async_reactor::{BackendKind, CustomReactorBackend, Reactor, is_linux_kernel};
@@ -19,6 +21,7 @@ use std::io;
 use std::os::linux;
 use std::sync::Mutex;
 
+pub use local_uring::{LocalIoUring, run_thread_per_core_uring};
 use crate::timers::{TimerQueue, monotonic_now_ms};
 
 /// Returns `true` on Linux 5.4+ when `io_uring_setup` succeeds with single-mmap ring support.
@@ -75,9 +78,9 @@ fn encode_poll_ud(tag: u64, fd: u32, tok: u32) -> u64 {
     tag | (((fd as u64) & FD_UD_MASK) << 32) | (tok as u64)
 }
 
-const ST_SUBMITTED: u8 = 1;
-const ST_COMPLETED: u8 = 2;
-const ST_CANCELLED: u8 = 3;
+const ST_SUBMITTED: u8 = URING_OP_SUBMITTED;
+const ST_COMPLETED: u8 = URING_OP_COMPLETED;
+const ST_CANCELLED: u8 = URING_OP_CANCELLED;
 
 #[derive(Drop)]
 struct UringFdEntry {
@@ -492,11 +495,15 @@ impl IoUringReactor {
             let mut i: usize = 0;
             while i < g.ops.len() {
                 if g.ops[i].id == id {
-                    if g.ops[i].state == ST_COMPLETED {
-                        rem = Some(g.ops.swap_remove(i));
-                    } else if g.ops[i].state == ST_SUBMITTED {
-                        g.ops[i].state = ST_CANCELLED;
-                        old_w = g.ops[i].waker.take();
+                    let st = g.ops[i].state;
+                    if st <= 3 {
+                        let step = uring_op_on_drop(st);
+                        g.ops[i].state = step.next;
+                        if step.action == 2 {
+                            rem = Some(g.ops.swap_remove(i));
+                        } else if step.next == ST_CANCELLED {
+                            old_w = g.ops[i].waker.take();
+                        }
                     }
                     break;
                 }
@@ -621,12 +628,16 @@ impl IoUringReactor {
                     let mut i: usize = 0;
                     while i < g.ops.len() {
                         if g.ops[i].id == id {
-                            if g.ops[i].state == ST_SUBMITTED {
-                                g.ops[i].state = ST_COMPLETED;
-                                g.ops[i].res = c.1;
-                                if let Some(w) = g.ops[i].waker.take() { due_wakers.push(w); }
-                            } else if g.ops[i].state == ST_CANCELLED {
-                                dropped_slots.push(g.ops.swap_remove(i));
+                            let st = g.ops[i].state;
+                            if st <= 3 {
+                                let step = uring_op_on_cqe(st);
+                                g.ops[i].state = step.next;
+                                if step.action == 1 {
+                                    g.ops[i].res = c.1;
+                                    if let Some(w) = g.ops[i].waker.take() { due_wakers.push(w); }
+                                } else if step.action == 2 {
+                                    dropped_slots.push(g.ops.swap_remove(i));
+                                }
                             }
                             break;
                         }
@@ -676,9 +687,16 @@ impl CustomReactorBackend for IoUringReactor {
     #[partial] fn cancel_op(&self, id: u64) { IoUringReactor::cancel_op(self, id); }
 }
 
-/// Start a `Reactor` backed by native Linux `IoUringReactor`.
+/// Start a `Reactor` backed by native Linux `IoUringReactor` (background driver thread).
 #[partial] #[unconfined]
 pub fn start_io_uring_reactor() -> io::Result<Reactor> {
     let backend = IoUringReactor::new()?;
     Ok(Reactor::from_custom(Box::new(backend)))
+}
+
+/// Start an inline `Reactor` backed by native Linux `IoUringReactor` (0 background threads!).
+#[partial] #[unconfined]
+pub fn start_io_uring_reactor_inline() -> io::Result<Reactor> {
+    let backend = IoUringReactor::new()?;
+    Ok(Reactor::from_custom_inline(Box::new(backend)))
 }

@@ -27,9 +27,9 @@ use std::thread;
 
 #[partial] #[unconfined]
 fn test_mode1_and_mode2() -> bool {
-    // Mode 1: CurrentThread via RuntimeBuilder
+    // Mode 1: CurrentThread via RuntimeBuilder (inline reactor, 1 OS thread total + LocalRuntime::metrics)
     let Ok(rt) = RuntimeBuilder::new_current_thread().build_local() else { return false; };
-    if rt.flavor() != RuntimeFlavor::CurrentThread { return false; }
+    if rt.flavor() != RuntimeFlavor::CurrentThread || !rt.is_inline_reactor() { return false; }
     let m1_ok = rt.block_on_with(|h| async move {
         if h.runtime_flavor() != RuntimeFlavor::CurrentThread { return false; }
         let cell = Rc::new(RefCell::new(0usize));
@@ -48,8 +48,30 @@ fn test_mode1_and_mode2() -> bool {
         for jh in joins {
             if let Ok(v) = jh.await { sum += v; } else { return false; }
         }
-        *cell.borrow() == 16 && sum == 120
+        // Verify automatic CoopBudget (128): greedy MpscReceiver yields to sibling before draining 200 msgs!
+        let (tx, mut rx) = mpsc_channel::<u32>(256);
+        let mut k: u32 = 0;
+        while k < 200 { let _ = tx.try_send(k); k += 1; }
+        drop(tx);
+        let sibling_ran_at = Rc::new(RefCell::new(0usize));
+        let drained = Rc::new(RefCell::new(0usize));
+        let d_g = drained.clone();
+        let greedy = h.spawn(async move {
+            while let Some(_) = rx.recv().await { *d_g.borrow_mut() += 1; }
+        });
+        let s_r = sibling_ran_at.clone();
+        let d_s = drained.clone();
+        let sib = h.spawn(async move { *s_r.borrow_mut() = *d_s.borrow(); });
+        let _ = greedy.await;
+        let _ = sib.await;
+        let coop_yielded = *sibling_ran_at.borrow() > 0 && *sibling_ran_at.borrow() < 200;
+        *cell.borrow() == 16 && sum == 120 && coop_yielded
     });
+    let lm = rt.metrics().snapshot();
+    if lm.polls_total == 0 || lm.spawned_total < 18 {
+        println!("  FAIL: LocalRuntime::metrics polls={} spawned={}", lm.polls_total, lm.spawned_total);
+        return false;
+    }
 
     // Mode 2: LocalSet (!Send task set)
     let local_set = LocalSet::new();
@@ -81,12 +103,12 @@ fn test_mode3_metrics_and_taskdump() -> bool {
         .lifo_slot(true)
         .enable_metrics(true)
         .build() else { return false; };
-    if rt.flavor() != RuntimeFlavor::MultiThread { return false; }
+    if rt.flavor() != RuntimeFlavor::MultiThread || !rt.is_inline_reactor() { return false; }
 
     let ok = rt.block_on_with(|h| async move {
         if h.runtime_flavor() != RuntimeFlavor::MultiThread { return false; }
 
-        // Spawn 2 named tasks held on a Notify so we inspect live TaskDump!
+        // Spawn 2 named + 1 unnamed task held on a Notify so we inspect live all-task TaskDump!
         let gate = Arc::new(Notify::new());
         let started = Arc::new(AtomicUsize::new(0));
         let g1 = gate.clone();
@@ -103,9 +125,15 @@ fn test_mode3_metrics_and_taskdump() -> bool {
             g2.notified().await;
             22usize
         });
-        // Wait briefly for both named tasks to enter their first poll.
+        let g3 = gate.clone();
+        let s3 = started.clone();
+        let t3 = h.spawn(async move {
+            s3.fetch_add(1, Ordering::SeqCst);
+            g3.notified().await;
+            33usize
+        });
         let mut spin: usize = 0;
-        while started.load(Ordering::SeqCst) < 2 && spin < 200 {
+        while started.load(Ordering::SeqCst) < 3 && spin < 200 {
             h.sleep_ms(1).await;
             spin += 1;
         }
@@ -113,17 +141,21 @@ fn test_mode3_metrics_and_taskdump() -> bool {
         let formatted = h.format_task_dump();
         let mut saw_http = false;
         let mut saw_probe = false;
+        let mut saw_unnamed = false;
+        let mut saw_created = false;
         let mut di: usize = 0;
         while di < dump.len() {
             if dump[di].name.as_str() == "http-worker" { saw_http = true; }
             if dump[di].name.as_str() == "health-probe" { saw_probe = true; }
+            if dump[di].name.as_str() == "<unnamed>" { saw_unnamed = true; }
+            if dump[di].created_ms > 0 { saw_created = true; }
             di += 1;
         }
         gate.notify_waiters();
-        let named_ok = saw_http && saw_probe && !formatted.is_empty()
-            && t1.await == Ok(11) && t2.await == Ok(22);
+        let named_ok = saw_http && saw_probe && saw_unnamed && saw_created && !formatted.is_empty()
+            && t1.await == Ok(11) && t2.await == Ok(22) && t3.await == Ok(33);
 
-        // Hammer work-stealing + LIFO slot + bounded BlockingPool (16 jobs > cap 4!) + block_in_place + unconstrained
+        // Hammer work-stealing + LIFO slot + reusable bounded BlockingPool (24 jobs on cap 4!)
         let (tx, mut rx) = mpsc_channel::<u64>(64);
         let mut producers = Vec::new();
         let mut p: u64 = 0;
@@ -142,10 +174,10 @@ fn test_mode3_metrics_and_taskdump() -> bool {
         }).await;
         for jh in producers { if jh.await.is_err() { return false; } }
 
-        // Bounded BlockingPool: 16 blocking jobs on max_blocking_threads=4
+        // Reusable bounded BlockingPool: 24 blocking jobs on max_blocking_threads=4 -> <= 4 OS threads!
         let mut bjs = Vec::new();
         let mut b: usize = 0;
-        while b < 16 {
+        while b < 24 {
             bjs.push(h.spawn_blocking(move || (b * 3 + 1)));
             b += 1;
         }
@@ -153,21 +185,27 @@ fn test_mode3_metrics_and_taskdump() -> bool {
         for jh in bjs {
             if let Ok(v) = jh.await { bsum += v; } else { return false; }
         }
-        let bip = block_in_place(|| 1337u64);
+        let b_threads = h.blocking_threads_spawned();
+        let bip = h.block_in_place(|| block_in_place(|| 1337u64));
 
         let snap = h.metrics().snapshot();
+        let lat_total = snap.bucket_lt_100us + snap.bucket_lt_1ms + snap.bucket_lt_10ms + snap.bucket_ge_10ms;
         let metrics_ok = snap.num_workers == 4
             && snap.spawned_total >= 200
             && snap.completed_total >= 200
-            && snap.polls_total >= 200;
+            && snap.polls_total >= 200
+            && lat_total >= 200
+            && snap.reactor_wakeups > 0
+            && b_threads > 0 && b_threads <= 4;
         println!(
-            "  [2/5] Mode 3 (MultiThread LIFO/half-steal/BlockingPool) + Metrics(spawned={}, polls={}, lifo={}, steals={}) + TaskDump PASS",
-            snap.spawned_total, snap.polls_total, snap.lifo_hits_total, snap.steals_total
+            "  [2/5] Mode 3 (MultiThread lock-free deque + inline IoDriver + BlockingPool[{b_threads}/4 threads]) + Metrics(polls={}, lat_hist={}, wakeups={}, lifo={}, steals={}) + TaskDump PASS",
+            snap.polls_total, lat_total, snap.reactor_wakeups, snap.lifo_hits_total, snap.steals_total
         );
-        named_ok && sum == 19_900 && bsum == 376 && bip == 1337 && metrics_ok
+        named_ok && sum == 19_900 && bsum == 852 && bip == 1337 && metrics_ok
     });
-    if !ok { println!("  FAIL: Mode 3 metrics/taskdump"); }
-    ok
+    let shut_ok = rt.shutdown_timeout(500);
+    if !ok || !shut_ok { println!("  FAIL: Mode 3 ok={ok} shutdown_timeout={shut_ok}"); }
+    ok && shut_ok
 }
 
 #[partial] #[unconfined]
@@ -489,6 +527,6 @@ fn main() -> u8 {
     if !test_mode4_thread_per_core() { return 3; }
     if !test_mode6_sim_cluster() { return 4; }
     if !test_1000_conn_stress() { return 5; }
-    println!("PASS: rattle-async v0.4.0 ALL 6 MODES + Metrics + TaskDump + SimCluster + 1,000-conn stress");
+    println!("PASS: rattle-async v0.5.0 ALL 6 MODES + Inline Reactor + Lock-Free Deque + CoopBudget + Metrics + TaskDump + SimCluster + 1,000-conn stress");
     0
 }

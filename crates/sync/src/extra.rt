@@ -5,6 +5,7 @@
 
 use core::future::Future;
 use core::task::{Context, Poll, Waker};
+use rattle_async_core::laws::{COOP_BUDGET_LIMIT, coop_consume};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -65,7 +66,11 @@ impl<T: Drop> UnboundedSender<T> {
     }
 }
 
-pub struct UnboundedReceiver<T> { shared: Arc<UnboundedShared<T>> }
+pub struct UnboundedReceiver<T> {
+    shared: Arc<UnboundedShared<T>>,
+    coop_rem: u32,
+    unconstrained: bool,
+}
 
 impl<T: Drop> Drop for UnboundedReceiver<T> {
     #[partial]
@@ -79,6 +84,8 @@ impl<T: Drop> Drop for UnboundedReceiver<T> {
 }
 
 impl<T: Drop> UnboundedReceiver<T> {
+    pub fn set_unconstrained(&mut self, enabled: bool) { self.unconstrained = enabled; }
+
     #[partial]
     pub fn try_recv(&mut self) -> Option<T> {
         let mut g = self.shared.state.lock();
@@ -99,10 +106,21 @@ impl<'a, T: Drop> Future for UnboundedRecvFuture<'a, T> {
 
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Option<T>> {
+        if !self.receiver.unconstrained {
+            let cur = if self.receiver.coop_rem > COOP_BUDGET_LIMIT { COOP_BUDGET_LIMIT } else { self.receiver.coop_rem };
+            let step = coop_consume(cur);
+            if step.must_yield == 1 {
+                self.receiver.coop_rem = COOP_BUDGET_LIMIT;
+                context.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            self.receiver.coop_rem = step.remaining;
+        }
         let wc = context.waker().clone();
         let mut g = self.receiver.shared.state.lock();
         if let Some(v) = g.queue.pop_front() { g.unlock(); drop(wc); return Poll::Ready(Some(v)); }
         if g.senders == 0 { g.unlock(); drop(wc); return Poll::Ready(None); }
+        self.receiver.coop_rem = COOP_BUDGET_LIMIT;
         let old = g.recv_waker.replace(wc);
         g.unlock();
         drop(old);
@@ -118,7 +136,10 @@ pub fn unbounded_channel<T: Drop>() -> (UnboundedSender<T>, UnboundedReceiver<T>
             queue: VecDeque::new(), senders: 1, rx_closed: false, recv_waker: None,
         }),
     });
-    (UnboundedSender { shared: shared.clone() }, UnboundedReceiver { shared })
+    (
+        UnboundedSender { shared: shared.clone() },
+        UnboundedReceiver { shared, coop_rem: COOP_BUDGET_LIMIT, unconstrained: false },
+    )
 }
 
 #[derive(Drop)]

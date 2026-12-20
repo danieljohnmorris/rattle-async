@@ -18,7 +18,7 @@ use rattle_async::sync::{Notify, mpsc_channel};
 use rattle_async::task::{EitherOut, race};
 use rattle_async::time::monotonic_now_ms;
 use rattle_async::{BackendKind, CurrentThreadRuntime, LocalRuntime, Runtime, RuntimeBuilder};
-use rattle_async_uring::{has_linux_io_uring, start_io_uring_reactor};
+use rattle_async_uring::{has_linux_io_uring, run_thread_per_core_uring, start_io_uring_reactor_inline};
 use std::sync::Arc;
 use std::thread;
 
@@ -141,7 +141,7 @@ fn bench_tcp_echo(mode: u8) -> bool {
     let rt_res = if mode == 1 {
         Runtime::new_multi_thread_poll(4)
     } else if mode == 2 {
-        match start_io_uring_reactor() {
+        match start_io_uring_reactor_inline() {
             Ok(r) => Ok(Runtime::from_reactor(4, r)),
             Err(e) => Err(e),
         }
@@ -250,7 +250,7 @@ fn bench_http_loopback(mode: u8) -> bool {
     let rt_res = if mode == 1 {
         Runtime::new_multi_thread_poll(4)
     } else if mode == 2 {
-        match start_io_uring_reactor() {
+        match start_io_uring_reactor_inline() {
             Ok(r) => Ok(Runtime::from_reactor(4, r)),
             Err(e) => Err(e),
         }
@@ -544,6 +544,37 @@ fn bench_sim_cluster() -> bool {
 
 #[partial]
 #[unconfined]
+fn bench_local_io_uring_tpc() -> bool {
+    let cores: usize = 4;
+    let batches: usize = 256;
+    let batch_sz: u32 = 64;
+    let total_ops: u64 = (cores * batches * (batch_sz as usize)) as u64;
+    let done = Arc::new(AtomicUsize::new(0));
+    let t0 = monotonic_now_ms();
+    let d_c = done.clone();
+    run_thread_per_core_uring(cores, 256, move |_cid, res| {
+        let Ok(mut ring) = res else { return; };
+        let mut cqes: Vec<(u64, i32, u32)> = Vec::with_capacity(batch_sz as usize);
+        let mut b: usize = 0;
+        while b < batches {
+            let mut i: u32 = 0;
+            while i < batch_sz { ring.queue_nop(i as u64); i += 1; }
+            cqes.clear();
+            let _ = ring.submit_and_wait(batch_sz, &mut cqes);
+            d_c.fetch_add(cqes.len(), Ordering::Relaxed);
+            b += 1;
+        }
+    });
+    let ms = monotonic_now_ms().saturating_sub(t0);
+    let got = done.load(Ordering::SeqCst) as u64;
+    let ops_s = rate_per_sec(got, ms);
+    let ok = got == total_ops;
+    println!("bench_local_io_uring_tpc: cores={cores}, ops={got}, elapsed={ms}ms, throughput={ops_s} ops/s, ok={ok}");
+    ok
+}
+
+#[partial]
+#[unconfined]
 fn main() -> u8 {
     let b1 = bench_mpsc_local();
     let b2 = bench_mpsc_multi();
@@ -553,7 +584,7 @@ fn main() -> u8 {
     let b5 = bench_http_loopback(0);
     let b_tpc = bench_thread_per_core_tcp();
     let b_ep = if is_linux_kernel() && has_linux_io_uring() {
-        bench_tcp_echo(2) && bench_http_loopback(2)
+        bench_tcp_echo(2) && bench_http_loopback(2) && bench_local_io_uring_tpc()
     } else {
         true
     };

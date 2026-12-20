@@ -1,10 +1,10 @@
 # maraca.dev seed manifest for `rattle_async` (batteries-included umbrella)
 [seed]
 name = "rattle_async"
-version = "0.4.0"
+version = "0.5.0"
 license = "Apache-2.0"
 repository = "https://github.com/danieljohnmorris/rattle-async"
-homepage = "https://github.com/danieljohnmorris/rattle-async"
+homepage = "https://danieljohnmorris.github.io/rattle-async/"
 description = "6-mode, Tokio-surpassing, pure-Rattle, AnTT-verified async runtime: CurrentThread/LocalSet/MultiThread(LIFO+half-steal)/ThreadPerCore(SO_REUSEPORT)/IoUring/SimCluster, built-in RuntimeMetrics+TaskDump, 6 AnTT kernels."
 keywords = ["async", "runtime", "tokio", "antt", "networking", "arm64"]
 entry = "crates/rattle_async/src/lib.rt"

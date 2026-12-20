@@ -1,11 +1,14 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! `rattle_async` — 6-mode, Tokio-surpassing, pure-Rattle, AnTT-verified async runtime (`v0.4.0`).
+//! `rattle_async` — 6-mode, inline-reactor, lock-free, AnTT-verified pure-Rattle async runtime (`v0.5.0`).
 
 pub mod builder;
 
+use std::marker::Unconditional;
+use rattle_async_core::traits::{IoDriver, ParkWaker};
 use std::future::Future;
+use std::sync::Arc;
 
 pub use builder::RuntimeBuilder;
 pub use rattle_async_core::{join, select};
@@ -41,15 +44,11 @@ pub mod io {
     pub use rattle_async_net::OwnedMemIo;
 }
 
-/// Core combinators, lifecycle state machine, and driver traits.
-pub mod core {
-    pub use rattle_async_core::*;
-}
+/// Core combinators, proved runtime laws, lifecycle state machine, and driver traits.
+pub mod core { pub use rattle_async_core::*; }
 
 /// Built-in zero-dependency runtime telemetry (`RuntimeMetrics`) and live task inspection (`TaskDump`).
-pub mod metrics {
-    pub use rattle_async_metrics::*;
-}
+pub mod metrics { pub use rattle_async_metrics::*; }
 
 /// Task handles, structured concurrency (`JoinSet`, `LocalSet`), cooperative budget, `block_in_place`.
 pub mod task {
@@ -65,10 +64,7 @@ pub mod task {
 
 /// Full Tokio-parity async sync suite (`oneshot`, bounded & unbounded `mpsc`, `broadcast`, `watch`,
 /// `Notify`, `Semaphore`, `AsyncMutex`, `AsyncRwLock`, `Barrier`, `CancellationToken`, `TaskTracker`).
-pub mod sync {
-    pub use rattle_async_channels::*;
-    pub use rattle_async_sync::*;
-}
+pub mod sync { pub use rattle_async_channels::*; pub use rattle_async_sync::*; }
 
 /// Utilities (`CancellationToken`, `TaskTracker`, `Slab`, `SlabKey`).
 pub mod util {
@@ -97,29 +93,20 @@ pub mod time {
         Deadline, Elapsed, Interval, MissedTickBehavior, Sleep, Timeout, interval_ms, sleep_ms,
         sleep_until, timeout_ms,
     };
-    pub use rattle_async_reactor::monotonic_now_ms;
+    pub use rattle_async_reactor::{monotonic_now_ms, monotonic_now_us};
 }
 
 /// Asynchronous filesystem operations (`read_file`, `write_file`, `remove_file`).
-pub mod fs {
-    pub use rattle_async_fs::{read_file, remove_file, write_file};
-}
+pub mod fs { pub use rattle_async_fs::{read_file, remove_file, write_file}; }
 
 /// Asynchronous process signals (`ctrl_c`, `SignalHandle`, `probe_linux_signalfd`).
-pub mod signal {
-    pub use rattle_async_fs::{SignalHandle, ctrl_c, probe_linux_signalfd};
-}
+pub mod signal { pub use rattle_async_fs::{SignalHandle, ctrl_c, probe_linux_signalfd}; }
 
-/// Cross-platform O(1) reactor & pluggable backend hook.
-pub mod reactor {
-    pub use rattle_async_reactor::*;
-}
+/// Cross-platform O(1) inline & background reactor + pluggable backend hook.
+pub mod reactor { pub use rattle_async_reactor::*; }
 
 /// Deterministic virtual-clock runtime (`SimRuntime`) & multi-host fault simulator (`SimCluster`).
-pub mod sim {
-    pub use rattle_async_sim::*;
-    pub use rattle_async_sim_net::*;
-}
+pub mod sim { pub use rattle_async_sim::*; pub use rattle_async_sim_net::*; }
 
 #[derive(Clone, Drop)]
 pub struct LocalRuntimeHandle {
@@ -130,48 +117,24 @@ pub struct LocalRuntimeHandle {
 
 impl LocalRuntimeHandle {
     pub fn runtime_flavor(&self) -> RuntimeFlavor { self.flavor }
+    pub fn metrics(&self) -> RuntimeMetrics { self.executor.metrics() }
 
     #[partial]
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
-    where
-        F: Future + Drop + 'static,
-        F::Output: Drop + 'static,
+    where F: Future + Drop + 'static, F::Output: Drop + 'static
     {
         self.executor.spawn(future)
     }
 
-    #[partial] #[unconfined]
-    pub fn sleep_ms(&self, duration_ms: u64) -> time::Sleep { time::sleep_ms(self.reactor.clone(), duration_ms) }
-    #[partial] #[unconfined]
-    pub fn interval_ms(&self, period_ms: u64) -> time::Interval { time::interval_ms(self.reactor.clone(), period_ms) }
-    #[partial] #[unconfined]
-    pub fn timeout_ms<F: Future + Drop>(&self, duration_ms: u64, future: F) -> time::Timeout<F> {
-        time::timeout_ms(self.reactor.clone(), duration_ms, future)
-    }
-    #[partial] #[unconfined]
-    pub fn tcp_bind(&self, addr: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> {
-        net::AsyncTcpListener::bind(self.reactor.clone(), addr)
-    }
-    #[partial] #[unconfined]
-    pub fn tcp_bind_reuseport(&self, addr: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> {
-        net::AsyncTcpListener::bind_reuseport(self.reactor.clone(), addr)
-    }
-    #[partial] #[unconfined]
-    pub fn tcp_connect(&self, addr: net::SocketAddrV4) -> net::ConnectFuture {
-        net::AsyncTcpStream::connect(self.reactor.clone(), addr)
-    }
-    #[partial] #[unconfined]
-    pub fn udp_bind(&self, addr: net::SocketAddrV4) -> std::io::Result<net::AsyncUdpSocket> {
-        net::AsyncUdpSocket::bind(self.reactor.clone(), addr)
-    }
-    #[partial] #[unconfined]
-    pub fn unix_bind(&self, path: &str) -> std::io::Result<net::AsyncUnixListener> {
-        net::AsyncUnixListener::bind(self.reactor.clone(), path)
-    }
-    #[partial] #[unconfined]
-    pub fn unix_connect(&self, path: &str) -> std::io::Result<net::AsyncUnixStream> {
-        net::AsyncUnixStream::connect(self.reactor.clone(), path)
-    }
+    #[partial] #[unconfined] pub fn sleep_ms(&self, ms: u64) -> time::Sleep { time::sleep_ms(self.reactor.clone(), ms) }
+    #[partial] #[unconfined] pub fn interval_ms(&self, ms: u64) -> time::Interval { time::interval_ms(self.reactor.clone(), ms) }
+    #[partial] #[unconfined] pub fn timeout_ms<F: Future + Drop>(&self, ms: u64, fut: F) -> time::Timeout<F> { time::timeout_ms(self.reactor.clone(), ms, fut) }
+    #[partial] #[unconfined] pub fn tcp_bind(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> { net::AsyncTcpListener::bind(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn tcp_bind_reuseport(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> { net::AsyncTcpListener::bind_reuseport(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn tcp_connect(&self, a: net::SocketAddrV4) -> net::ConnectFuture { net::AsyncTcpStream::connect(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn udp_bind(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncUdpSocket> { net::AsyncUdpSocket::bind(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn unix_bind(&self, p: &str) -> std::io::Result<net::AsyncUnixListener> { net::AsyncUnixListener::bind(self.reactor.clone(), p) }
+    #[partial] #[unconfined] pub fn unix_connect(&self, p: &str) -> std::io::Result<net::AsyncUnixStream> { net::AsyncUnixStream::connect(self.reactor.clone(), p) }
 }
 
 #[derive(Clone, Drop)]
@@ -184,79 +147,52 @@ pub struct Handle {
 impl Handle {
     pub fn runtime_flavor(&self) -> RuntimeFlavor { self.flavor }
     pub fn metrics(&self) -> RuntimeMetrics { self.executor.metrics() }
+    pub fn blocking_threads_spawned(&self) -> u64 { self.executor.blocking_threads_spawned() }
     #[partial] pub fn dump_tasks(&self) -> Vec<TaskInfo> { self.executor.dump_tasks() }
     #[partial] pub fn format_task_dump(&self) -> String { self.executor.format_task_dump() }
 
     #[partial]
+    pub fn block_in_place<F, R>(&self, f: F) -> R
+    where F: FnOnce() -> R, requires { F-FnOnce.pre f tt }
+    {
+        self.executor.block_in_place(f)
+    }
+
+    #[partial]
     pub fn spawn<F>(&self, future: F) -> PoolJoinHandle<F::Output>
-    where
-        F: Future + Send + Drop + 'static,
-        F::Output: Send + Drop + 'static,
+    where F: Future + Send + Drop + 'static, F::Output: Send + Drop + 'static
     {
         self.executor.spawn(future)
     }
 
     #[partial]
     pub fn spawn_named<F>(&self, name: &str, future: F) -> PoolJoinHandle<F::Output>
-    where
-        F: Future + Send + Drop + 'static,
-        F::Output: Send + Drop + 'static,
+    where F: Future + Send + Drop + 'static, F::Output: Send + Drop + 'static
     {
         self.executor.spawn_named(name, future)
     }
 
     #[partial]
     pub fn spawn_blocking<F, T>(&self, work: F) -> PoolJoinHandle<T>
-    where
-        F: FnOnce() -> T + Send + Drop + 'static,
-        T: Send + Drop + 'static,
-        requires { F-FnOnce.pre work tt }
+    where F: FnOnce() -> T + Unconditional + Send + Drop + 'static, T: Send + Drop + 'static
     {
         self.executor.spawn_blocking(work)
     }
 
-    #[partial] #[unconfined]
-    pub fn sleep_ms(&self, duration_ms: u64) -> time::Sleep { time::sleep_ms(self.reactor.clone(), duration_ms) }
-    #[partial] #[unconfined]
-    pub fn interval_ms(&self, period_ms: u64) -> time::Interval { time::interval_ms(self.reactor.clone(), period_ms) }
-    #[partial] #[unconfined]
-    pub fn timeout_ms<F: Future + Drop>(&self, duration_ms: u64, future: F) -> time::Timeout<F> {
-        time::timeout_ms(self.reactor.clone(), duration_ms, future)
-    }
-    #[partial] #[unconfined]
-    pub fn tcp_bind(&self, addr: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> {
-        net::AsyncTcpListener::bind(self.reactor.clone(), addr)
-    }
-    #[partial] #[unconfined]
-    pub fn tcp_bind_reuseport(&self, addr: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> {
-        net::AsyncTcpListener::bind_reuseport(self.reactor.clone(), addr)
-    }
-    #[partial] #[unconfined]
-    pub fn tcp_connect(&self, addr: net::SocketAddrV4) -> net::ConnectFuture {
-        net::AsyncTcpStream::connect(self.reactor.clone(), addr)
-    }
-    #[partial] #[unconfined]
-    pub fn tcp6_bind(&self, addr: net::SocketAddrV6) -> std::io::Result<net::AsyncTcpListenerV6> {
-        net::AsyncTcpListenerV6::bind(self.reactor.clone(), addr)
-    }
-    #[partial] #[unconfined]
-    pub fn tcp6_connect(&self, addr: net::SocketAddrV6) -> std::io::Result<net::AsyncTcpStreamV6> {
-        net::AsyncTcpStreamV6::connect(self.reactor.clone(), addr)
-    }
-    #[partial] #[unconfined]
-    pub fn udp_bind(&self, addr: net::SocketAddrV4) -> std::io::Result<net::AsyncUdpSocket> {
-        net::AsyncUdpSocket::bind(self.reactor.clone(), addr)
-    }
-    #[partial] #[unconfined]
-    pub fn unix_bind(&self, path: &str) -> std::io::Result<net::AsyncUnixListener> {
-        net::AsyncUnixListener::bind(self.reactor.clone(), path)
-    }
-    #[partial] #[unconfined]
-    pub fn unix_connect(&self, path: &str) -> std::io::Result<net::AsyncUnixStream> {
-        net::AsyncUnixStream::connect(self.reactor.clone(), path)
-    }
+    #[partial] #[unconfined] pub fn sleep_ms(&self, ms: u64) -> time::Sleep { time::sleep_ms(self.reactor.clone(), ms) }
+    #[partial] #[unconfined] pub fn interval_ms(&self, ms: u64) -> time::Interval { time::interval_ms(self.reactor.clone(), ms) }
+    #[partial] #[unconfined] pub fn timeout_ms<F: Future + Drop>(&self, ms: u64, fut: F) -> time::Timeout<F> { time::timeout_ms(self.reactor.clone(), ms, fut) }
+    #[partial] #[unconfined] pub fn tcp_bind(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> { net::AsyncTcpListener::bind(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn tcp_bind_reuseport(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> { net::AsyncTcpListener::bind_reuseport(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn tcp_connect(&self, a: net::SocketAddrV4) -> net::ConnectFuture { net::AsyncTcpStream::connect(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn tcp6_bind(&self, a: net::SocketAddrV6) -> std::io::Result<net::AsyncTcpListenerV6> { net::AsyncTcpListenerV6::bind(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn tcp6_connect(&self, a: net::SocketAddrV6) -> std::io::Result<net::AsyncTcpStreamV6> { net::AsyncTcpStreamV6::connect(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn udp_bind(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncUdpSocket> { net::AsyncUdpSocket::bind(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn unix_bind(&self, p: &str) -> std::io::Result<net::AsyncUnixListener> { net::AsyncUnixListener::bind(self.reactor.clone(), p) }
+    #[partial] #[unconfined] pub fn unix_connect(&self, p: &str) -> std::io::Result<net::AsyncUnixStream> { net::AsyncUnixStream::connect(self.reactor.clone(), p) }
 }
 
+/// Single-threaded runtime with inline same-thread reactor parking (1 OS thread total — 0 background threads!).
 #[derive(Drop)]
 pub struct LocalRuntime {
     executor: CurrentThreadRuntime,
@@ -267,32 +203,60 @@ pub struct LocalRuntime {
 impl LocalRuntime {
     #[partial] #[unconfined]
     pub fn new() -> std::io::Result<LocalRuntime> { LocalRuntime::with_flavor(RuntimeFlavor::CurrentThread) }
+
     #[partial] #[unconfined]
     pub fn with_flavor(flavor: RuntimeFlavor) -> std::io::Result<LocalRuntime> {
-        Ok(LocalRuntime { executor: CurrentThreadRuntime::new(), reactor: Reactor::new()?, flavor })
+        let reactor = Reactor::new_inline()?;
+        Ok(LocalRuntime::from_reactor_with_flavor(reactor, flavor))
     }
+
+    #[partial]
     pub fn from_reactor(reactor: Reactor) -> LocalRuntime {
-        LocalRuntime { executor: CurrentThreadRuntime::new(), reactor, flavor: RuntimeFlavor::CurrentThread }
+        LocalRuntime::from_reactor_with_flavor(reactor, RuntimeFlavor::CurrentThread)
     }
+
+    #[partial]
+    pub fn from_reactor_with_flavor(reactor: Reactor, flavor: RuntimeFlavor) -> LocalRuntime {
+        let executor = CurrentThreadRuntime::new();
+        if reactor.is_inline() {
+            let pw: Arc<dyn ParkWaker + Send + Sync + Drop> = Arc::new(reactor.handle());
+            executor.set_park_waker(pw);
+        }
+        LocalRuntime { executor, reactor, flavor }
+    }
+
     pub fn flavor(&self) -> RuntimeFlavor { self.flavor }
+    pub fn is_inline_reactor(&self) -> bool { self.reactor.is_inline() }
+    pub fn metrics(&self) -> RuntimeMetrics { self.executor.metrics() }
     pub fn handle(&self) -> LocalRuntimeHandle {
         LocalRuntimeHandle { executor: self.executor.handle(), reactor: self.reactor.handle(), flavor: self.flavor }
     }
     pub fn backend_kind(&self) -> BackendKind { self.reactor.backend_kind() }
-    #[partial]
-    pub fn block_on<F: Future + Drop>(&self, future: F) -> F::Output { self.executor.block_on(future) }
-    #[partial]
+
+    #[partial] #[unconfined]
+    pub fn block_on<F: Future + Drop>(&self, future: F) -> F::Output {
+        if self.reactor.is_inline() {
+            let rh = self.reactor.handle();
+            let metrics = self.executor.metrics();
+            self.executor.block_on_with_parker(future, move || {
+                rh.poll_once(50);
+                metrics.inc_reactor_wakeups();
+            })
+        } else {
+            self.executor.block_on(future)
+        }
+    }
+
+    #[partial] #[unconfined]
     pub fn block_on_with<F, Fut>(&self, make: F) -> Fut::Output
-    where
-        F: FnOnce(LocalRuntimeHandle) -> Fut,
-        Fut: Future + Drop,
-        requires { (h : _) → F-FnOnce.pre make h }
+    where F: FnOnce(LocalRuntimeHandle) -> Fut, Fut: Future + Drop, requires { (h : _) → F-FnOnce.pre make h }
     {
         let fut = make(self.handle());
-        self.executor.block_on(fut)
+        self.block_on(fut)
     }
 }
 
+/// Multi-threaded work-stealing runtime with inline `IoDriver` (0 dedicated reactor threads!).
 #[derive(Drop)]
 pub struct Runtime {
     executor: MultiThreadRuntime,
@@ -302,61 +266,59 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn builder() -> RuntimeBuilder { RuntimeBuilder::new_multi_thread() }
-    #[partial] #[unconfined]
-    pub fn new_current_thread() -> std::io::Result<LocalRuntime> { LocalRuntime::new() }
+    #[partial] #[unconfined] pub fn new_current_thread() -> std::io::Result<LocalRuntime> { LocalRuntime::new() }
+
     #[partial] #[unconfined]
     pub fn new_multi_thread(workers: usize) -> std::io::Result<Runtime> {
-        Ok(Runtime {
-            executor: MultiThreadRuntime::new(workers),
-            reactor: Reactor::new()?,
-            flavor: RuntimeFlavor::MultiThread,
-        })
+        let reactor = Reactor::new_inline()?;
+        Ok(Runtime::from_config_and_reactor(RuntimeConfig::defaults(workers), reactor, RuntimeFlavor::MultiThread))
     }
+
+    #[partial]
+    pub fn from_config_and_reactor(config: RuntimeConfig, reactor: Reactor, flavor: RuntimeFlavor) -> Runtime {
+        let drv: Option<Arc<dyn IoDriver + Send + Sync + Drop>> = if reactor.is_inline() {
+            Some(Arc::new(reactor.handle()))
+        } else {
+            None
+        };
+        Runtime { executor: MultiThreadRuntime::with_driver(config, drv), reactor, flavor }
+    }
+
     #[partial]
     pub fn from_parts(executor: MultiThreadRuntime, reactor: Reactor, flavor: RuntimeFlavor) -> Runtime {
         Runtime { executor, reactor, flavor }
     }
+
     #[partial]
     pub fn from_reactor(workers: usize, reactor: Reactor) -> Runtime {
-        let flavor = if reactor.backend_kind() == BackendKind::IoUring {
-            RuntimeFlavor::IoUring
-        } else {
-            RuntimeFlavor::MultiThread
-        };
-        Runtime { executor: MultiThreadRuntime::new(workers), reactor, flavor }
+        let flavor = if reactor.backend_kind() == BackendKind::IoUring { RuntimeFlavor::IoUring } else { RuntimeFlavor::MultiThread };
+        Runtime::from_config_and_reactor(RuntimeConfig::defaults(workers), reactor, flavor)
     }
+
     #[partial] #[unconfined]
     pub fn new_multi_thread_epoll(workers: usize) -> std::io::Result<Runtime> {
-        Ok(Runtime {
-            executor: MultiThreadRuntime::new(workers),
-            reactor: Reactor::new_epoll()?,
-            flavor: RuntimeFlavor::MultiThread,
-        })
+        Ok(Runtime::from_config_and_reactor(RuntimeConfig::defaults(workers), Reactor::new_epoll_inline()?, RuntimeFlavor::MultiThread))
     }
+
     #[partial] #[unconfined]
     pub fn new_multi_thread_poll(workers: usize) -> std::io::Result<Runtime> {
-        Ok(Runtime {
-            executor: MultiThreadRuntime::new(workers),
-            reactor: Reactor::new_poll()?,
-            flavor: RuntimeFlavor::MultiThread,
-        })
+        Ok(Runtime::from_config_and_reactor(RuntimeConfig::defaults(workers), Reactor::new_poll_inline()?, RuntimeFlavor::MultiThread))
     }
+
     pub fn flavor(&self) -> RuntimeFlavor { self.flavor }
+    pub fn is_inline_reactor(&self) -> bool { self.reactor.is_inline() }
     pub fn metrics(&self) -> RuntimeMetrics { self.executor.metrics() }
+    pub fn blocking_threads_spawned(&self) -> u64 { self.executor.blocking_threads_spawned() }
     #[partial] pub fn dump_tasks(&self) -> Vec<TaskInfo> { self.executor.dump_tasks() }
     #[partial] pub fn format_task_dump(&self) -> String { self.executor.format_task_dump() }
-    pub fn handle(&self) -> Handle {
-        Handle { executor: self.executor.handle(), reactor: self.reactor.handle(), flavor: self.flavor }
-    }
+    #[partial] pub fn shutdown_timeout(self, timeout_ms: u64) -> bool { self.executor.shutdown_timeout(timeout_ms) }
+    pub fn handle(&self) -> Handle { Handle { executor: self.executor.handle(), reactor: self.reactor.handle(), flavor: self.flavor } }
     pub fn backend_kind(&self) -> BackendKind { self.reactor.backend_kind() }
-    #[partial]
-    pub fn block_on<F: Future + Drop>(&self, future: F) -> F::Output { self.executor.block_on(future) }
+    #[partial] pub fn block_on<F: Future + Drop>(&self, future: F) -> F::Output { self.executor.block_on(future) }
+
     #[partial]
     pub fn block_on_with<F, Fut>(&self, make: F) -> Fut::Output
-    where
-        F: FnOnce(Handle) -> Fut,
-        Fut: Future + Drop,
-        requires { (h : _) → F-FnOnce.pre make h }
+    where F: FnOnce(Handle) -> Fut, Fut: Future + Drop, requires { (h : _) → F-FnOnce.pre make h }
     {
         let fut = make(self.handle());
         self.executor.block_on(fut)

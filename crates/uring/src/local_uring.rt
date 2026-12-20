@@ -1,0 +1,210 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! True lock-free ring-per-thread `LocalIoUring` (`!Send`, ZERO `Mutex`, ZERO `eventfd`) (`RA-045`).
+//!
+//! Each worker thread owns its own Linux `io_uring` SQ/CQ mmap exclusively and batches SQEs
+//! (`IORING_OP_NOP`, `IORING_OP_ACCEPT`, `IORING_OP_RECV`, `IORING_OP_SEND`, `IORING_OP_POLL_ADD`,
+//! `IORING_OP_TIMEOUT`) into a single `io_uring_enter` syscall per turn — Monoio/Glommio style!
+
+use core::sync::atomic::{AtomicU32, Ordering};
+use std::io;
+use std::os::linux;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::thread;
+
+const IORING_OFF_SQ_RING: usize = 0;
+const IORING_OFF_SQES: usize = 0x1000_0000;
+const IORING_ENTER_GETEVENTS: u32 = 1;
+const PROT_RW: u32 = 3;
+const MAP_SHARED_POP: u32 = 0x8001;
+const SOCK_NONBLOCK_CLOEXEC: u32 = 0x8_0800;
+
+pub const LOCAL_OP_NOP: u8 = 0;
+pub const LOCAL_OP_POLL_ADD: u8 = 6;
+pub const LOCAL_OP_TIMEOUT: u8 = 11;
+pub const LOCAL_OP_ACCEPT: u8 = 13;
+pub const LOCAL_OP_READ: u8 = 22;
+pub const LOCAL_OP_WRITE: u8 = 23;
+pub const LOCAL_OP_SEND: u8 = 26;
+pub const LOCAL_OP_RECV: u8 = 27;
+
+fn rd_u32(b: &[u8], off: usize) -> u32 {
+    if off + 3 >= b.len() { return 0; }
+    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
+/// Single-thread `!Send` Linux `io_uring` instance — ZERO `Mutex`, ZERO `eventfd`, batched SQEs.
+pub struct LocalIoUring {
+    _not_send: Rc<u8>,
+    ring_fd: u32,
+    ring_base: usize,
+    ring_sz: usize,
+    sqes_base: usize,
+    sqes_sz: usize,
+    sq_entries: u32,
+    sq_head_off: usize,
+    sq_tail_off: usize,
+    sq_mask: u32,
+    sq_array_off: usize,
+    cq_head_off: usize,
+    cq_tail_off: usize,
+    cq_mask: u32,
+    cq_cqes_off: usize,
+    pending_sqes: u32,
+    timeout_ts: Box<[u8; 16]>,
+}
+
+impl LocalIoUring {
+    #[partial] #[unconfined]
+    pub fn new(entries: u32) -> io::Result<LocalIoUring> {
+        let cap = if entries < 16 { 16 } else if entries > 4096 { 4096 } else { entries };
+        let mut params = [0u8; 120];
+        let fd = linux::io_uring_setup(cap, &mut params);
+        if fd < 0 || fd > 0x7fff_ffff { return Err(io::Error::from(io::ErrorKind::Unsupported)); }
+        let ring_fd = fd as u32;
+        let sq_entries = rd_u32(&params, 0);
+        let cq_entries = rd_u32(&params, 4);
+        let features = rd_u32(&params, 20);
+        if (features & 1) == 0 || sq_entries == 0 || cq_entries == 0 {
+            let _ = unsafe { linux::close(ring_fd) };
+            return Err(io::Error::from(io::ErrorKind::Unsupported));
+        }
+        let sq_head_off = rd_u32(&params, 40) as usize;
+        let sq_tail_off = rd_u32(&params, 44) as usize;
+        let sq_mask_off = rd_u32(&params, 48) as usize;
+        let sq_array_off = rd_u32(&params, 64) as usize;
+        let cq_head_off = rd_u32(&params, 80) as usize;
+        let cq_tail_off = rd_u32(&params, 84) as usize;
+        let cq_mask_off = rd_u32(&params, 88) as usize;
+        let cq_cqes_off = rd_u32(&params, 100) as usize;
+        let sq_sz = sq_array_off + (sq_entries as usize) * 4;
+        let cq_sz = cq_cqes_off + (cq_entries as usize) * 16;
+        let ring_sz = if sq_sz > cq_sz { sq_sz } else { cq_sz };
+        let sqes_sz = (sq_entries as usize) * 64;
+        let rp = unsafe { linux::mmap_fd(0, ring_sz, PROT_RW, MAP_SHARED_POP, ring_fd, IORING_OFF_SQ_RING) };
+        let sp = unsafe { linux::mmap_fd(0, sqes_sz, PROT_RW, MAP_SHARED_POP, ring_fd, IORING_OFF_SQES) };
+        if rp <= 0 || sp <= 0 {
+            if rp > 0 { let _ = unsafe { linux::munmap_raw(rp as usize, ring_sz) }; }
+            if sp > 0 { let _ = unsafe { linux::munmap_raw(sp as usize, sqes_sz) }; }
+            let _ = unsafe { linux::close(ring_fd) };
+            return Err(io::Error::from(io::ErrorKind::Other));
+        }
+        let ring_base = rp as usize;
+        let sq_mask = unsafe { *((ring_base + sq_mask_off) as *const u32) };
+        let cq_mask = unsafe { *((ring_base + cq_mask_off) as *const u32) };
+        Ok(LocalIoUring {
+            _not_send: Rc::new(0u8), ring_fd, ring_base, ring_sz, sqes_base: sp as usize, sqes_sz,
+            sq_entries, sq_head_off, sq_tail_off, sq_mask, sq_array_off,
+            cq_head_off, cq_tail_off, cq_mask, cq_cqes_off, pending_sqes: 0,
+            timeout_ts: Box::new([0u8; 16]),
+        })
+    }
+
+    pub fn sq_capacity(&self) -> u32 { self.sq_entries }
+    pub fn pending_count(&self) -> u32 { self.pending_sqes }
+
+    #[partial] #[unconfined]
+    pub fn queue_sqe(&mut self, opcode: u8, fd: u32, off: u64, addr: u64, len: u32, op_flags: u32, user_data: u64) {
+        let head_p = (self.ring_base + self.sq_head_off) as *const AtomicU32;
+        let tail_p = (self.ring_base + self.sq_tail_off) as *const AtomicU32;
+        let mut tail = unsafe { (*tail_p).load(Ordering::Relaxed) };
+        let head = unsafe { (*head_p).load(Ordering::Acquire) };
+        if tail.wrapping_sub(head) >= self.sq_entries && self.pending_sqes > 0 {
+            let _ = linux::io_uring_enter(self.ring_fd, self.pending_sqes, 0, 0);
+            self.pending_sqes = 0;
+            tail = unsafe { (*tail_p).load(Ordering::Relaxed) };
+        }
+        let idx = tail & self.sq_mask;
+        let sqe = (self.sqes_base + (idx as usize) * 64) as *mut u8;
+        let mut k: usize = 0;
+        while k < 64 { unsafe { *sqe.offset(k as isize) = 0; } k += 1; }
+        unsafe {
+            *sqe = opcode;
+            *((sqe.offset(4)) as *mut u32) = fd;
+            *((sqe.offset(8)) as *mut u64) = off;
+            *((sqe.offset(16)) as *mut u64) = addr;
+            *((sqe.offset(24)) as *mut u32) = len;
+            *((sqe.offset(28)) as *mut u32) = op_flags;
+            *((sqe.offset(32)) as *mut u64) = user_data;
+            *((self.ring_base + self.sq_array_off + (idx as usize) * 4) as *mut u32) = idx;
+            (*tail_p).store(tail.wrapping_add(1), Ordering::Release);
+        }
+        self.pending_sqes += 1;
+    }
+
+    #[partial] #[unconfined] pub fn queue_nop(&mut self, ud: u64) { self.queue_sqe(LOCAL_OP_NOP, 0, 0, 0, 0, 0, ud); }
+    #[partial] #[unconfined] pub fn queue_accept(&mut self, listen_fd: u32, ud: u64) { self.queue_sqe(LOCAL_OP_ACCEPT, listen_fd, 0, 0, 0, SOCK_NONBLOCK_CLOEXEC, ud); }
+    #[partial] #[unconfined] pub fn queue_recv(&mut self, fd: u32, buf: &mut [u8], ud: u64) { self.queue_sqe(LOCAL_OP_RECV, fd, 0, buf.as_mut_ptr() as u64, buf.len() as u32, 0, ud); }
+    #[partial] #[unconfined] pub fn queue_send(&mut self, fd: u32, buf: &[u8], ud: u64) { self.queue_sqe(LOCAL_OP_SEND, fd, 0, buf.as_ptr() as u64, buf.len() as u32, 0x4000, ud); }
+    #[partial] #[unconfined] pub fn queue_poll_add(&mut self, fd: u32, mask: u32, multi: bool, ud: u64) { self.queue_sqe(LOCAL_OP_POLL_ADD, fd, 0, 0, if multi { 1 } else { 0 }, mask, ud); }
+
+    #[partial] #[unconfined]
+    pub fn queue_timeout_ms(&mut self, ms: u32, ud: u64) {
+        let sec = (ms as i64) / 1000;
+        let nsec = ((ms as i64) % 1000) * 1_000_000;
+        let sb = sec.to_le_bytes();
+        let nb = nsec.to_le_bytes();
+        let mut i: usize = 0;
+        while i < 8 { self.timeout_ts[i] = sb[i]; self.timeout_ts[i + 8] = nb[i]; i += 1; }
+        let ts_addr = self.timeout_ts.as_ptr() as u64;
+        self.queue_sqe(LOCAL_OP_TIMEOUT, u32::MAX, 1, ts_addr, 1, 0, ud);
+    }
+
+    /// Submit all queued SQEs and wait for at least `min_complete` CQEs in ONE syscall!
+    #[partial] #[unconfined]
+    pub fn submit_and_wait(&mut self, min_complete: u32, out: &mut Vec<(u64, i32, u32)>) -> i64 {
+        let to_sub = self.pending_sqes;
+        self.pending_sqes = 0;
+        let flags = if min_complete > 0 { IORING_ENTER_GETEVENTS } else { 0 };
+        let rc = linux::io_uring_enter(self.ring_fd, to_sub, min_complete, flags);
+        self.drain_cqes(out);
+        rc as i64
+    }
+
+    pub fn drain_cqes(&mut self, out: &mut Vec<(u64, i32, u32)>) {
+        let head_p = (self.ring_base + self.cq_head_off) as *const AtomicU32;
+        let tail_p = (self.ring_base + self.cq_tail_off) as *const AtomicU32;
+        let mut head = unsafe { (*head_p).load(Ordering::Relaxed) };
+        let tail = unsafe { (*tail_p).load(Ordering::Acquire) };
+        while head != tail {
+            let cqe = self.ring_base + self.cq_cqes_off + ((head & self.cq_mask) as usize) * 16;
+            let ud = unsafe { *(cqe as *const u64) };
+            let res = unsafe { *((cqe + 8) as *const i32) };
+            let flags = unsafe { *((cqe + 12) as *const u32) };
+            out.push((ud, res, flags));
+            head = head.wrapping_add(1);
+        }
+        unsafe { (*head_p).store(head, Ordering::Release); }
+    }
+}
+
+impl Drop for LocalIoUring {
+    #[partial] #[unconfined]
+    fn drop(&mut self) {
+        let _ = unsafe { linux::close(self.ring_fd) };
+        let _ = unsafe { linux::munmap_raw(self.sqes_base, self.sqes_sz) };
+        let _ = unsafe { linux::munmap_raw(self.ring_base, self.ring_sz) };
+    }
+}
+
+/// Launch `cores` share-nothing OS threads, each owning a lock-free ring-per-thread `LocalIoUring`!
+#[partial] #[unconfined]
+pub fn run_thread_per_core_uring<F>(cores: usize, entries: u32, start: F)
+where
+    F: Fn(usize, io::Result<LocalIoUring>) + Send + Sync + Drop + 'static,
+    requires { (i : ℕ) → (r : _) → F-Fn.pre start (i, r) }
+{
+    let count = if cores == 0 { 1 } else if cores > 64 { 64 } else { cores };
+    let shared = Arc::new(start);
+    let mut threads: Vec<thread::JoinHandle<()>> = Vec::with_capacity(count);
+    let mut cid: usize = 0;
+    while cid < count {
+        let f = shared.clone();
+        let core_id = cid;
+        threads.push(thread::spawn(move || { f(core_id, LocalIoUring::new(entries)); }));
+        cid += 1;
+    }
+    while let Some(t) = threads.pop() { t.join(); }
+}

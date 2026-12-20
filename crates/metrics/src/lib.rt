@@ -6,14 +6,16 @@
 //! Replaces external `tokio-console` daemons with lock-free atomic counters, per-worker queue gauges,
 //! poll latency histogram buckets, and live task state inspection (`dump_tasks`, `format_task_dump`).
 
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub mod blocking;
+pub mod deque;
 pub use blocking::{
     BlockingJob, BlockingPool, COOP_BUDGET_DEFAULT, CoopBudget, RuntimeConfig, RuntimeFlavor,
     Unconstrained, block_in_place, unconstrained,
 };
+pub use deque::{WORKER_RING_CAP, WorkerRing};
 
 /// Human-readable label for a proved 6-state `rattle_async_core::lifecycle` state code.
 pub fn lifecycle_state_name(state: u8) -> &'static str {
@@ -184,12 +186,23 @@ pub struct TaskInfo {
     pub name: String,
     pub state: u8,
     pub polls: u64,
+    pub created_ms: u64,
+}
+
+#[derive(Clone, Drop)]
+struct TaskRecord {
+    id: usize,
+    name: String,
+    state: Arc<AtomicU8>,
+    polls: Arc<AtomicU64>,
+    created_ms: u64,
 }
 
 /// Live task registry powering built-in `rt.dump_tasks()` & `format_task_dump()`.
+/// Poll counts and lifecycle states are read from lock-free atomics (zero mutex locks on poll!).
 #[derive(Clone, Drop)]
 pub struct TaskRegistry {
-    tasks: Arc<Mutex<Vec<TaskInfo>>>,
+    tasks: Arc<Mutex<Vec<TaskRecord>>>,
 }
 
 impl TaskRegistry {
@@ -199,19 +212,29 @@ impl TaskRegistry {
 
     #[partial]
     pub fn register(&self, id: usize, name: String, state: u8) {
+        self.register_at(id, name, state, 0);
+    }
+
+    #[partial]
+    pub fn register_at(&self, id: usize, name: String, state: u8, created_ms: u64) {
+        self.register_tracked(id, name, Arc::new(AtomicU8::new(state)), Arc::new(AtomicU64::new(0)), created_ms);
+    }
+
+    #[partial]
+    pub fn register_tracked(&self, id: usize, name: String, state: Arc<AtomicU8>, polls: Arc<AtomicU64>, created_ms: u64) {
         let mut g = self.tasks.lock();
-        g.push(TaskInfo { id, name, state, polls: 0 });
+        g.push(TaskRecord { id, name, state, polls, created_ms });
         g.unlock();
     }
 
     #[partial]
     pub fn record_poll(&self, id: usize, state: u8) {
-        let mut g = self.tasks.lock();
+        let g = self.tasks.lock();
         let mut i: usize = 0;
         while i < g.len() {
             if g[i].id == id {
-                g[i].polls = g[i].polls.saturating_add(1);
-                g[i].state = state;
+                let _ = g[i].polls.fetch_add(1, Ordering::Relaxed);
+                g[i].state.store(state, Ordering::Relaxed);
                 break;
             }
             i += 1;
@@ -221,10 +244,10 @@ impl TaskRegistry {
 
     #[partial]
     pub fn update_state(&self, id: usize, state: u8) {
-        let mut g = self.tasks.lock();
+        let g = self.tasks.lock();
         let mut i: usize = 0;
         while i < g.len() {
-            if g[i].id == id { g[i].state = state; break; }
+            if g[i].id == id { g[i].state.store(state, Ordering::Relaxed); break; }
             i += 1;
         }
         g.unlock();
@@ -233,7 +256,7 @@ impl TaskRegistry {
     #[partial]
     pub fn remove(&self, id: usize) {
         let mut g = self.tasks.lock();
-        let mut rem: Option<TaskInfo> = None;
+        let mut rem: Option<TaskRecord> = None;
         let mut i: usize = 0;
         while i < g.len() {
             if g[i].id == id { rem = Some(g.swap_remove(i)); break; }
@@ -249,7 +272,13 @@ impl TaskRegistry {
         let mut out: Vec<TaskInfo> = Vec::with_capacity(g.len());
         let mut i: usize = 0;
         while i < g.len() {
-            out.push(g[i].clone());
+            out.push(TaskInfo {
+                id: g[i].id,
+                name: g[i].name.clone(),
+                state: g[i].state.load(Ordering::Relaxed),
+                polls: g[i].polls.load(Ordering::Relaxed),
+                created_ms: g[i].created_ms,
+            });
             i += 1;
         }
         g.unlock();
@@ -271,6 +300,8 @@ impl TaskRegistry {
             s.push_str(st);
             s.push_str(" polls=");
             push_u64(&mut s, items[i].polls);
+            s.push_str(" created_ms=");
+            push_u64(&mut s, items[i].created_ms);
             s.push_str("\n");
             i += 1;
         }

@@ -9,28 +9,17 @@ use rattle_async_core::wheel::{clamp_poll_timeout, deadline_remaining};
 const WHEEL_SLOTS: usize = 64;
 
 #[derive(Drop)]
-struct TimerEntry {
-    token: u64,
-    deadline_ms: u64,
-    waker: Waker,
-}
+struct TimerEntry { token: u64, deadline_ms: u64, waker: Waker }
 
 #[derive(Drop)]
-pub(crate) struct TimerQueue {
-    buckets: Vec<Vec<TimerEntry>>,
-    next_token: u64,
-    active: usize,
-}
+pub(crate) struct TimerQueue { buckets: Vec<Vec<TimerEntry>>, next_token: u64, active: usize }
 
 impl TimerQueue {
     #[partial]
     pub(crate) fn new() -> TimerQueue {
         let mut buckets: Vec<Vec<TimerEntry>> = Vec::with_capacity(WHEEL_SLOTS);
         let mut i: usize = 0;
-        while i < WHEEL_SLOTS {
-            buckets.push(Vec::new());
-            i += 1;
-        }
+        while i < WHEEL_SLOTS { buckets.push(Vec::new()); i += 1; }
         TimerQueue { buckets, next_token: 1, active: 0 }
     }
 

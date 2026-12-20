@@ -14,6 +14,7 @@
 
 use core::future::Future;
 use core::task::{Context, Poll, Waker};
+use rattle_async_core::laws::{COOP_BUDGET_LIMIT, coop_consume};
 use rattle_async_core::ring::{MAX_RING_CAP, RingState, ring_new, ring_pop, ring_push};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -314,6 +315,8 @@ impl<'a, T: Drop> Future for MpscSendFuture<'a, T> {
 
 pub struct MpscReceiver<T> {
     shared: Arc<MpscShared<T>>,
+    coop_rem: u32,
+    unconstrained: bool,
 }
 
 impl<T: Drop> Drop for MpscReceiver<T> {
@@ -356,6 +359,8 @@ impl<T: Drop> MpscReceiver<T> {
         val
     }
 
+    pub fn set_unconstrained(&mut self, yes: bool) { self.unconstrained = yes; }
+
     pub fn recv(&mut self) -> MpscRecvFuture<'_, T> {
         MpscRecvFuture { receiver: self }
     }
@@ -374,6 +379,16 @@ impl<'a, T: Drop> Future for MpscRecvFuture<'a, T> {
 
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Option<T>> {
+        if !self.receiver.unconstrained {
+            let rem = if self.receiver.coop_rem > COOP_BUDGET_LIMIT { COOP_BUDGET_LIMIT } else { self.receiver.coop_rem };
+            let step = coop_consume(rem);
+            if step.must_yield == 1 {
+                self.receiver.coop_rem = COOP_BUDGET_LIMIT;
+                context.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            self.receiver.coop_rem = step.remaining;
+        }
         let waker_copy = context.waker().clone();
         let mut guard = self.receiver.shared.state.lock();
         let r = guard.ring;
@@ -400,6 +415,7 @@ impl<'a, T: Drop> Future for MpscRecvFuture<'a, T> {
         let old = guard.recv_waker.replace(waker_copy);
         guard.unlock();
         drop(old);
+        self.receiver.coop_rem = COOP_BUDGET_LIMIT;
         Poll::Pending
     }
 
@@ -432,10 +448,8 @@ pub fn mpsc_channel<T: Drop>(capacity: u32) -> (MpscSender<T>, MpscReceiver<T>) 
         }),
     });
     (
-        MpscSender {
-            shared: shared.clone(),
-        },
-        MpscReceiver { shared },
+        MpscSender { shared: shared.clone() },
+        MpscReceiver { shared, coop_rem: COOP_BUDGET_LIMIT, unconstrained: false },
     )
 }
 

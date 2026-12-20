@@ -2,259 +2,152 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Zero-`unsafe` async combinators built on Rattle's native `pin` fields.
-//!
-//! Because pinning is first-class in Rattle (`&pin mut`, `pin` enum/struct fields),
-//! `Stage`, `Either`, `Join`, `Race`, and `Fuse` require zero `unsafe` blocks and
-//! zero `pin-project` macros.
 
 use core::future::Future;
 use core::task::{Context, Poll};
 
-/// Structurally pinned storage for a running task or sub-future.
-///
-/// Replaces Tokio's `union`-based `Stage` with a safe, verified enum whose `Waiting`
-/// variant pins `F` in place and drops it immediately upon completion or abandonment.
+/// Structurally pinned storage for a running task or sub-future (zero `unsafe`).
 #[derive(Drop)]
-pub enum Stage<F, T> {
-    Waiting(pin F),
-    Finished(Option<T>),
-    Abandoned,
-}
+pub enum Stage<F, T> { Waiting(pin F), Finished(Option<T>), Abandoned }
 
 impl<F: Future<Output = T> + Drop, T: Drop> Stage<F, T> {
-    pub fn new(future: F) -> Stage<F, T> {
-        Stage::Waiting(future)
-    }
+    pub fn new(future: F) -> Stage<F, T> { Stage::Waiting(future) }
+    pub fn is_waiting(&self) -> bool { matches!(self, Stage::Waiting(..)) }
+    pub fn is_finished(&self) -> bool { matches!(self, Stage::Finished(..)) }
 
-    pub fn is_waiting(&self) -> bool {
-        matches!(self, Stage::Waiting(..))
-    }
-
-    pub fn is_finished(&self) -> bool {
-        matches!(self, Stage::Finished(..))
-    }
-
-    /// Poll the inner future in place. Returns `true` if the stage is no longer waiting.
     #[partial]
     pub fn poll_stage(&pin mut self, context: &mut Context<'_>) -> bool {
         if let Stage::Waiting(future) = self {
-            let Poll::Ready(output) = F::poll(future, context) else {
-                return false;
-            };
+            let Poll::Ready(output) = F::poll(future, context) else { return false; };
             *self = Stage::Finished(Some(output));
         }
         true
     }
 
-    /// Take the completed output if finished.
     pub fn take_output(&pin mut self) -> Option<T> {
-        match *self {
-            Stage::Finished(ref mut out) => out.take(),
-            _ => None,
-        }
+        match *self { Stage::Finished(ref mut out) => out.take(), _ => None }
     }
 
-    /// Drop any waiting future in place and mark abandoned.
-    pub fn abandon(&pin mut self) {
-        if self.is_waiting() {
-            *self = Stage::Abandoned;
-        }
-    }
+    pub fn abandon(&pin mut self) { if self.is_waiting() { *self = Stage::Abandoned; } }
 }
 
 /// Yields control back to the executor once (`Pending`), then completes (`Ready(())`).
 #[derive(Drop)]
-pub struct YieldNow {
-    yielded: bool,
-}
+pub struct YieldNow { yielded: bool }
 
-pub fn yield_now() -> YieldNow {
-    YieldNow { yielded: false }
-}
+pub fn yield_now() -> YieldNow { YieldNow { yielded: false } }
 
 impl Future for YieldNow {
     type Output = ();
-
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<()> {
-        if self.yielded {
-            return Poll::Ready(());
-        }
+        if self.yielded { return Poll::Ready(()); }
         self.yielded = true;
         context.waker().wake_by_ref();
         Poll::Pending
     }
-
     fn finish(pin self) {}
 }
 
 /// Polls whichever branch (`Left` or `Right`) is stored, with native pin projection.
 #[derive(Drop)]
-pub enum Either<A, B> {
-    Left(pin A),
-    Right(pin B),
-}
+pub enum Either<A, B> { Left(pin A), Right(pin B) }
 
 impl<T, A: Future<Output = T> + Drop, B: Future<Output = T> + Drop> Future for Either<A, B> {
     type Output = T;
-
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<T> {
-        match self {
-            Either::Left(a) => A::poll(a, context),
-            Either::Right(b) => B::poll(b, context),
-        }
+        match self { Either::Left(a) => A::poll(a, context), Either::Right(b) => B::poll(b, context) }
     }
-
     fn finish(pin self) {}
 }
 
 /// Result of racing two heterogeneous futures.
 #[derive(Clone, Copy, Drop, PartialEq, Eq)]
-pub enum EitherOut<A, B> {
-    First(A),
-    Second(B),
-}
+pub enum EitherOut<A, B> { First(A), Second(B) }
 
 /// Concurrently drives two futures to completion and returns `(A::Output, B::Output)`.
 #[derive(Drop)]
-pub struct Join<A, B, OA, OB> {
-    pin first: Stage<A, OA>,
-    pin second: Stage<B, OB>,
-}
+pub struct Join<A, B, OA, OB> { pin first: Stage<A, OA>, pin second: Stage<B, OB> }
 
-pub fn join<A: Future + Drop, B: Future + Drop>(
-    first: A,
-    second: B,
-) -> Join<A, B, A::Output, B::Output>
-where
-    A::Output: Drop,
-    B::Output: Drop,
-{
-    Join {
-        first: Stage::new(first),
-        second: Stage::new(second),
-    }
+pub fn join<A: Future + Drop, B: Future + Drop>(first: A, second: B) -> Join<A, B, A::Output, B::Output>
+where A::Output: Drop, B::Output: Drop {
+    Join { first: Stage::new(first), second: Stage::new(second) }
 }
 
 impl<A: Future + Drop, B: Future + Drop> Future for Join<A, B, A::Output, B::Output>
-where
-    A::Output: Drop,
-    B::Output: Drop,
-{
+where A::Output: Drop, B::Output: Drop {
     type Output = (A::Output, B::Output);
-
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<(A::Output, B::Output)> {
-        let first_done = self.first.poll_stage(context);
-        let second_done = self.second.poll_stage(context);
-        if first_done && second_done {
-            let a = self.first.take_output();
-            let b = self.second.take_output();
-            if let (Some(va), Some(vb)) = (a, b) {
+        let a_done = self.first.poll_stage(context);
+        let b_done = self.second.poll_stage(context);
+        if a_done && b_done {
+            if let (Some(va), Some(vb)) = (self.first.take_output(), self.second.take_output()) {
                 return Poll::Ready((va, vb));
             }
         }
         Poll::Pending
     }
-
     fn finish(pin self) {}
 }
 
-/// Races two futures concurrently; returns as soon as either completes.
-/// Dropping `Race` cancels and drops the losing future in place.
+/// Races two futures concurrently; dropping `Race` cancels and drops the loser in place.
 #[derive(Drop)]
-pub struct Race<A, B> {
-    pin first: A,
-    pin second: B,
-    bias_second: bool,
-}
+pub struct Race<A, B> { pin first: A, pin second: B, bias_second: bool }
 
 pub fn race<A: Future + Drop, B: Future + Drop>(first: A, second: B) -> Race<A, B> {
-    Race {
-        first,
-        second,
-        bias_second: false,
-    }
+    Race { first, second, bias_second: false }
 }
 
 impl<A: Future + Drop, B: Future + Drop> Future for Race<A, B> {
     type Output = EitherOut<A::Output, B::Output>;
-
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<EitherOut<A::Output, B::Output>> {
-        // Alternate polling bias on each turn to prevent starvation in tight races.
-        let poll_second_first = self.bias_second;
-        self.bias_second = !poll_second_first;
-
-        if poll_second_first {
-            if let Poll::Ready(b) = B::poll(&pin mut self.second, context) {
-                return Poll::Ready(EitherOut::Second(b));
-            }
-            if let Poll::Ready(a) = A::poll(&pin mut self.first, context) {
-                return Poll::Ready(EitherOut::First(a));
-            }
+        let flip = self.bias_second;
+        self.bias_second = !flip;
+        if flip {
+            if let Poll::Ready(b) = B::poll(&pin mut self.second, context) { return Poll::Ready(EitherOut::Second(b)); }
+            if let Poll::Ready(a) = A::poll(&pin mut self.first, context) { return Poll::Ready(EitherOut::First(a)); }
         } else {
-            if let Poll::Ready(a) = A::poll(&pin mut self.first, context) {
-                return Poll::Ready(EitherOut::First(a));
-            }
-            if let Poll::Ready(b) = B::poll(&pin mut self.second, context) {
-                return Poll::Ready(EitherOut::Second(b));
-            }
+            if let Poll::Ready(a) = A::poll(&pin mut self.first, context) { return Poll::Ready(EitherOut::First(a)); }
+            if let Poll::Ready(b) = B::poll(&pin mut self.second, context) { return Poll::Ready(EitherOut::Second(b)); }
         }
         Poll::Pending
     }
-
     fn finish(pin self) {}
 }
 
-/// Fuses a future so polling it again after completion yields `Poll::Pending` instead of panicking.
+/// Fuses a future so polling again after completion yields `Poll::Pending`.
 #[derive(Drop)]
-pub enum Fuse<F> {
-    Active(pin F),
-    Done,
-}
+pub enum Fuse<F> { Active(pin F), Done }
 
-pub fn fuse<F: Future + Drop>(future: F) -> Fuse<F> {
-    Fuse::Active(future)
-}
+pub fn fuse<F: Future + Drop>(future: F) -> Fuse<F> { Fuse::Active(future) }
 
 impl<F: Future + Drop> Fuse<F> {
-    pub fn is_terminated(&self) -> bool {
-        matches!(self, Fuse::Done)
-    }
+    pub fn is_terminated(&self) -> bool { matches!(self, Fuse::Done) }
 }
 
 impl<F: Future + Drop> Future for Fuse<F> {
     type Output = F::Output;
-
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<F::Output> {
         if let Fuse::Active(inner) = self {
-            let Poll::Ready(output) = F::poll(inner, context) else {
-                return Poll::Pending;
-            };
+            let Poll::Ready(output) = F::poll(inner, context) else { return Poll::Pending; };
             *self = Fuse::Done;
             return Poll::Ready(output);
         }
         Poll::Pending
     }
-
     fn finish(pin self) {}
 }
 
-/// Join two futures concurrently and await both outputs.
 #[macro_export]
 macro_rules! join {
-    ($a:expr, $b:expr $(,)?) => {
-        $crate::combinators::join($a, $b).await
-    };
+    ($a:expr, $b:expr $(,)?) => { $crate::combinators::join($a, $b).await };
 }
 
-/// Race two futures concurrently and branch on whichever resolves first.
 #[macro_export]
 macro_rules! select {
-    ($a:expr, $b:expr $(,)?) => {
-        $crate::combinators::race($a, $b).await
-    };
+    ($a:expr, $b:expr $(,)?) => { $crate::combinators::race($a, $b).await };
 }

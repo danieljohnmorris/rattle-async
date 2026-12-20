@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tutorial — rattle-async v0.5.0</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="stack-bar">
+    <div class="stack-bar-inner">
+      <span class="stack-brand">Rattle Verified Stack</span>
+      <nav class="stack-links" aria-label="Rattle Verified Stack">
+        <a href="https://danieljohnmorris.github.io/rattle-async/" class="active">rattle-async</a>
+        <a href="https://danieljohnmorris.github.io/rattle-cli/">rattle-cli</a>
+        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+        <a href="https://danieljohnmorris.github.io/rattle-h2/">rattle-h2</a>
+        <a href="https://maraca.dev">maraca.dev</a>
+      </nav>
+    </div>
+  </div>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">v0.5.0</span></a>
+      <nav class="nav-links">
+        <a href="index.html">Overview</a>
+        <a href="tutorial.html" class="current">Tutorial</a>
+        <a href="from-tokio.html">From Tokio</a>
+        <a href="architecture.html">Architecture</a>
+        <a href="benchmarks.html">Benchmarks</a>
+        <a href="https://github.com/danieljohnmorris/rattle-async" class="nav-cta">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container prose">
+    <section class="hero">
+      <h1>Getting started with rattle-async</h1>
+      <p class="lead">Build your first verified async TCP server, full-duplex proxy, deterministic fault test, and live task inspection in under ten minutes.</p>
+    </section>
+
+    <h2>Install via maraca.dev</h2>
+    <p>Every base crate in <code>rattle-async</code> is published and server-verified (<code>VERIFIED: yes</code>) on <code>maraca.dev</code>. Add either the full batteries-included runtime or the zero-OS-dependency <code>rattle_async_core</code> standard:</p>
+<pre class="standalone"># Batteries-included 6-mode runtime
+maraca add rattle_async
+
+# Or only the zero-OS-dep AnTT-proved async traits &amp; combinators
+maraca add rattle_async_core</pre>
+
+    <h2>Build an inline-reactor TCP echo server</h2>
+    <p>Unlike traditional runtimes that spawn a dedicated reactor thread, <code>rattle-async v0.5.0</code> drives <code>Kqueue</code>, <code>Epoll</code>, or <code>Poll</code> inline on idle worker threads using Tokio's atomic <code>driver_lock</code>. Explicit <code>Handle</code> passing avoids <code>thread_local!</code> prover walls.</p>
+<pre class="standalone">use rattle_async::io::{read, write_all};
+use rattle_async::net::SocketAddrV4;
+use rattle_async::RuntimeBuilder;
+
+#[partial] #[unconfined]
+fn main() -> u8 {
+    let Ok(rt) = RuntimeBuilder::new_multi_thread()
+        .worker_threads(4)
+        .max_blocking_threads(8)
+        .lifo_slot(true)
+        .build() else { return 1; };
+
+    rt.block_on_with(|h| async move {
+        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(7878)) else { return; };
+        while let Ok((mut stream, _peer)) = listener.accept().await {
+            let _ = h.spawn_named("tcp-client", async move {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match read(&amp;pin mut stream, &amp;mut buf).await {
+                        Ok(0) | Err(_) =&gt; break,
+                        Ok(n) =&gt; {
+                            if write_all(&amp;pin mut stream, &amp;buf[..n]).await.is_err() { break; }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    0
+}</pre>
+
+    <h2>Full-duplex streaming with <code>into_split</code> &amp; <code>copy_bidirectional</code></h2>
+    <p>Split any <code>AsyncTcpStream</code> into independent <code>Send</code> halves (<code>OwnedReadHalf</code> and <code>OwnedWriteHalf</code>), or pump bytes in both directions concurrently using zero-<code>unsafe</code> native <code>pin</code>:</p>
+<pre class="standalone">use rattle_async::io::copy_bidirectional;
+use rattle_async::net::SocketAddrV4;
+
+let Ok((mut inbound, _)) = proxy_listener.accept().await else { return; };
+let Ok(mut outbound) = h.tcp_connect(SocketAddrV4::localhost(9000)).await else { return; };
+let _ = copy_bidirectional(&amp;pin mut inbound, &amp;pin mut outbound).await;</pre>
+
+    <h2>Test network partitions deterministically with <code>SimCluster</code></h2>
+    <p><code>SimCluster</code> gives you FoundationDB / Turmoil-style deterministic simulation directly inside the runtime. Virtual time advances instantaneously when tasks sleep, and re-running the same seed yields a bit-for-bit identical <code>trace_hash</code>.</p>
+<pre class="standalone">use rattle_async::io::{read_exact, write_all};
+use rattle_async::RuntimeBuilder;
+
+let cluster = RuntimeBuilder::new_sim_cluster(42).build_sim_cluster();
+cluster.block_on_with(|c| async move {
+    c.add_host("node-a");
+    c.add_host("node-b");
+    c.set_latency_ms(3, 12);
+    c.set_drop_rate_pct(20);
+
+    let Ok(listener) = c.bind("node-b", 7000) else { return; };
+    let _srv = c.sim().spawn(async move {
+        if let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = [0u8; 4];
+            if read_exact(&amp;pin mut s, &amp;mut buf).await.is_ok() {
+                let _ = write_all(&amp;pin mut s, &amp;buf).await;
+            }
+        }
+    });
+
+    c.partition("node-a", "node-b");
+    let c2 = c.clone();
+    let _ = c.sim().spawn(async move { c2.sim().sleep_ms(60).await; c2.heal("node-a", "node-b"); });
+
+    if let Ok(mut cli) = c.connect("node-a", "node-b", 7000).await {
+        let _ = write_all(&amp;pin mut cli, b"ping").await;
+        let mut resp = [0u8; 4];
+        let _ = read_exact(&amp;pin mut cli, &amp;mut resp).await;
+    }
+});
+println!("trace_hash={} virtual_ms={}", cluster.stats().trace_hash, cluster.now_ms());</pre>
+
+    <h2>Inspect stuck tasks live without an external daemon</h2>
+    <p>Every task spawned on a metrics-enabled runtime updates its lifecycle state and poll count via lock-free atomics. Call <code>h.dump_tasks()</code> or <code>h.format_task_dump()</code> anytime, and check microsecond poll-latency buckets via <code>h.metrics().snapshot()</code>.</p>
+<pre class="standalone">let snap = h.metrics().snapshot();
+println!("polls={} lt_100us={} lt_1ms={} wakeups={}",
+    snap.polls_total, snap.bucket_lt_100us, snap.bucket_lt_1ms, snap.reactor_wakeups);
+println!("{}", h.format_task_dump());
+let clean = rt.shutdown_timeout(500);</pre>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div><strong>rattle-async v0.5.0</strong> · Apache-2.0 · Rattle Verified Stack</div>
+      <div class="footer-stack">
+        <a href="index.html">Overview</a>
+        <a href="from-tokio.html">From Tokio</a>
+        <a href="architecture.html">Architecture</a>
+        <a href="benchmarks.html">Benchmarks</a>
+      </div>
+    </div>
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -6,6 +6,7 @@
 //! Zero OS dependencies, zero `unsafe` pinning, zero `Waker::from_raw`, plain `.rt` crate root.
 
 pub mod combinators;
+pub mod laws;
 pub mod lifecycle;
 pub mod owned_io;
 pub mod ring;
@@ -13,6 +14,12 @@ pub mod traits;
 pub mod wheel;
 
 pub use combinators::{Either, EitherOut, Fuse, Join, Race, Stage, YieldNow, fuse, join, race, yield_now};
+pub use laws::{
+    BroadcastDecision, COOP_BUDGET_LIMIT, CoopStep, LifoDecision, MAX_LIFO_POLLS, StealBatch,
+    URING_OP_CANCELLED, URING_OP_COMPLETED, URING_OP_IDLE, URING_OP_SUBMITTED, UringOpStep,
+    broadcast_lag, coop_consume, lifo_step, slab_slot_valid, steal_half, uring_op_on_cqe,
+    uring_op_on_drop,
+};
 pub use lifecycle::{
     STATE_CANCELLED, STATE_COMPLETED, STATE_IDLE, STATE_NOTIFIED, STATE_POLLING, STATE_SCHEDULED,
     Transition, on_begin_poll, on_cancel, on_poll_pending, on_poll_ready, on_wake,
@@ -24,8 +31,9 @@ pub use owned_io::{
 pub use ring::{MAX_RING_CAP, RingPop, RingPush, RingState, ring_available, ring_new, ring_pop, ring_push};
 pub use traits::{
     AsyncRead, AsyncWrite, BoxFuture, INTEREST_BOTH, INTEREST_READ, INTEREST_WRITE, Interest,
-    LocalBoxFuture, LocalSpawner, NextFuture, ReactorDriver, ReadFuture, SliceReader, Spawner,
-    Stream, TimerDriver, VecWriter, WriteFuture, next, read, read_exact, write, write_all,
+    IoDriver, LocalBoxFuture, LocalSpawner, NextFuture, ParkWaker, ReactorDriver, ReadFuture,
+    SliceReader, Spawner, Stream, TimerDriver, VecWriter, WriteFuture, next, read, read_exact,
+    write, write_all,
 };
 pub use wheel::{
     MAX_POLL_TIMEOUT_MS, WHEEL_SLOTS, clamp_poll_timeout, deadline_remaining, min_deadline,

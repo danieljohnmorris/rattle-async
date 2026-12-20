@@ -1,0 +1,19 @@
+name: Feature Request
+description: Propose a new async primitive, mode knob, reactor backend, or API improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What are you building in Rattle and what is missing today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed API & Proof Strategy
+      description: Sketch the `.rt` API (no `async fn` in traits, `<= 1,000 LOC` per crate) and any AnTT invariants that should hold.
+    validations:
+      required: true

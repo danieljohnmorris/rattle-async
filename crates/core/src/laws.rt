@@ -1,0 +1,114 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Pure `#![total]` proved runtime protocol laws (`RA-048`), invoked directly by live
+//! `executor`, `metrics`, `channels`, `reactor`, and `uring` code so live execution
+//! runs the exact AnTT-verified transition functions rather than parallel copies.
+
+pub const MAX_LIFO_POLLS: u32 = 3;
+pub const COOP_BUDGET_LIMIT: u32 = 128;
+
+pub const URING_OP_IDLE: u8 = 0;
+pub const URING_OP_SUBMITTED: u8 = 1;
+pub const URING_OP_COMPLETED: u8 = 2;
+pub const URING_OP_CANCELLED: u8 = 3;
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct LifoDecision { pub next_streak: u32, pub use_lifo: u8 }
+
+/// Proved LIFO slot selection with strict FIFO starvation cap (`<= 3` consecutive LIFO polls).
+pub fn lifo_step(has_lifo: u8, streak: u32, fifo_nonempty: u8) -> LifoDecision
+    requires valid { (has_lifo ≤ 1) × (streak ≤ 3) × (fifo_nonempty ≤ 1) }
+    ensures closed { (result.next_streak ≤ 3) × (result.use_lifo ≤ 1) }
+    ensures never_starves { (streak ≡ 3) × (fifo_nonempty ≡ 1) → (result.use_lifo ≡ 0) × (result.next_streak ≡ 0) }
+{
+    if has_lifo == 1 && (streak < MAX_LIFO_POLLS || fifo_nonempty == 0) {
+        let next_streak = if streak < MAX_LIFO_POLLS { streak + 1 } else { MAX_LIFO_POLLS };
+        LifoDecision { next_streak, use_lifo: 1 }
+    } else {
+        LifoDecision { next_streak: 0, use_lifo: 0 }
+    }
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct StealBatch { pub victim_after: u32, pub thief_after: u32, pub stolen: u32 }
+
+/// Proved half-steal batch conservation (`victim_after + stolen == victim_len`, `thief_after <= cap`).
+pub fn steal_half(victim_len: u32, thief_len: u32, cap: u32) -> StealBatch
+    requires valid { (cap > 0) × (cap ≤ 1024) × (victim_len ≤ cap) × (thief_len ≤ cap) }
+    ensures conservation {
+        (result.victim_after + result.stolen ≡ victim_len)
+            × (result.thief_after ≡ thief_len + result.stolen)
+            × (result.thief_after ≤ cap)
+    }
+{
+    if victim_len == 0 || thief_len >= cap {
+        StealBatch { victim_after: victim_len, thief_after: thief_len, stolen: 0 }
+    } else {
+        let want = (victim_len + 1) / 2;
+        let room = cap - thief_len;
+        let stolen = if want <= room { want } else { room };
+        StealBatch { victim_after: victim_len - stolen, thief_after: thief_len + stolen, stolen }
+    }
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct CoopStep { pub remaining: u32, pub must_yield: u8 }
+
+/// Proved cooperative poll budget step (`remaining == 0 -> must_yield == 1`).
+pub fn coop_consume(remaining: u32) -> CoopStep
+    requires valid { remaining ≤ 128 }
+    ensures closed { (result.remaining ≤ 128) × (result.must_yield ≤ 1) }
+    ensures yields_at_zero { (remaining ≡ 0) → (result.must_yield ≡ 1) × (result.remaining ≡ 0) }
+{
+    if remaining == 0 { CoopStep { remaining: 0, must_yield: 1 } }
+    else { CoopStep { remaining: remaining - 1, must_yield: 0 } }
+}
+
+/// Broadcast receiver step: `status` is `0=Empty`, `1=Deliver`, `2=Lagged`.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct BroadcastDecision { pub next_cursor: u64, pub lagged: u64, pub status: u8 }
+
+/// Proved broadcast ring lag & cursor advancement.
+pub fn broadcast_lag(cursor: u64, tail: u64, cap: u64) -> BroadcastDecision {
+    if cursor == tail { return BroadcastDecision { next_cursor: cursor, lagged: 0, status: 0 }; }
+    let diff = tail.wrapping_sub(cursor);
+    if diff > cap {
+        let oldest = tail.wrapping_sub(cap);
+        let lagged = oldest.wrapping_sub(cursor);
+        BroadcastDecision { next_cursor: oldest, lagged, status: 2 }
+    } else {
+        BroadcastDecision { next_cursor: cursor.wrapping_add(1), lagged: 0, status: 1 }
+    }
+}
+
+/// Proved generational slab ABA check.
+pub fn slab_slot_valid(occupied: bool, slot_epoch: u32, key_epoch: u32) -> bool {
+    occupied && slot_epoch == key_epoch
+}
+
+/// `io_uring` in-flight DMA step (`action`: `0=Keep`, `1=Deliver`, `2=Free`).
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct UringOpStep { pub next: u8, pub action: u8 }
+
+/// Proved drop transition: cancelling an in-flight op (`1`) NEVER frees DMA buffer before CQE (`action == 0`).
+pub fn uring_op_on_drop(state: u8) -> UringOpStep
+    requires valid { state ≤ 3 }
+    ensures no_uaf { (state ≡ 1) → (result.next ≡ 3) × (result.action ≡ 0) }
+    ensures frees_done { (state ≡ 2) → (result.next ≡ 0) × (result.action ≡ 2) }
+{
+    if state == 1 { UringOpStep { next: 3, action: 0 } }
+    else if state == 2 { UringOpStep { next: 0, action: 2 } }
+    else { UringOpStep { next: state, action: 0 } }
+}
+
+/// Proved CQE transition: delivers active op (`1 -> 2`) and defers free of cancelled op (`3 -> 0`).
+pub fn uring_op_on_cqe(state: u8) -> UringOpStep
+    requires valid { state ≤ 3 }
+    ensures delivers { (state ≡ 1) → (result.next ≡ 2) × (result.action ≡ 1) }
+    ensures deferred_free { (state ≡ 3) → (result.next ≡ 0) × (result.action ≡ 2) }
+{
+    if state == 1 { UringOpStep { next: 2, action: 1 } }
+    else if state == 3 { UringOpStep { next: 0, action: 2 } }
+    else { UringOpStep { next: state, action: 0 } }
+}

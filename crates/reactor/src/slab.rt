@@ -1,7 +1,9 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! O(1) Generational `Slab<T>` with ABA protection (matches AnTT-proved `verify_scale.rt`).
+//! O(1) Generational `Slab<T>` with ABA protection (directly calls proved `slab_slot_valid`).
+
+use rattle_async_core::laws::slab_slot_valid;
 
 #[derive(Clone, Copy, Drop, PartialEq, Eq)]
 pub struct SlabKey { pub index: usize, pub epoch: u32 }
@@ -35,20 +37,24 @@ impl<T: Drop> Slab<T> {
 
     pub fn get(&self, key: SlabKey) -> Option<&T> {
         if key.index >= self.entries.len() { return None; }
-        if self.entries[key.index].epoch != key.epoch { return None; }
-        self.entries[key.index].value.as_ref()
+        let e = &self.entries[key.index];
+        if !slab_slot_valid(e.value.is_some(), e.epoch, key.epoch) { return None; }
+        e.value.as_ref()
     }
 
     pub fn get_mut(&mut self, key: SlabKey) -> Option<&mut T> {
         if key.index >= self.entries.len() { return None; }
-        if self.entries[key.index].epoch != key.epoch { return None; }
-        self.entries[key.index].value.as_mut()
+        let e = &mut self.entries[key.index];
+        if !slab_slot_valid(e.value.is_some(), e.epoch, key.epoch) { return None; }
+        e.value.as_mut()
     }
 
     #[partial]
     pub fn remove(&mut self, key: SlabKey) -> Option<T> {
         if key.index >= self.entries.len() { return None; }
-        if self.entries[key.index].epoch != key.epoch { return None; }
+        if !slab_slot_valid(self.entries[key.index].value.is_some(), self.entries[key.index].epoch, key.epoch) {
+            return None;
+        }
         let val = self.entries[key.index].value.take();
         if val.is_some() {
             self.entries[key.index].epoch = self.entries[key.index].epoch.wrapping_add(1);

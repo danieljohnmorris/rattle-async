@@ -5,6 +5,7 @@
 
 use core::future::Future;
 use core::task::{Context, Poll};
+use rattle_async_core::laws::{COOP_BUDGET_LIMIT, coop_consume};
 use rattle_async_core::traits::{AsyncRead, AsyncWrite, INTEREST_READ, INTEREST_WRITE};
 use rattle_async_reactor::ReactorHandle;
 use std::io;
@@ -182,12 +183,15 @@ pub struct AsyncTcpStream {
     pub(crate) reactor: ReactorHandle,
     pub(crate) read_op: Option<u64>,
     pub(crate) write_op: Option<u64>,
+    coop_rem: u32,
+    unconstrained: bool,
 }
 
 impl AsyncTcpStream {
     pub(crate) fn from_fd(fd: u32, reactor: ReactorHandle) -> AsyncTcpStream {
-        AsyncTcpStream { fd: Some(fd), reactor, read_op: None, write_op: None }
+        AsyncTcpStream { fd: Some(fd), reactor, read_op: None, write_op: None, coop_rem: COOP_BUDGET_LIMIT, unconstrained: false }
     }
+    pub fn set_unconstrained(&mut self, yes: bool) { self.unconstrained = yes; }
     #[partial] #[unconfined]
     pub fn connect(reactor: ReactorHandle, addr: SocketAddrV4) -> ConnectFuture { ConnectFuture { reactor, addr, fd: None } }
     #[partial] #[unconfined]
@@ -237,8 +241,18 @@ impl Drop for AsyncTcpStream {
 impl AsyncRead for AsyncTcpStream {
     #[partial] #[unconfined]
     fn poll_read(&pin mut self, cx: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
+        if !self.unconstrained {
+            let rem = if self.coop_rem > COOP_BUDGET_LIMIT { COOP_BUDGET_LIMIT } else { self.coop_rem };
+            let step = coop_consume(rem);
+            if step.must_yield == 1 { self.coop_rem = COOP_BUDGET_LIMIT; cx.waker().wake_by_ref(); return Poll::Pending; }
+            self.coop_rem = step.remaining;
+        }
         match self.fd {
-            Some(fd) => poll_read_fd(fd, &self.reactor, cx, buffer),
+            Some(fd) => {
+                let res = poll_read_fd(fd, &self.reactor, cx, buffer);
+                if let Poll::Pending = res { self.coop_rem = COOP_BUDGET_LIMIT; }
+                res
+            }
             None => Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected))),
         }
     }

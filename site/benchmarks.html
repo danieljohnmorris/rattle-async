@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Benchmarks — rattle-async v0.5.0</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="stack-bar">
+    <div class="stack-bar-inner">
+      <span class="stack-brand">Rattle Verified Stack</span>
+      <nav class="stack-links">
+        <a href="https://danieljohnmorris.github.io/rattle-async/" class="active">rattle-async</a>
+        <a href="https://danieljohnmorris.github.io/rattle-cli/">rattle-cli</a>
+        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+        <a href="https://danieljohnmorris.github.io/rattle-h2/">rattle-h2</a>
+        <a href="https://maraca.dev">maraca.dev</a>
+      </nav>
+    </div>
+  </div>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">v0.5.0</span></a>
+      <nav class="nav-links">
+        <a href="index.html">Overview</a>
+        <a href="tutorial.html">Tutorial</a>
+        <a href="from-tokio.html">From Tokio</a>
+        <a href="architecture.html">Architecture</a>
+        <a href="benchmarks.html" class="current">Benchmarks</a>
+        <a href="https://github.com/danieljohnmorris/rattle-async" class="nav-cta">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <h1>Measured v0.5.0 vs v0.4.0 benchmarks</h1>
+      <p class="lead">Real clean-idle runs of <code>benches/async_bench</code> compiled with both dev and <code>--o3</code> on Apple Silicon (<code>arm64-macos</code>) and Linux 6.12 Docker (<code>aarch64-linux</code>, 0 ARMv8.1 LSE opcodes).</p>
+    </section>
+
+    <h2>Headline v0.5.0 engine gains (-O3)</h2>
+    <div class="bar-row">
+      <div class="bar-label">LocalIoUring 4-Core Ring-per-Thread (Linux)</div>
+      <div class="bar-track"><div class="bar-fill" style="width:100%"></div></div>
+      <div class="bar-val">13.11M ops/s</div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">MPSC 1T CurrentThread (macOS)</div>
+      <div class="bar-track"><div class="bar-fill" style="width:94%"></div></div>
+      <div class="bar-val">16.67M msg/s</div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">MPSC 4T Work-Stealing (macOS, 13.5× vs v0.4)</div>
+      <div class="bar-track"><div class="bar-fill copper" style="width:76%"></div></div>
+      <div class="bar-val">1.54M msg/s</div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">Kqueue / ThreadPerCore TCP Echo (macOS, 3.25×)</div>
+      <div class="bar-track"><div class="bar-fill" style="width:68%"></div></div>
+      <div class="bar-val">55.6 MiB/s</div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">ThreadPerCore + SO_REUSEPORT TCP (Linux, 4.8×)</div>
+      <div class="bar-track"><div class="bar-fill copper" style="width:52%"></div></div>
+      <div class="bar-val">41.7 MiB/s</div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">Inline IoUringReactor TCP Echo (Linux, 2.45×)</div>
+      <div class="bar-track"><div class="bar-fill" style="width:45%"></div></div>
+      <div class="bar-val">35.7 MiB/s</div>
+    </div>
+
+    <h2>Apple Silicon (<code>arm64-macos</code>) — v0.4.0 vs v0.5.0</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Benchmark</th><th class="num">v0.4.0 (-O3)</th><th class="num">v0.5.0 (dev)</th><th class="num">v0.5.0 (-O3)</th><th class="num">Delta (-O3)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>MPSC 1T (50k msgs)</td><td class="num">11.2M msg/s</td><td class="num">3.57M msg/s</td><td class="num"><strong>16.67M msg/s</strong></td><td class="num"><span class="badge-ok">+48%</span></td></tr>
+          <tr><td>MPSC 4T Work-Stealing (40k msgs)</td><td class="num">114k msg/s</td><td class="num">1.33M msg/s</td><td class="num"><strong>1.54M msg/s</strong></td><td class="num"><span class="badge-ok">13.5×</span></td></tr>
+          <tr><td>SimRuntime (500 actors, 1,000s virtual)</td><td class="num">250,000× (4ms)</td><td class="num">111,111× (9ms)</td><td class="num"><strong>333,333× (3ms)</strong></td><td class="num"><span class="badge-ok">1.33×</span></td></tr>
+          <tr><td>SimCluster (200 RPCs, 42 drops)</td><td class="num">200k RPC/s</td><td class="num">66.7k RPC/s</td><td class="num"><strong>200k RPC/s (&lt;1ms)</strong></td><td class="num">parity</td></tr>
+          <tr><td>TCP Echo 64c [Inline Kqueue]</td><td class="num">17.1 MiB/s</td><td class="num">50.0 MiB/s</td><td class="num"><strong>55.6 MiB/s (9ms)</strong></td><td class="num"><span class="badge-ok">3.25×</span></td></tr>
+          <tr><td>TCP Echo 64c [ThreadPerCore+Kqueue]</td><td class="num">19.7 MiB/s</td><td class="num">45.5 MiB/s</td><td class="num"><strong>55.6 MiB/s (9ms)</strong></td><td class="num"><span class="badge-ok">2.82×</span></td></tr>
+          <tr><td>HTTP/1.1 32c [Inline Kqueue]</td><td class="num">12,800 req/s</td><td class="num">18,285 req/s</td><td class="num"><strong>18,285 req/s (7ms)</strong></td><td class="num"><span class="badge-ok">+43%</span></td></tr>
+          <tr><td>TCP Echo 64c [Inline Poll]</td><td class="num">16.5 MiB/s</td><td class="num">41.7 MiB/s</td><td class="num"><strong>50.0 MiB/s (10ms)</strong></td><td class="num"><span class="badge-ok">3.03×</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Linux 6.12 Docker (<code>aarch64-linux</code>, 0 LSE) — v0.4.0 vs v0.5.0</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Benchmark</th><th class="num">v0.4.0 (-O3)</th><th class="num">v0.5.0 (dev)</th><th class="num">v0.5.0 (-O3)</th><th class="num">Delta (-O3)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>LocalIoUring 4-Core Ring-per-Thread (65,536 ops)</td><td class="num">—</td><td class="num">8.19M ops/s</td><td class="num"><strong>13.11M ops/s (5ms)</strong></td><td class="num"><span class="badge-accent">NEW</span></td></tr>
+          <tr><td>MPSC 1T (50k msgs)</td><td class="num">4.55M msg/s</td><td class="num">1.61M msg/s</td><td class="num"><strong>5.00M msg/s (10ms)</strong></td><td class="num"><span class="badge-ok">+10%</span></td></tr>
+          <tr><td>TCP Echo 64c [ThreadPerCore + SO_REUSEPORT]</td><td class="num">8.68 MiB/s</td><td class="num">38.5 MiB/s</td><td class="num"><strong>41.7 MiB/s (12ms)</strong></td><td class="num"><span class="badge-ok">4.80×</span></td></tr>
+          <tr><td>TCP Echo 64c [Inline IoUringReactor]</td><td class="num">14.6 MiB/s</td><td class="num">31.3 MiB/s</td><td class="num"><strong>35.7 MiB/s (14ms)</strong></td><td class="num"><span class="badge-ok">2.45×</span></td></tr>
+          <tr><td>TCP Echo 64c [Inline EpollReactor]</td><td class="num">5.45 MiB/s</td><td class="num">9.80 MiB/s</td><td class="num"><strong>8.77 MiB/s</strong></td><td class="num"><span class="badge-ok">1.61×</span></td></tr>
+          <tr><td>HTTP/1.1 32c [Inline EpollReactor]</td><td class="num">14,222 req/s</td><td class="num">32,000 req/s</td><td class="num"><strong>25,600 req/s (5ms)</strong></td><td class="num"><span class="badge-ok">1.80×</span></td></tr>
+          <tr><td>1,000-Conn Concurrent TCP Stress</td><td class="num">112 ms</td><td class="num"><strong>51 ms</strong></td><td class="num">—</td><td class="num"><span class="badge-ok">2.20×</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Reproduce locally</h2>
+<pre class="standalone">python3 scripts/build.py benches/async_bench/src/main.rt --target arm64-macos --layers uring --o3 -o build/async_bench-o3
+./build/async_bench-o3</pre>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div><strong>rattle-async v0.5.0</strong> · Apache-2.0 · Rattle Verified Stack</div>
+      <div class="footer-stack">
+        <a href="index.html">Overview</a>
+        <a href="tutorial.html">Tutorial</a>
+        <a href="from-tokio.html">From Tokio</a>
+        <a href="architecture.html">Architecture</a>
+      </div>
+    </div>
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

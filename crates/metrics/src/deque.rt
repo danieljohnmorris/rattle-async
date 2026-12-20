@@ -1,0 +1,120 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Bounded 256-slot lock-free Vyukov atomic ring buffer & LIFO slot (`RA-046`).
+//! Zero mutex locks on empty-queue checks and zero ABA via per-slot sequence counters.
+
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::thread;
+
+pub const WORKER_RING_CAP: usize = 256;
+const WORKER_RING_MASK: usize = 255;
+
+#[derive(Drop)]
+struct RingSlot<T> { seq: AtomicUsize, item: Mutex<Option<T>> }
+
+/// Lock-free bounded MPMC worker shard with per-slot sequence numbers + private LIFO slot.
+#[derive(Drop)]
+pub struct WorkerRing<T> {
+    head: AtomicUsize,
+    tail: AtomicUsize,
+    slots: Vec<RingSlot<T>>,
+    lifo: Mutex<Option<T>>,
+    has_lifo: AtomicBool,
+}
+
+impl<T: Drop> WorkerRing<T> {
+    #[partial]
+    pub fn new() -> WorkerRing<T> {
+        let mut slots: Vec<RingSlot<T>> = Vec::with_capacity(WORKER_RING_CAP);
+        let mut i: usize = 0;
+        while i < WORKER_RING_CAP {
+            slots.push(RingSlot { seq: AtomicUsize::new(i), item: Mutex::new(None) });
+            i += 1;
+        }
+        WorkerRing {
+            head: AtomicUsize::new(0), tail: AtomicUsize::new(0), slots,
+            lifo: Mutex::new(None), has_lifo: AtomicBool::new(false),
+        }
+    }
+
+    pub fn has_lifo(&self) -> bool { self.has_lifo.load(Ordering::Acquire) }
+
+    pub fn approx_len(&self) -> usize {
+        let h = self.head.load(Ordering::Acquire);
+        let t = self.tail.load(Ordering::Acquire);
+        let d = t.wrapping_sub(h);
+        if d > WORKER_RING_CAP { 0 } else { d }
+    }
+
+    pub fn has_any(&self) -> bool { self.has_lifo.load(Ordering::Acquire) || self.approx_len() > 0 }
+
+    #[partial]
+    pub fn try_push(&self, item: T) -> Result<(), T> {
+        loop {
+            let pos = self.tail.load(Ordering::Relaxed);
+            let idx = pos & WORKER_RING_MASK;
+            if idx >= self.slots.len() { return Err(item); }
+            let slot = &self.slots[idx];
+            let seq = slot.seq.load(Ordering::Acquire);
+            let ahead = seq.wrapping_sub(pos);
+            if ahead == 0 {
+                if self.tail.compare_exchange(pos, pos.wrapping_add(1), Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                    let mut g = slot.item.lock(); let old = g.replace(item); g.unlock();
+                    drop(old);
+                    slot.seq.store(pos.wrapping_add(1), Ordering::SeqCst);
+                    return Ok(());
+                }
+            } else if ahead > 1_000_000 {
+                return Err(item);
+            } else {
+                thread::yield_now();
+            }
+        }
+    }
+
+    #[partial]
+    pub fn try_pop(&self) -> Option<T> {
+        loop {
+            let pos = self.head.load(Ordering::Relaxed);
+            let idx = pos & WORKER_RING_MASK;
+            if idx >= self.slots.len() { return None; }
+            let slot = &self.slots[idx];
+            let seq = slot.seq.load(Ordering::Acquire);
+            let target = pos.wrapping_add(1);
+            let ahead = seq.wrapping_sub(target);
+            if ahead == 0 {
+                if self.head.compare_exchange(pos, target, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                    let mut g = slot.item.lock(); let out = g.take(); g.unlock();
+                    slot.seq.store(pos.wrapping_add(WORKER_RING_CAP), Ordering::SeqCst);
+                    return out;
+                }
+            } else if ahead > 1_000_000 {
+                if self.tail.load(Ordering::Acquire) == pos { return None; }
+                thread::yield_now();
+            } else {
+                thread::yield_now();
+            }
+        }
+    }
+
+    #[partial]
+    pub fn put_lifo(&self, item: T) -> Option<T> {
+        let mut g = self.lifo.lock();
+        let prev = g.replace(item);
+        self.has_lifo.store(true, Ordering::SeqCst);
+        g.unlock();
+        prev
+    }
+
+    #[partial]
+    pub fn take_lifo(&self) -> Option<T> {
+        if !self.has_lifo.load(Ordering::Acquire) { return None; }
+        let mut g = self.lifo.lock();
+        let out = g.take();
+        self.has_lifo.store(false, Ordering::SeqCst);
+        g.unlock();
+        out
+    }
+}

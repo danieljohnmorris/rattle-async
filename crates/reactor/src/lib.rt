@@ -1,7 +1,7 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! `rattle_async_reactor` — O(1) cross-platform readiness, timer wheel & pluggable completion reactor.
+//! `rattle_async_reactor` — O(1) cross-platform readiness, inline same-thread driver & timer wheel.
 
 pub mod clock;
 pub mod epoll;
@@ -10,16 +10,16 @@ pub mod poll;
 pub mod slab;
 mod timers;
 
-pub use clock::{has_darwin_kqueue, is_linux_kernel, monotonic_now_ms};
+pub use clock::{has_darwin_kqueue, is_linux_kernel, monotonic_now_ms, monotonic_now_us};
 pub use epoll::EpollReactor;
 pub use kqueue::KqueueReactor;
 pub use poll::PollReactor;
 pub use slab::{Slab, SlabKey};
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::task::Waker;
 use rattle_async_core::owned_io::OwnedBuf;
-use rattle_async_core::traits::{Interest, ReactorDriver, TimerDriver};
+use rattle_async_core::traits::{Interest, IoDriver, ParkWaker, ReactorDriver, TimerDriver};
 use std::io;
 use std::sync::Arc;
 use std::thread;
@@ -67,7 +67,7 @@ enum InnerBackend {
 }
 
 #[derive(Drop)]
-struct ReactorCore { backend: InnerBackend, stop: AtomicBool }
+struct ReactorCore { backend: InnerBackend, stop: AtomicBool, inline: bool, wakeups: AtomicU64 }
 
 impl ReactorCore {
     fn kind(&self) -> BackendKind {
@@ -89,6 +89,7 @@ impl ReactorCore {
     }
     #[partial] #[unconfined]
     fn poll_once(&self, max_wait_ms: u32) {
+        let _ = self.wakeups.fetch_add(1, Ordering::Relaxed);
         match self.backend {
             InnerBackend::Poll(ref p) => p.poll_once(max_wait_ms),
             InnerBackend::Epoll(ref e) => e.poll_once(max_wait_ms),
@@ -103,6 +104,12 @@ pub struct ReactorHandle { core: Arc<ReactorCore> }
 
 impl ReactorHandle {
     pub fn backend_kind(&self) -> BackendKind { self.core.kind() }
+    pub fn is_inline(&self) -> bool { self.core.inline }
+    pub fn wakeup_count(&self) -> u64 { self.core.wakeups.load(Ordering::Relaxed) }
+    #[partial] #[unconfined] pub fn poll_once(&self, max_wait_ms: u32) { self.core.poll_once(max_wait_ms); }
+    #[partial] #[unconfined] pub fn wake(&self) { self.core.wake(); }
+    #[partial] #[unconfined] pub fn now_ms(&self) -> u64 { monotonic_now_ms() }
+    #[partial] #[unconfined] pub fn now_us(&self) -> u64 { monotonic_now_us() }
 
     #[partial] #[unconfined]
     pub fn register_fd(&self, fd: u32, interest: Interest, waker: Waker) -> io::Result<u64> {
@@ -113,7 +120,6 @@ impl ReactorHandle {
             InnerBackend::Custom(ref c) => c.register_interest(fd, interest, waker),
         }
     }
-
     #[partial] #[unconfined]
     pub fn deregister_fd_u32(&self, fd: u32) {
         match self.core.backend {
@@ -123,7 +129,6 @@ impl ReactorHandle {
             InnerBackend::Custom(ref c) => c.deregister(fd),
         }
     }
-
     #[partial] #[unconfined]
     pub fn submit_uring_op(&self, opcode: u8, fd: u32, buf: OwnedBuf, flags: u32, waker: Waker) -> io::Result<u64> {
         match self.core.backend {
@@ -131,26 +136,15 @@ impl ReactorHandle {
             _ => Err(io::Error::from(io::ErrorKind::Unsupported)),
         }
     }
-    #[partial] #[unconfined]
-    pub fn submit_uring_read(&self, fd: u32, buf: OwnedBuf, waker: Waker) -> io::Result<u64> { self.submit_uring_op(URING_OP_READ, fd, buf, 0, waker) }
-    #[partial] #[unconfined]
-    pub fn submit_uring_write(&self, fd: u32, buf: OwnedBuf, waker: Waker) -> io::Result<u64> { self.submit_uring_op(URING_OP_WRITE, fd, buf, 0, waker) }
-    #[partial] #[unconfined]
-    pub fn submit_uring_recv(&self, fd: u32, buf: OwnedBuf, waker: Waker) -> io::Result<u64> { self.submit_uring_op(URING_OP_RECV, fd, buf, 0, waker) }
-    #[partial] #[unconfined]
-    pub fn submit_uring_send(&self, fd: u32, buf: OwnedBuf, waker: Waker) -> io::Result<u64> { self.submit_uring_op(URING_OP_SEND, fd, buf, 0x4000, waker) }
-    #[partial] #[unconfined]
-    pub fn submit_uring_nop(&self, waker: Waker) -> io::Result<u64> { self.submit_uring_op(URING_OP_NOP, 0, OwnedBuf::zeroed(0), 0, waker) }
-
-    #[partial]
-    pub fn poll_uring_op(&self, id: u64, waker: Waker) -> Option<(i32, OwnedBuf)> {
+    #[partial] #[unconfined] pub fn submit_uring_read(&self, fd: u32, buf: OwnedBuf, waker: Waker) -> io::Result<u64> { self.submit_uring_op(URING_OP_READ, fd, buf, 0, waker) }
+    #[partial] #[unconfined] pub fn submit_uring_write(&self, fd: u32, buf: OwnedBuf, waker: Waker) -> io::Result<u64> { self.submit_uring_op(URING_OP_WRITE, fd, buf, 0, waker) }
+    #[partial] #[unconfined] pub fn submit_uring_recv(&self, fd: u32, buf: OwnedBuf, waker: Waker) -> io::Result<u64> { self.submit_uring_op(URING_OP_RECV, fd, buf, 0, waker) }
+    #[partial] #[unconfined] pub fn submit_uring_send(&self, fd: u32, buf: OwnedBuf, waker: Waker) -> io::Result<u64> { self.submit_uring_op(URING_OP_SEND, fd, buf, 0x4000, waker) }
+    #[partial] #[unconfined] pub fn submit_uring_nop(&self, waker: Waker) -> io::Result<u64> { self.submit_uring_op(URING_OP_NOP, 0, OwnedBuf::zeroed(0), 0, waker) }
+    #[partial] pub fn poll_uring_op(&self, id: u64, waker: Waker) -> Option<(i32, OwnedBuf)> {
         match self.core.backend { InnerBackend::Custom(ref c) => c.poll_op(id, waker), _ => None }
     }
-    #[partial]
-    pub fn cancel_uring_op(&self, id: u64) { if let InnerBackend::Custom(ref c) = self.core.backend { c.cancel_op(id); } }
-    #[partial] #[unconfined]
-    pub fn now_ms(&self) -> u64 { monotonic_now_ms() }
-
+    #[partial] pub fn cancel_uring_op(&self, id: u64) { if let InnerBackend::Custom(ref c) = self.core.backend { c.cancel_op(id); } }
     #[partial] #[unconfined]
     pub fn register_deadline(&self, deadline_ms: u64, waker: Waker) -> u64 {
         match self.core.backend {
@@ -180,8 +174,7 @@ impl ReactorDriver for ReactorHandle {
     #[partial] #[unconfined]
     fn deregister_fd(&self, fd: i32) -> io::Result<()> {
         if fd < 0 { return Err(io::Error::from(io::ErrorKind::InvalidInput)); }
-        self.deregister_fd_u32(fd as u32);
-        Ok(())
+        self.deregister_fd_u32(fd as u32); Ok(())
     }
 }
 
@@ -191,36 +184,59 @@ impl TimerDriver for ReactorHandle {
     #[partial] fn cancel_timer(&self, token: u64) { self.cancel_deadline(token); }
 }
 
+impl ParkWaker for ReactorHandle {
+    #[partial] #[unconfined] fn wake_parker(&self) { self.core.wake(); }
+}
+
+impl IoDriver for ReactorHandle {
+    #[partial] #[unconfined] fn poll_once(&self, max_wait_ms: u32) { self.core.poll_once(max_wait_ms); }
+    #[partial] #[unconfined] fn wake(&self) { self.core.wake(); }
+    #[partial] #[unconfined] fn now_us(&self) -> u64 { monotonic_now_us() }
+    fn wakeup_count(&self) -> u64 { self.core.wakeups.load(Ordering::Relaxed) }
+}
+
 pub struct Reactor { core: Arc<ReactorCore>, driver: Option<thread::JoinHandle<()>> }
 
 impl Reactor {
     #[partial] #[unconfined]
-    pub fn new() -> io::Result<Reactor> {
-        if is_linux_kernel() { Ok(Reactor::start(InnerBackend::Epoll(EpollReactor::new()?))) }
+    fn pick_backend() -> io::Result<InnerBackend> {
+        if is_linux_kernel() { Ok(InnerBackend::Epoll(EpollReactor::new()?)) }
         else if has_darwin_kqueue() {
             match KqueueReactor::new() {
-                Ok(kq) => Ok(Reactor::start(InnerBackend::Kqueue(kq))),
-                Err(_) => Ok(Reactor::start(InnerBackend::Poll(PollReactor::new()?))),
+                Ok(kq) => Ok(InnerBackend::Kqueue(kq)),
+                Err(_) => Ok(InnerBackend::Poll(PollReactor::new()?)),
             }
-        } else { Ok(Reactor::start(InnerBackend::Poll(PollReactor::new()?))) }
+        } else { Ok(InnerBackend::Poll(PollReactor::new()?)) }
     }
-    #[partial] #[unconfined]
-    pub fn from_custom(backend: Box<dyn CustomReactorBackend + Send + Sync + Drop>) -> Reactor {
-        Reactor::start(InnerBackend::Custom(backend))
-    }
+
+    #[partial] #[unconfined] pub fn new() -> io::Result<Reactor> { Ok(Reactor::start(Reactor::pick_backend()?)) }
+    /// Inline same-thread reactor (0 background OS threads; executor threads poll `poll_once` directly).
+    #[partial] #[unconfined] pub fn new_inline() -> io::Result<Reactor> { Ok(Reactor::wrap_inline(Reactor::pick_backend()?)) }
+    #[partial] #[unconfined] pub fn from_custom(b: Box<dyn CustomReactorBackend + Send + Sync + Drop>) -> Reactor { Reactor::start(InnerBackend::Custom(b)) }
+    #[partial] #[unconfined] pub fn from_custom_inline(b: Box<dyn CustomReactorBackend + Send + Sync + Drop>) -> Reactor { Reactor::wrap_inline(InnerBackend::Custom(b)) }
     #[partial] #[unconfined] pub fn new_epoll() -> io::Result<Reactor> { Ok(Reactor::start(InnerBackend::Epoll(EpollReactor::new()?))) }
+    #[partial] #[unconfined] pub fn new_epoll_inline() -> io::Result<Reactor> { Ok(Reactor::wrap_inline(InnerBackend::Epoll(EpollReactor::new()?))) }
     #[partial] #[unconfined] pub fn new_kqueue() -> io::Result<Reactor> { Ok(Reactor::start(InnerBackend::Kqueue(KqueueReactor::new()?))) }
+    #[partial] #[unconfined] pub fn new_kqueue_inline() -> io::Result<Reactor> { Ok(Reactor::wrap_inline(InnerBackend::Kqueue(KqueueReactor::new()?))) }
     #[partial] #[unconfined] pub fn new_poll() -> io::Result<Reactor> { Ok(Reactor::start(InnerBackend::Poll(PollReactor::new()?))) }
+    #[partial] #[unconfined] pub fn new_poll_inline() -> io::Result<Reactor> { Ok(Reactor::wrap_inline(InnerBackend::Poll(PollReactor::new()?))) }
 
     #[partial] #[unconfined]
     fn start(backend: InnerBackend) -> Reactor {
-        let core = Arc::new(ReactorCore { backend, stop: AtomicBool::new(false) });
+        let core = Arc::new(ReactorCore { backend, stop: AtomicBool::new(false), inline: false, wakeups: AtomicU64::new(0) });
         let bg = core.clone();
         let driver = thread::spawn(move || { while !bg.stop.load(Ordering::Acquire) { bg.poll_once(50); } });
         Reactor { core, driver: Some(driver) }
     }
+
+    fn wrap_inline(backend: InnerBackend) -> Reactor {
+        Reactor { core: Arc::new(ReactorCore { backend, stop: AtomicBool::new(false), inline: true, wakeups: AtomicU64::new(0) }), driver: None }
+    }
+
+    pub fn is_inline(&self) -> bool { self.core.inline }
     pub fn handle(&self) -> ReactorHandle { ReactorHandle { core: self.core.clone() } }
     pub fn backend_kind(&self) -> BackendKind { self.core.kind() }
+    #[partial] #[unconfined] pub fn poll_once(&self, max_wait_ms: u32) { self.core.poll_once(max_wait_ms); }
 }
 
 impl Drop for Reactor {

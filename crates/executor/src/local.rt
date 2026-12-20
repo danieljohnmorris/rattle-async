@@ -1,14 +1,16 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! Single-threaded current-thread executor (`CurrentThreadRuntime` / `LocalRuntime`).
+//! Single-threaded current-thread executor (`CurrentThreadRuntime` / `LocalRuntime`) with
+//! inline same-thread reactor parking (`RA-044`) and live `RuntimeMetrics` (`RA-047`).
 
 use core::cell::RefCell;
 use core::future::Future;
 use core::sync::atomic::Ordering;
 use core::task::{Context, Poll, Waker};
 use rattle_async_core::lifecycle::STATE_SCHEDULED;
-use rattle_async_core::traits::{LocalBoxFuture, LocalSpawner};
+use rattle_async_core::traits::{LocalBoxFuture, LocalSpawner, ParkWaker};
+use rattle_async_metrics::RuntimeMetrics;
 use rattle_async_sync::{OneshotReceiver, RecvError, oneshot};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,7 +25,6 @@ pub enum JoinError { Cancelled }
 
 #[derive(Clone, Drop)]
 pub struct AbortHandle { wake: Arc<TaskWake> }
-
 impl AbortHandle {
     pub fn from_wake(wake: Arc<TaskWake>) -> AbortHandle { AbortHandle { wake } }
     #[partial] pub fn abort(&self) { self.wake.abort(); }
@@ -32,25 +33,21 @@ impl AbortHandle {
 
 #[derive(Drop)]
 pub struct JoinHandle<T: Drop> { rx: OneshotReceiver<T>, abort: AbortHandle }
-
 impl<T: Drop> JoinHandle<T> {
     pub fn from_parts(rx: OneshotReceiver<T>, abort: AbortHandle) -> JoinHandle<T> { JoinHandle { rx, abort } }
     #[partial] pub fn abort(&self) { self.abort.abort(); }
     pub fn abort_handle(&self) -> AbortHandle { self.abort.clone() }
 }
-
 impl<T: Drop> Future for JoinHandle<T> {
     type Output = Result<T, JoinError>;
-
     #[partial]
-    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Result<T, JoinError>> {
-        match OneshotReceiver::poll(&pin mut self.rx, context) {
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<Result<T, JoinError>> {
+        match OneshotReceiver::poll(&pin mut self.rx, cx) {
             Poll::Ready(Ok(v)) => Poll::Ready(Ok(v)),
             Poll::Ready(Err(RecvError)) => Poll::Ready(Err(JoinError::Cancelled)),
             Poll::Pending => Poll::Pending,
         }
     }
-
     fn finish(pin self) {}
 }
 
@@ -58,11 +55,7 @@ impl<T: Drop> Future for JoinHandle<T> {
 struct LocalSlot { future: LocalBoxFuture, wake: Arc<TaskWake> }
 
 #[derive(Drop)]
-struct LocalScheduler {
-    slots: Vec<Option<LocalSlot>>,
-    free_ids: Vec<usize>,
-    ready: Arc<ReadyQueue>,
-}
+struct LocalScheduler { slots: Vec<Option<LocalSlot>>, free_ids: Vec<usize>, ready: Arc<ReadyQueue>, metrics: RuntimeMetrics }
 
 impl LocalScheduler {
     #[partial]
@@ -71,6 +64,7 @@ impl LocalScheduler {
             Some(reused) if reused < self.slots.len() => reused,
             _ => { let next = self.slots.len(); self.slots.push(None); next }
         };
+        self.metrics.inc_spawned();
         let wake = TaskWake::new(id, STATE_SCHEDULED, self.ready.clone());
         self.slots[id] = Some(LocalSlot { future, wake: wake.clone() });
         self.ready.push(id);
@@ -79,88 +73,71 @@ impl LocalScheduler {
 }
 
 #[derive(Clone, Drop)]
-pub struct LocalHandle { sched: Rc<RefCell<LocalScheduler>>, ready: Arc<ReadyQueue> }
+pub struct LocalHandle { sched: Rc<RefCell<LocalScheduler>>, ready: Arc<ReadyQueue>, metrics: RuntimeMetrics }
 
 impl LocalHandle {
+    pub fn metrics(&self) -> RuntimeMetrics { self.metrics.clone() }
     #[partial]
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
-    where
-        F: Future + Drop + 'static,
-        F::Output: Drop + 'static,
+    where F: Future + Drop + 'static, F::Output: Drop + 'static
     {
         let (tx, rx) = oneshot::<F::Output>();
-        let wrapper: LocalBoxFuture = Box::pin(async move {
-            let out = future.await;
-            let _ = tx.send(out);
-        });
-        let wake = self.sched.borrow_mut().alloc_task(wrapper);
-        JoinHandle::from_parts(rx, AbortHandle::from_wake(wake))
+        let wrapper: LocalBoxFuture = Box::pin(async move { let out = future.await; let _ = tx.send(out); });
+        JoinHandle::from_parts(rx, AbortHandle::from_wake(self.sched.borrow_mut().alloc_task(wrapper)))
     }
-
     #[partial]
     pub fn spawn_local_detached<F: Future<Output = ()> + Drop + 'static>(&self, future: F) -> AbortHandle {
-        let boxed: LocalBoxFuture = Box::pin(future);
-        let wake = self.sched.borrow_mut().alloc_task(boxed);
-        AbortHandle::from_wake(wake)
+        AbortHandle::from_wake(self.sched.borrow_mut().alloc_task(Box::pin(future)))
     }
 }
 
 impl LocalSpawner for LocalHandle {
-    #[partial]
-    fn spawn_local_boxed(&self, task: LocalBoxFuture) { let _ = self.sched.borrow_mut().alloc_task(task); }
+    #[partial] fn spawn_local_boxed(&self, task: LocalBoxFuture) { let _ = self.sched.borrow_mut().alloc_task(task); }
 }
 
 #[derive(Drop)]
 pub struct CurrentThreadRuntime { handle: LocalHandle }
 
 impl CurrentThreadRuntime {
+    #[partial]
     pub fn new() -> CurrentThreadRuntime {
         let ready = ReadyQueue::new();
-        let sched = Rc::new(RefCell::new(LocalScheduler {
-            slots: Vec::new(), free_ids: Vec::new(), ready: ready.clone(),
-        }));
-        CurrentThreadRuntime { handle: LocalHandle { sched, ready } }
+        let metrics = RuntimeMetrics::new(1);
+        let sched = Rc::new(RefCell::new(LocalScheduler { slots: Vec::new(), free_ids: Vec::new(), ready: ready.clone(), metrics: metrics.clone() }));
+        CurrentThreadRuntime { handle: LocalHandle { sched, ready, metrics } }
     }
-
     pub fn handle(&self) -> LocalHandle { self.handle.clone() }
+    pub fn metrics(&self) -> RuntimeMetrics { self.handle.metrics.clone() }
+    #[partial] pub fn set_park_waker(&self, w: Arc<dyn ParkWaker + Send + Sync + Drop>) { self.handle.ready.set_park_waker(w); }
 
     #[partial]
     pub fn tick_batch(&self) -> bool {
         let mut ran: usize = 0;
         while ran < MAX_BATCH {
             let Some(id) = self.handle.ready.pop() else { return false; };
-            let slot_opt = {
-                let mut sched = self.handle.sched.borrow_mut();
-                if id < sched.slots.len() { sched.slots[id].take() } else { None }
-            };
+            let slot_opt = { let mut s = self.handle.sched.borrow_mut(); if id < s.slots.len() { s.slots[id].take() } else { None } };
             let Some(mut slot) = slot_opt else { continue; };
             if slot.wake.aborted.load(Ordering::Acquire) {
-                drop(slot);
-                self.handle.sched.borrow_mut().free_ids.push(id);
-                ran += 1;
-                continue;
+                drop(slot); self.handle.sched.borrow_mut().free_ids.push(id); self.handle.metrics.inc_completed();
+                ran += 1; continue;
             }
             if !slot.wake.try_begin_poll() {
-                let mut s = self.handle.sched.borrow_mut();
-                if id < s.slots.len() { s.slots[id] = Some(slot); }
-                continue;
+                let mut s = self.handle.sched.borrow_mut(); if id < s.slots.len() { s.slots[id] = Some(slot); } continue;
             }
+            self.handle.metrics.inc_polls();
             let waker = Waker::new(TaskWaker(slot.wake.clone()));
             let mut cx = Context::from_waker(&waker);
             match slot.future.as_mut().poll(&mut cx) {
                 Poll::Ready(()) => {
-                    slot.wake.finish_poll_ready();
-                    drop(slot);
-                    self.handle.sched.borrow_mut().free_ids.push(id);
+                    slot.wake.finish_poll_ready(); drop(slot);
+                    self.handle.sched.borrow_mut().free_ids.push(id); self.handle.metrics.inc_completed();
                 }
                 Poll::Pending => {
                     if slot.wake.aborted.load(Ordering::Acquire) {
-                        drop(slot);
-                        self.handle.sched.borrow_mut().free_ids.push(id);
+                        drop(slot); self.handle.sched.borrow_mut().free_ids.push(id); self.handle.metrics.inc_completed();
                     } else {
                         slot.wake.finish_poll_pending();
-                        let mut s = self.handle.sched.borrow_mut();
-                        if id < s.slots.len() { s.slots[id] = Some(slot); }
+                        let mut s = self.handle.sched.borrow_mut(); if id < s.slots.len() { s.slots[id] = Some(slot); }
                     }
                 }
             }
@@ -178,6 +155,7 @@ impl CurrentThreadRuntime {
             if let Poll::Ready(out) = F::poll(&pin mut future, &mut root_cx) { return out; }
             let more_tasks = self.tick_batch();
             if signal.take_fired() || more_tasks { continue; }
+            self.handle.metrics.inc_parks();
             self.handle.ready.wait_for_event(&signal.fired);
             let _ = signal.take_fired();
         }
@@ -185,21 +163,12 @@ impl CurrentThreadRuntime {
 
     #[partial]
     pub fn block_on_with<F, Fut>(&self, make: F) -> Fut::Output
-    where
-        F: FnOnce(LocalHandle) -> Fut,
-        Fut: Future + Drop,
-        requires { (h : _) → F-FnOnce.pre make h }
-    {
-        let fut = make(self.handle());
-        self.block_on(fut)
-    }
+    where F: FnOnce(LocalHandle) -> Fut, Fut: Future + Drop, requires { (h : _) → F-FnOnce.pre make h }
+    { let fut = make(self.handle()); self.block_on(fut) }
 
     #[partial]
     pub fn block_on_with_parker<F, P>(&self, mut future: F, mut park: P) -> F::Output
-    where
-        F: Future + Drop,
-        P: FnMut() + Drop,
-        requires { (p : P) → P-FnMut.pre p tt }
+    where F: Future + Drop, P: FnMut() + Drop, requires { (p : P) → P-FnMut.pre p tt }
     {
         let signal = SignalWake::new(self.handle.ready.clone());
         let root_waker = Waker::new(SignalWaker(signal.clone()));
@@ -208,7 +177,11 @@ impl CurrentThreadRuntime {
             if let Poll::Ready(out) = F::poll(&pin mut future, &mut root_cx) { return out; }
             let more_tasks = self.tick_batch();
             if signal.take_fired() || more_tasks { continue; }
+            self.handle.ready.set_parked(true);
+            if signal.take_fired() || !self.handle.ready.is_empty() { self.handle.ready.set_parked(false); continue; }
+            self.handle.metrics.inc_parks();
             park();
+            self.handle.ready.set_parked(false);
             let _ = signal.take_fired();
         }
     }
@@ -216,28 +189,19 @@ impl CurrentThreadRuntime {
 
 #[partial]
 pub fn run_on_threads<F>(threads: usize, start: F)
-where
-    F: Fn(usize, LocalHandle) + Send + Sync + Drop + 'static,
-    requires { (i : ℕ) → (h : _) → F-Fn.pre start (i, h) }
+where F: Fn(usize, LocalHandle) + Send + Sync + Drop + 'static, requires { (i : ℕ) → (h : _) → F-Fn.pre start (i, h) }
 {
     let count = if threads == 0 { 1 } else { threads };
     let shared_fn = Arc::new(start);
     let mut handles: Vec<thread::JoinHandle<()>> = Vec::with_capacity(count);
     let mut idx: usize = 0;
     while idx < count {
-        let f = shared_fn.clone();
-        let worker_id = idx;
-        handles.push(thread::spawn(move || {
-            let rt = CurrentThreadRuntime::new();
-            f(worker_id, rt.handle());
-        }));
+        let f = shared_fn.clone(); let wid = idx;
+        handles.push(thread::spawn(move || { let rt = CurrentThreadRuntime::new(); f(wid, rt.handle()); }));
         idx += 1;
     }
     for h in handles { h.join(); }
 }
 
 #[partial]
-pub fn block_on<F: Future + Drop>(future: F) -> F::Output {
-    let rt = CurrentThreadRuntime::new();
-    rt.block_on(future)
-}
+pub fn block_on<F: Future + Drop>(future: F) -> F::Output { let rt = CurrentThreadRuntime::new(); rt.block_on(future) }

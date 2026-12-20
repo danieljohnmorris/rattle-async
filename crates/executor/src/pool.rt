@@ -1,18 +1,22 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! Multi-threaded work-stealing executor (`MultiThreadRuntime`) with Tokio-grade internals (`RA-037`):
-//!   - Per-worker single-task LIFO slot with starvation cap (`MAX_LIFO_POLLS = 3`, proved in `verify_runtime_laws.rt`)
-//!   - Batch half-stealing (`ceil(victim_len / 2)`) across sibling worker shards + global injection queue
-//!   - Bounded reusable `BlockingPool` (`max_blocking_threads`), `RuntimeMetrics`, and live `TaskRegistry`
+//! Multi-threaded work-stealing executor (`MultiThreadRuntime`):
+//!   - Lock-free bounded 256-slot `WorkerRing` + LIFO slot (`RA-046`)
+//!   - Direct AnTT-proved `lifo_step` & `steal_half` (`RA-048`)
+//!   - `num_searching` throttling + inline `IoDriver` parking (`driver_lock`, `event_interval`) (`RA-044`)
+//!   - Reusable bounded `BlockingPool`, `block_in_place`, `shutdown_timeout`, `record_poll_us`, `TaskDump` (`RA-047`)
 
 use core::future::Future;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use core::marker::Unconditional;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use core::task::{Context, Poll, Task, Waker};
-use rattle_async_core::lifecycle::{STATE_CANCELLED, STATE_IDLE, STATE_POLLING, STATE_SCHEDULED};
-use rattle_async_core::traits::{BoxFuture, Spawner};
+use rattle_async_core::laws::{MAX_LIFO_POLLS, lifo_step, steal_half};
+use rattle_async_core::lifecycle::{STATE_CANCELLED, STATE_IDLE, STATE_SCHEDULED};
+use rattle_async_core::traits::{BoxFuture, IoDriver, Spawner};
 use rattle_async_metrics::{
-    RuntimeConfig, RuntimeFlavor, RuntimeMetrics, TaskInfo, TaskRegistry,
+    BlockingPool, RuntimeConfig, RuntimeFlavor, RuntimeMetrics, TaskInfo, TaskRegistry,
+    WORKER_RING_CAP, WorkerRing,
 };
 use rattle_async_sync::{OneshotReceiver, RecvError, oneshot};
 use std::collections::VecDeque;
@@ -22,20 +26,14 @@ use std::thread;
 use crate::local::JoinError;
 use crate::waker::{LifecycleOp, ReadyQueue, SignalWake, SignalWaker, cas_lifecycle};
 
-const MAX_LIFO_POLLS: u32 = 3;
-
-#[derive(Drop)]
-struct WorkerShard {
-    lifo: Option<Arc<PoolTask>>,
-    fifo: VecDeque<Arc<PoolTask>>,
-}
-
 #[derive(Drop)]
 struct PoolQueue {
-    shards: Vec<Mutex<WorkerShard>>,
+    shards: Vec<WorkerRing<Arc<PoolTask>>>,
     global: Mutex<VecDeque<Arc<PoolTask>>>,
-    pending: AtomicUsize,
+    global_len: AtomicUsize,
+    searching: AtomicUsize,
     parked: AtomicUsize,
+    live_workers: AtomicUsize,
     closed: AtomicBool,
     sleep_lock: Mutex<u8>,
     notify: Condvar,
@@ -44,99 +42,115 @@ struct PoolQueue {
     config: RuntimeConfig,
     metrics: RuntimeMetrics,
     registry: TaskRegistry,
-    blocking_lock: Mutex<usize>,
-    blocking_cv: Condvar,
+    blocking_pool: BlockingPool,
+    driver: Option<Arc<dyn IoDriver + Send + Sync + Drop>>,
+    driver_lock: AtomicBool,
+    driver_parked: AtomicBool,
+    last_drv_wakeups: AtomicU64,
 }
 
 impl PoolQueue {
     #[partial]
-    fn new(config: RuntimeConfig) -> Arc<PoolQueue> {
+    fn new(config: RuntimeConfig, driver: Option<Arc<dyn IoDriver + Send + Sync + Drop>>) -> Arc<PoolQueue> {
         let count = if config.worker_threads == 0 { 1 } else { config.worker_threads };
-        let mut shards: Vec<Mutex<WorkerShard>> = Vec::with_capacity(count);
+        let mut shards: Vec<WorkerRing<Arc<PoolTask>>> = Vec::with_capacity(count);
         let mut i: usize = 0;
-        while i < count { shards.push(Mutex::new(WorkerShard { lifo: None, fifo: VecDeque::new() })); i += 1; }
+        while i < count { shards.push(WorkerRing::new()); i += 1; }
         let metrics = RuntimeMetrics::new(count);
+        let blocking_pool = BlockingPool::new(config.max_blocking_threads, metrics.clone());
         Arc::new(PoolQueue {
-            shards, global: Mutex::new(VecDeque::new()), pending: AtomicUsize::new(0),
-            parked: AtomicUsize::new(0), closed: AtomicBool::new(false), sleep_lock: Mutex::new(0),
-            notify: Condvar::new(), rr: AtomicUsize::new(0), next_id: AtomicUsize::new(1),
-            config, metrics, registry: TaskRegistry::new(),
-            blocking_lock: Mutex::new(0), blocking_cv: Condvar::new(),
+            shards, global: Mutex::new(VecDeque::new()), global_len: AtomicUsize::new(0),
+            searching: AtomicUsize::new(0), parked: AtomicUsize::new(0),
+            live_workers: AtomicUsize::new(count), closed: AtomicBool::new(false),
+            sleep_lock: Mutex::new(0), notify: Condvar::new(), rr: AtomicUsize::new(0),
+            next_id: AtomicUsize::new(1), config, metrics, registry: TaskRegistry::new(),
+            blocking_pool, driver, driver_lock: AtomicBool::new(false),
+            driver_parked: AtomicBool::new(false), last_drv_wakeups: AtomicU64::new(0),
         })
     }
 
-    #[partial]
-    fn acquire_blocking_slot(&self) {
-        let cap = if self.config.max_blocking_threads == 0 { 1 } else { self.config.max_blocking_threads };
-        let mut g = self.blocking_lock.lock();
-        while *g >= cap {
-            let l = self.blocking_cv.listen();
-            g.unlock();
-            l.wait();
-            g = self.blocking_lock.lock();
-        }
-        *g = (*g).saturating_add(1);
-        g.unlock();
-        if self.config.enable_metrics { self.metrics.inc_blocking(); }
-    }
-
-    #[partial]
-    fn release_blocking_slot(&self) {
-        if self.config.enable_metrics { self.metrics.dec_blocking(); }
-        let mut g = self.blocking_lock.lock();
-        if *g > 0 { *g -= 1; }
-        self.blocking_cv.notify_one();
-        g.unlock();
-    }
-
     fn alloc_id(&self) -> usize { self.next_id.fetch_add(1, Ordering::Relaxed) }
+    #[partial] fn now_us(&self) -> u64 { match self.driver { Some(ref d) => d.now_us(), None => 0 } }
 
     #[partial]
-    fn wake_one_if_parked(&self) {
-        if self.parked.load(Ordering::SeqCst) > 0 {
-            let sg = self.sleep_lock.lock();
-            self.notify.notify_one();
-            sg.unlock();
+    fn sync_reactor_wakeups(&self) {
+        if !self.config.enable_metrics { return; }
+        if let Some(ref d) = self.driver {
+            let cur = d.wakeup_count();
+            let prev = self.last_drv_wakeups.swap(cur, Ordering::Relaxed);
+            if cur > prev {
+                let mut diff = cur - prev;
+                if diff > 16 { diff = 16; }
+                while diff > 0 { self.metrics.inc_reactor_wakeups(); diff -= 1; }
+            }
         }
     }
+
+    fn any_work_hint(&self) -> bool {
+        if self.global_len.load(Ordering::SeqCst) > 0 { return true; }
+        let mut i: usize = 0;
+        while i < self.shards.len() { if self.shards[i].has_any() { return true; } i += 1; }
+        false
+    }
+
+    #[partial]
+    fn wake_one_unconditional(&self) {
+        if self.parked.load(Ordering::SeqCst) > 0 {
+            let sg = self.sleep_lock.lock(); self.notify.notify_one(); sg.unlock();
+        } else if self.driver_parked.load(Ordering::SeqCst) {
+            if let Some(ref d) = self.driver { d.wake(); }
+        }
+    }
+
+    #[partial]
+    fn wake_if_needed(&self) { if self.searching.load(Ordering::SeqCst) == 0 { self.wake_one_unconditional(); } }
 
     #[partial]
     fn push_on(&self, hint: usize, task: Arc<PoolTask>, prefer_lifo: bool) {
         if self.closed.load(Ordering::Acquire) || self.shards.is_empty() { return; }
         let idx = hint % self.shards.len();
-        let depth: usize;
-        {
-            let mut g = self.shards[idx].lock();
-            if prefer_lifo && self.config.lifo_slot {
-                if let Some(prev) = g.lifo.replace(task) { g.fifo.push_back(prev); }
-            } else {
-                g.fifo.push_back(task);
+        let shard = &self.shards[idx];
+        let overflow = if prefer_lifo && self.config.lifo_slot {
+            match shard.put_lifo(task) {
+                Some(displaced) => match shard.try_push(displaced) { Ok(()) => None, Err(ov) => Some(ov) },
+                None => None,
             }
-            depth = g.fifo.len().saturating_add(if g.lifo.is_some() { 1 } else { 0 });
-            g.unlock();
+        } else {
+            match shard.try_push(task) { Ok(()) => None, Err(ov) => Some(ov) }
+        };
+        if let Some(ov) = overflow { self.push_global(ov); return; }
+        if self.config.enable_metrics {
+            let d = shard.approx_len().saturating_add(if shard.has_lifo() { 1 } else { 0 });
+            self.metrics.set_worker_depth(idx, d);
         }
-        if self.config.enable_metrics { self.metrics.set_worker_depth(idx, depth); }
-        self.pending.fetch_add(1, Ordering::SeqCst);
-        self.wake_one_if_parked();
+        self.wake_if_needed();
     }
 
     #[partial]
     fn push_global(&self, task: Arc<PoolTask>) {
         if self.closed.load(Ordering::Acquire) { return; }
-        let mut g = self.global.lock();
-        g.push_back(task);
-        g.unlock();
-        self.pending.fetch_add(1, Ordering::SeqCst);
-        self.wake_one_if_parked();
+        let mut g = self.global.lock(); g.push_back(task); g.unlock();
+        self.global_len.fetch_add(1, Ordering::SeqCst);
+        self.wake_if_needed();
     }
 
     #[partial]
     fn pop_global(&self) -> Option<Arc<PoolTask>> {
-        let mut g = self.global.lock();
-        let t = g.pop_front();
-        g.unlock();
-        if t.is_some() { let _ = self.pending.fetch_sub(1, Ordering::SeqCst); }
+        if self.global_len.load(Ordering::Acquire) == 0 { return None; }
+        let mut g = self.global.lock(); let t = g.pop_front(); g.unlock();
+        if t.is_some() { let _ = self.global_len.fetch_sub(1, Ordering::AcqRel); }
         t
+    }
+
+    #[partial]
+    fn try_poll_driver_nonblocking(&self) {
+        if let Some(ref d) = self.driver {
+            if self.driver_lock.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                d.poll_once(0);
+                self.driver_lock.store(false, Ordering::Release);
+                self.sync_reactor_wakeups();
+            }
+        }
     }
 
     #[partial]
@@ -144,74 +158,74 @@ impl PoolQueue {
         let n = self.shards.len();
         if n == 0 { return None; }
         let own = wid % n;
+        let ev_int = if self.config.event_interval == 0 { 61 } else { self.config.event_interval };
+        if (tick % ev_int) == 0 { self.try_poll_driver_nonblocking(); }
         let g_int = if self.config.global_queue_interval == 0 { 31 } else { self.config.global_queue_interval };
         if (tick % g_int) == 0 {
             if let Some(gt) = self.pop_global() { *lifo_streak = 0; return Some(gt); }
         }
-        // 1. Local LIFO slot (capped at MAX_LIFO_POLLS = 3) -> Local FIFO
-        {
-            let mut g = self.shards[own].lock();
-            let fifo_nonempty = !g.fifo.is_empty();
-            let take_lifo = g.lifo.is_some() && (*lifo_streak < MAX_LIFO_POLLS || !fifo_nonempty);
-            let chosen = if take_lifo {
-                *lifo_streak = if *lifo_streak < MAX_LIFO_POLLS { *lifo_streak + 1 } else { MAX_LIFO_POLLS };
+        let shard = &self.shards[own];
+        let has_l: u8 = if shard.has_lifo() { 1 } else { 0 };
+        let has_f: u8 = if shard.approx_len() > 0 { 1 } else { 0 };
+        let cur_s = if *lifo_streak > MAX_LIFO_POLLS { MAX_LIFO_POLLS } else { *lifo_streak };
+        let dec = lifo_step(has_l, cur_s, has_f);
+        if dec.use_lifo == 1 {
+            if let Some(t) = shard.take_lifo() {
+                *lifo_streak = dec.next_streak;
                 if self.config.enable_metrics { self.metrics.inc_lifo_hits(); }
-                g.lifo.take()
-            } else {
-                *lifo_streak = 0;
-                g.fifo.pop_front()
-            };
-            let depth = g.fifo.len().saturating_add(if g.lifo.is_some() { 1 } else { 0 });
-            g.unlock();
-            if self.config.enable_metrics { self.metrics.set_worker_depth(own, depth); }
-            if let Some(task) = chosen {
-                let _ = self.pending.fetch_sub(1, Ordering::SeqCst);
-                return Some(task);
+                return Some(t);
             }
         }
-        // 2. Global injection queue
+        if let Some(t) = shard.try_pop() { *lifo_streak = 0; return Some(t); }
+        if has_l == 1 {
+            if let Some(t) = shard.take_lifo() {
+                *lifo_streak = if *lifo_streak < MAX_LIFO_POLLS { *lifo_streak + 1 } else { MAX_LIFO_POLLS };
+                if self.config.enable_metrics { self.metrics.inc_lifo_hits(); }
+                return Some(t);
+            }
+        }
         if let Some(gt) = self.pop_global() { *lifo_streak = 0; return Some(gt); }
-        // 3. Batch half-steal from sibling workers (proved conservation in verify_runtime_laws.rt)
+        if n == 1 { return None; }
+        let max_s = (n + 1) / 2;
+        if self.searching.fetch_add(1, Ordering::AcqRel) >= max_s {
+            self.searching.fetch_sub(1, Ordering::AcqRel); return None;
+        }
         let start = own.wrapping_add(1).wrapping_add(tick as usize) % n;
+        let mut stolen_task: Option<Arc<PoolTask>> = None;
         let mut off: usize = 0;
         while off < n {
             let victim = start.wrapping_add(off) % n;
             if victim != own {
-                let mut stolen: Vec<Arc<PoolTask>> = Vec::new();
-                {
-                    let mut g = self.shards[victim].lock();
-                    let vlen = g.fifo.len();
-                    if vlen > 0 {
-                        let want = vlen.saturating_add(1) / 2;
-                        let mut k: usize = 0;
-                        while k < want {
-                            if let Some(t) = g.fifo.pop_front() { stolen.push(t); } else { break; }
-                            k += 1;
-                        }
-                    } else if let Some(t) = g.lifo.take() {
-                        stolen.push(t);
+                let vlen_raw = self.shards[victim].approx_len();
+                if vlen_raw > 0 {
+                    let vlen = if vlen_raw > WORKER_RING_CAP { WORKER_RING_CAP as u32 } else { vlen_raw as u32 };
+                    let batch = steal_half(vlen, 0, WORKER_RING_CAP as u32);
+                    let mut got: u64 = 0;
+                    let mut k: u32 = 0;
+                    while k < batch.stolen {
+                        let Some(t) = self.shards[victim].try_pop() else { break; };
+                        got += 1;
+                        if stolen_task.is_none() { stolen_task = Some(t); }
+                        else if let Err(ov) = self.shards[own].try_push(t) { self.push_global(ov); }
+                        k += 1;
                     }
-                    g.unlock();
-                }
-                if !stolen.is_empty() {
-                    let count = stolen.len();
-                    let first = stolen.pop();
-                    if !stolen.is_empty() {
-                        let mut og = self.shards[own].lock();
-                        while let Some(extra) = stolen.pop() { og.fifo.push_back(extra); }
-                        og.unlock();
+                    if got > 0 {
+                        if self.config.enable_metrics { self.metrics.inc_steals(got); }
+                        break;
                     }
-                    if self.config.enable_metrics { self.metrics.inc_steals(count as u64); }
-                    if let Some(task) = first {
-                        let _ = self.pending.fetch_sub(1, Ordering::SeqCst);
-                        *lifo_streak = 0;
-                        return Some(task);
-                    }
+                } else if let Some(t) = self.shards[victim].take_lifo() {
+                    if self.config.enable_metrics { self.metrics.inc_steals(1); }
+                    stolen_task = Some(t); break;
                 }
             }
             off += 1;
         }
-        None
+        let after_s = self.searching.fetch_sub(1, Ordering::SeqCst);
+        if stolen_task.is_some() {
+            *lifo_streak = 0;
+            if after_s == 1 && self.any_work_hint() { self.wake_one_unconditional(); }
+        }
+        stolen_task
     }
 
     #[partial]
@@ -220,10 +234,26 @@ impl PoolQueue {
             *tick = tick.wrapping_add(1);
             if let Some(task) = self.try_pop_or_steal(wid, *tick, lifo_streak) { return Some(task); }
             if self.closed.load(Ordering::Acquire) { return None; }
+            if let Some(ref d) = self.driver {
+                if self.driver_lock.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    self.driver_parked.store(true, Ordering::SeqCst);
+                    if self.any_work_hint() || self.closed.load(Ordering::SeqCst) {
+                        self.driver_parked.store(false, Ordering::SeqCst);
+                        self.driver_lock.store(false, Ordering::Release);
+                        continue;
+                    }
+                    if self.config.enable_metrics { self.metrics.inc_parks(); }
+                    d.poll_once(50);
+                    self.driver_parked.store(false, Ordering::SeqCst);
+                    self.driver_lock.store(false, Ordering::Release);
+                    self.sync_reactor_wakeups();
+                    continue;
+                }
+            }
             self.parked.fetch_add(1, Ordering::SeqCst);
             if self.config.enable_metrics { self.metrics.inc_parks(); }
             let sg = self.sleep_lock.lock();
-            if self.pending.load(Ordering::SeqCst) > 0 || self.closed.load(Ordering::SeqCst) {
+            if self.any_work_hint() || self.closed.load(Ordering::SeqCst) {
                 sg.unlock(); self.parked.fetch_sub(1, Ordering::SeqCst); continue;
             }
             let listener = self.notify.listen(); sg.unlock(); listener.wait();
@@ -234,13 +264,16 @@ impl PoolQueue {
     #[partial]
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.blocking_pool.close();
         let sg = self.sleep_lock.lock(); self.notify.notify_all(); sg.unlock();
+        if let Some(ref d) = self.driver { d.wake(); }
     }
 }
 
 #[derive(Drop)]
 struct PoolTask {
-    id: usize, home: usize, tracked: bool, state: AtomicU8,
+    id: usize, home: usize, tracked: bool,
+    state: Arc<AtomicU8>, polls: Arc<AtomicU64>,
     aborted: AtomicBool, future: Mutex<Option<BoxFuture>>, queue: Arc<PoolQueue>,
 }
 
@@ -253,7 +286,6 @@ impl PoolTask {
         let (changed, _, flag) = cas_lifecycle(&self.state, LifecycleOp::Wake);
         if changed && flag == 1 { self.queue.push_on(self.home, self.clone(), true); }
     }
-
     #[partial]
     fn abort(self: &Arc<PoolTask>) {
         self.aborted.store(true, Ordering::Release);
@@ -262,13 +294,11 @@ impl PoolTask {
             self.queue.push_on(self.home, self.clone(), false);
         }
     }
-
     #[partial]
     fn finish_cleanup(&self) {
         if self.queue.config.enable_metrics { self.queue.metrics.inc_completed(); }
         if self.tracked { self.queue.registry.remove(self.id); }
     }
-
     #[partial]
     fn run_once(self: &Arc<PoolTask>) {
         if self.aborted.load(Ordering::Acquire) {
@@ -280,21 +310,19 @@ impl PoolTask {
         let mut slot = self.future.lock(); let fut_opt = slot.take(); slot.unlock();
         let Some(mut fut) = fut_opt else { return; };
         if self.aborted.load(Ordering::Acquire) { drop(fut); self.finish_cleanup(); return; }
-        if self.queue.config.enable_metrics { self.queue.metrics.inc_polls(); }
-        if self.tracked { self.queue.registry.record_poll(self.id, STATE_POLLING); }
+        let _ = self.polls.fetch_add(1, Ordering::Relaxed);
+        let measure = self.queue.config.enable_metrics;
+        let t0 = if measure { self.queue.metrics.inc_polls(); self.queue.now_us() } else { 0 };
         let waker = Waker::new(PoolWaker(self.clone()));
         let mut cx = Context::from_waker(&waker);
-        match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(()) => {
-                drop(fut);
-                let _ = cas_lifecycle(&self.state, LifecycleOp::PollReady);
-                self.finish_cleanup();
-            }
+        let res = fut.as_mut().poll(&mut cx);
+        if measure { let t1 = self.queue.now_us(); self.queue.metrics.record_poll_us(t1.saturating_sub(t0)); }
+        match res {
+            Poll::Ready(()) => { drop(fut); let _ = cas_lifecycle(&self.state, LifecycleOp::PollReady); self.finish_cleanup(); }
             Poll::Pending => {
                 if self.aborted.load(Ordering::Acquire) { drop(fut); self.finish_cleanup(); return; }
                 let mut slot = self.future.lock(); *slot = Some(fut); slot.unlock();
                 let (changed, _, reschedule) = cas_lifecycle(&self.state, LifecycleOp::PollPending);
-                if self.tracked { self.queue.registry.update_state(self.id, self.state.load(Ordering::Acquire)); }
                 if changed && reschedule == 1 { self.queue.push_on(self.home, self.clone(), true); }
             }
         }
@@ -309,7 +337,6 @@ impl Task for PoolWaker {
 
 #[derive(Clone, Drop)]
 pub struct PoolAbortHandle { task: Arc<PoolTask> }
-
 impl PoolAbortHandle {
     #[partial] pub fn abort(&self) { self.task.abort(); }
     pub fn is_aborted(&self) -> bool { self.task.aborted.load(Ordering::Acquire) }
@@ -317,17 +344,15 @@ impl PoolAbortHandle {
 
 #[derive(Drop)]
 pub struct PoolJoinHandle<T: Drop> { rx: OneshotReceiver<T>, abort: Option<PoolAbortHandle> }
-
 impl<T: Drop> PoolJoinHandle<T> {
     #[partial] pub fn abort(&self) { if let Some(ref a) = self.abort { a.abort(); } }
     pub fn abort_handle(&self) -> Option<PoolAbortHandle> { self.abort.clone() }
 }
-
 impl<T: Drop> Future for PoolJoinHandle<T> {
     type Output = Result<T, JoinError>;
     #[partial]
-    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Result<T, JoinError>> {
-        match OneshotReceiver::poll(&pin mut self.rx, context) {
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<Result<T, JoinError>> {
+        match OneshotReceiver::poll(&pin mut self.rx, cx) {
             Poll::Ready(Ok(v)) => Poll::Ready(Ok(v)),
             Poll::Ready(Err(RecvError)) => Poll::Ready(Err(JoinError::Cancelled)),
             Poll::Pending => Poll::Pending,
@@ -342,44 +367,47 @@ pub struct Handle { queue: Arc<PoolQueue> }
 impl Handle {
     pub fn runtime_flavor(&self) -> RuntimeFlavor { RuntimeFlavor::MultiThread }
     pub fn metrics(&self) -> RuntimeMetrics { self.queue.metrics.clone() }
+    pub fn blocking_threads_spawned(&self) -> u64 { self.queue.blocking_pool.spawned_threads() }
     #[partial] pub fn dump_tasks(&self) -> Vec<TaskInfo> { self.queue.registry.dump() }
     #[partial] pub fn format_task_dump(&self) -> String { self.queue.registry.format_dump() }
 
     #[partial]
-    pub fn spawn<F>(&self, future: F) -> PoolJoinHandle<F::Output>
-    where
-        F: Future + Send + Drop + 'static,
-        F::Output: Send + Drop + 'static,
+    pub fn block_in_place<F, R>(&self, f: F) -> R
+    where F: FnOnce() -> R, requires { F-FnOnce.pre f tt }
     {
-        self.spawn_inner(None, future)
+        self.queue.wake_one_unconditional();
+        f()
     }
+
+    #[partial]
+    pub fn spawn<F>(&self, future: F) -> PoolJoinHandle<F::Output>
+    where F: Future + Send + Drop + 'static, F::Output: Send + Drop + 'static
+    { self.spawn_inner(None, future) }
 
     #[partial]
     pub fn spawn_named<F>(&self, name: &str, future: F) -> PoolJoinHandle<F::Output>
-    where
-        F: Future + Send + Drop + 'static,
-        F::Output: Send + Drop + 'static,
-    {
-        self.spawn_inner(Some(String::from(name)), future)
-    }
+    where F: Future + Send + Drop + 'static, F::Output: Send + Drop + 'static
+    { self.spawn_inner(Some(String::from(name)), future) }
 
     #[partial]
     fn spawn_inner<F>(&self, name: Option<String>, future: F) -> PoolJoinHandle<F::Output>
-    where
-        F: Future + Send + Drop + 'static,
-        F::Output: Send + Drop + 'static,
+    where F: Future + Send + Drop + 'static, F::Output: Send + Drop + 'static
     {
         let (tx, rx) = oneshot::<F::Output>();
         let wrapped: BoxFuture = Box::pin(async move { let val = future.await; let _ = tx.send(val); });
         let id = self.queue.alloc_id();
         let home = self.queue.rr.fetch_add(1, Ordering::Relaxed);
-        let tracked = name.is_some();
-        if let Some(label) = name { self.queue.registry.register(id, label, STATE_SCHEDULED); }
+        let state = Arc::new(AtomicU8::new(STATE_SCHEDULED));
+        let polls = Arc::new(AtomicU64::new(0));
+        let tracked = name.is_some() || self.queue.config.enable_metrics;
+        if tracked {
+            let label = match name { Some(s) => s, None => String::from("<unnamed>") };
+            self.queue.registry.register_tracked(id, label, state.clone(), polls.clone(), self.queue.now_us() / 1000);
+        }
         if self.queue.config.enable_metrics { self.queue.metrics.inc_spawned(); }
         let task = Arc::new(PoolTask {
-            id, home, tracked, state: AtomicU8::new(STATE_SCHEDULED),
-            aborted: AtomicBool::new(false), future: Mutex::new(Some(wrapped)),
-            queue: self.queue.clone(),
+            id, home, tracked, state, polls,
+            aborted: AtomicBool::new(false), future: Mutex::new(Some(wrapped)), queue: self.queue.clone(),
         });
         self.queue.push_on(home, task.clone(), false);
         PoolJoinHandle { rx, abort: Some(PoolAbortHandle { task }) }
@@ -387,29 +415,20 @@ impl Handle {
 
     #[partial]
     pub fn spawn_blocking<F, T>(&self, work: F) -> PoolJoinHandle<T>
-    where
-        F: FnOnce() -> T + Send + Drop + 'static,
-        T: Send + Drop + 'static,
-        requires { F-FnOnce.pre work tt }
+    where F: FnOnce() -> T + Unconditional + Send + Drop + 'static, T: Send + Drop + 'static
     {
         let (tx, rx) = oneshot::<T>();
-        let q = self.queue.clone();
-        thread::spawn_detached(move || {
-            q.acquire_blocking_slot();
-            let out = work();
-            let _ = tx.send(out);
-            q.release_blocking_slot();
-        });
+        self.queue.blocking_pool.submit_fn(move || { let out = work(); let _ = tx.send(out); });
         PoolJoinHandle { rx, abort: None }
     }
 
     #[partial]
     pub(crate) fn dummy_abort_handle(&self) -> PoolAbortHandle {
-        let id = self.queue.alloc_id();
         PoolAbortHandle {
             task: Arc::new(PoolTask {
-                id, home: 0, tracked: false, state: AtomicU8::new(STATE_CANCELLED),
-                aborted: AtomicBool::new(true), future: Mutex::new(None), queue: self.queue.clone(),
+                id: self.queue.alloc_id(), home: 0, tracked: false, state: Arc::new(AtomicU8::new(STATE_CANCELLED)),
+                polls: Arc::new(AtomicU64::new(0)), aborted: AtomicBool::new(true),
+                future: Mutex::new(None), queue: self.queue.clone(),
             }),
         }
     }
@@ -422,8 +441,9 @@ impl Spawner for Handle {
         let home = self.queue.rr.fetch_add(1, Ordering::Relaxed);
         if self.queue.config.enable_metrics { self.queue.metrics.inc_spawned(); }
         let node = Arc::new(PoolTask {
-            id, home, tracked: false, state: AtomicU8::new(STATE_SCHEDULED),
-            aborted: AtomicBool::new(false), future: Mutex::new(Some(task)), queue: self.queue.clone(),
+            id, home, tracked: false, state: Arc::new(AtomicU8::new(STATE_SCHEDULED)),
+            polls: Arc::new(AtomicU64::new(0)), aborted: AtomicBool::new(false),
+            future: Mutex::new(Some(task)), queue: self.queue.clone(),
         });
         self.queue.push_global(node);
     }
@@ -432,15 +452,13 @@ impl Spawner for Handle {
 pub struct MultiThreadRuntime { queue: Arc<PoolQueue>, workers: Vec<thread::JoinHandle<()>> }
 
 impl MultiThreadRuntime {
-    #[partial]
-    pub fn new(worker_count: usize) -> MultiThreadRuntime {
-        MultiThreadRuntime::with_config(RuntimeConfig::defaults(worker_count))
-    }
+    #[partial] pub fn new(worker_count: usize) -> MultiThreadRuntime { MultiThreadRuntime::with_config(RuntimeConfig::defaults(worker_count)) }
+    #[partial] pub fn with_config(config: RuntimeConfig) -> MultiThreadRuntime { MultiThreadRuntime::with_driver(config, None) }
 
     #[partial]
-    pub fn with_config(config: RuntimeConfig) -> MultiThreadRuntime {
+    pub fn with_driver(config: RuntimeConfig, driver: Option<Arc<dyn IoDriver + Send + Sync + Drop>>) -> MultiThreadRuntime {
         let count = if config.worker_threads == 0 { 1 } else { config.worker_threads };
-        let queue = PoolQueue::new(config);
+        let queue = PoolQueue::new(config, driver);
         let mut workers: Vec<thread::JoinHandle<()>> = Vec::with_capacity(count);
         let mut i: usize = 0;
         while i < count {
@@ -450,6 +468,7 @@ impl MultiThreadRuntime {
                 let mut tick: u32 = 0;
                 let mut streak: u32 = 0;
                 while let Some(task) = q.pop_blocking(wid, &mut tick, &mut streak) { task.run_once(); }
+                let _ = q.live_workers.fetch_sub(1, Ordering::AcqRel);
             }));
             i += 1;
         }
@@ -458,8 +477,34 @@ impl MultiThreadRuntime {
 
     pub fn handle(&self) -> Handle { Handle { queue: self.queue.clone() } }
     pub fn metrics(&self) -> RuntimeMetrics { self.queue.metrics.clone() }
+    pub fn blocking_threads_spawned(&self) -> u64 { self.queue.blocking_pool.spawned_threads() }
     #[partial] pub fn dump_tasks(&self) -> Vec<TaskInfo> { self.queue.registry.dump() }
     #[partial] pub fn format_task_dump(&self) -> String { self.queue.registry.format_dump() }
+
+    #[partial]
+    pub fn shutdown_timeout(mut self, timeout_ms: u64) -> bool {
+        self.queue.close();
+        let start_us = self.queue.now_us();
+        let budget_us = timeout_ms.saturating_mul(1000);
+        let mut spins: u64 = 0;
+        while self.queue.live_workers.load(Ordering::Acquire) > 0 {
+            if let Some(ref d) = self.queue.driver {
+                if self.queue.now_us().saturating_sub(start_us) >= budget_us { break; }
+                d.wake();
+            } else {
+                spins += 1;
+                if spins > timeout_ms.saturating_mul(1000).saturating_add(1000) { break; }
+            }
+            thread::yield_now();
+        }
+        if self.queue.live_workers.load(Ordering::Acquire) == 0 {
+            while let Some(h) = self.workers.pop() { h.join(); }
+            true
+        } else {
+            self.workers.clear();
+            false
+        }
+    }
 
     #[partial]
     pub fn block_on<F: Future + Drop>(&self, mut future: F) -> F::Output {
@@ -477,10 +522,7 @@ impl MultiThreadRuntime {
 
     #[partial]
     pub fn block_on_with<F, Fut>(&self, make: F) -> Fut::Output
-    where
-        F: FnOnce(Handle) -> Fut,
-        Fut: Future + Drop,
-        requires { (h : _) → F-FnOnce.pre make h }
+    where F: FnOnce(Handle) -> Fut, Fut: Future + Drop, requires { (h : _) → F-FnOnce.pre make h }
     {
         let fut = make(self.handle());
         self.block_on(fut)
@@ -488,9 +530,5 @@ impl MultiThreadRuntime {
 }
 
 impl Drop for MultiThreadRuntime {
-    #[partial]
-    fn drop(&mut self) {
-        self.queue.close();
-        while let Some(h) = self.workers.pop() { h.join(); }
-    }
+    #[partial] fn drop(&mut self) { self.queue.close(); while let Some(h) = self.workers.pop() { h.join(); } }
 }

@@ -14,9 +14,7 @@ use crate::timers::TimerQueue;
 
 const POLLIN: i16 = 0x0001;
 const POLLOUT: i16 = 0x0004;
-const POLLERR: i16 = 0x0008;
-const POLLHUP: i16 = 0x0010;
-const POLLNVAL: i16 = 0x0020;
+const POLLERR_MASK: i16 = 0x0038; // POLLERR | POLLHUP | POLLNVAL
 
 #[derive(Drop)]
 struct PollEntry { fd: u32, read_waker: Option<Waker>, write_waker: Option<Waker> }
@@ -61,8 +59,7 @@ impl PollReactor {
             if g.entries[i].fd == fd {
                 if interest.is_readable() { old_r = g.entries[i].read_waker.replace(waker.clone()); }
                 if interest.is_writable() { old_w = g.entries[i].write_waker.replace(waker.clone()); }
-                found = true;
-                break;
+                found = true; break;
             }
             i += 1;
         }
@@ -71,8 +68,7 @@ impl PollReactor {
             let ww = if interest.is_writable() { Some(waker) } else { None };
             g.entries.push(PollEntry { fd, read_waker: rw, write_waker: ww });
         }
-        g.unlock();
-        drop(old_r); drop(old_w);
+        g.unlock(); drop(old_r); drop(old_w);
         self.wake();
         fd as u64
     }
@@ -86,26 +82,18 @@ impl PollReactor {
             if g.entries[i].fd == fd { rem = Some(g.entries.swap_remove(i)); break; }
             i += 1;
         }
-        g.unlock();
-        drop(rem);
-        self.wake();
+        g.unlock(); drop(rem); self.wake();
     }
 
     #[partial] #[unconfined]
     pub fn register_timer(&self, deadline_ms: u64, waker: Waker) -> u64 {
-        let mut g = self.state.lock();
-        let tok = g.timers.insert(deadline_ms, waker);
-        g.unlock();
-        self.wake();
-        tok
+        let mut g = self.state.lock(); let tok = g.timers.insert(deadline_ms, waker); g.unlock();
+        self.wake(); tok
     }
 
     #[partial]
     pub fn cancel_timer(&self, token: u64) {
-        let mut g = self.state.lock();
-        let rem = g.timers.cancel(token);
-        g.unlock();
-        drop(rem);
+        let mut g = self.state.lock(); let rem = g.timers.cancel(token); g.unlock(); drop(rem);
     }
 
     #[partial] #[unconfined]
@@ -122,12 +110,10 @@ impl PollReactor {
             g.unlock();
         }
         if !wakers.is_empty() { for w in wakers { w.wake(); } return; }
-        let nfds = poll_fds.len() as u32;
-        let rc = linux::poll(&mut poll_buf, nfds, timeout_ms);
+        let rc = linux::poll(&mut poll_buf, poll_fds.len() as u32, timeout_ms);
         if rc > 0 {
             if (read_revents(&poll_buf, 0) & POLLIN) != 0 {
-                let mut d = [0u8; 64];
-                let _ = linux::read(self.wake_r, &mut d);
+                let mut d = [0u8; 64]; let _ = linux::read(self.wake_r, &mut d);
                 let mut g = self.state.lock(); g.wake_pending = false; g.unlock();
             }
             let mut g = self.state.lock();
@@ -136,7 +122,7 @@ impl PollReactor {
                 let rev = read_revents(&poll_buf, idx);
                 if rev != 0 {
                     let fd = poll_fds[idx];
-                    let err = (rev & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+                    let err = (rev & POLLERR_MASK) != 0;
                     let mut e: usize = 0;
                     while e < g.entries.len() {
                         if g.entries[e].fd == fd {
@@ -159,10 +145,7 @@ impl PollReactor {
 
 impl Drop for PollReactor {
     #[partial] #[unconfined]
-    fn drop(&mut self) {
-        let _ = unsafe { linux::close(self.wake_r) };
-        let _ = unsafe { linux::close(self.wake_w) };
-    }
+    fn drop(&mut self) { let _ = unsafe { linux::close(self.wake_r) }; let _ = unsafe { linux::close(self.wake_w) }; }
 }
 
 fn build_poll_batch(wake_r: u32, entries: &[PollEntry], poll_fds: &mut Vec<u32>, poll_buf: &mut Vec<u8>)

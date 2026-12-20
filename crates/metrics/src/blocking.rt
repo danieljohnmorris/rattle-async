@@ -5,27 +5,33 @@
 //! and shared `RuntimeConfig` / `RuntimeFlavor` definitions (`RA-037`).
 
 use core::future::Future;
+use core::marker::Unconditional;
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::{Context, Poll};
+use rattle_async_core::laws::{COOP_BUDGET_LIMIT, coop_consume};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use crate::RuntimeMetrics;
 
-pub const COOP_BUDGET_DEFAULT: u32 = 128;
+pub const COOP_BUDGET_DEFAULT: u32 = COOP_BUDGET_LIMIT;
 
 #[derive(Clone, Copy, Drop, PartialEq, Eq)]
 pub struct CoopBudget { remaining: u32, initial: u32 }
 
 impl CoopBudget {
     pub fn new(limit: u32) -> CoopBudget {
-        let cap = if limit == 0 { 1 } else { limit };
+        let cap = if limit == 0 { 1 } else if limit > COOP_BUDGET_LIMIT { COOP_BUDGET_LIMIT } else { limit };
         CoopBudget { remaining: cap, initial: cap }
     }
     pub fn default_budget() -> CoopBudget { CoopBudget::new(COOP_BUDGET_DEFAULT) }
     pub fn remaining(&self) -> u32 { self.remaining }
     pub fn consume(&mut self) -> bool {
-        if self.remaining == 0 { false } else { self.remaining -= 1; true }
+        let cur = if self.remaining > COOP_BUDGET_LIMIT { COOP_BUDGET_LIMIT } else { self.remaining };
+        let step = coop_consume(cur);
+        self.remaining = step.remaining;
+        step.must_yield == 0
     }
     pub fn reset(&mut self) { self.remaining = self.initial; }
 }
@@ -104,14 +110,12 @@ impl RuntimeConfig {
     }
 }
 
-/// Type-erased blocking closure submitted to `BlockingPool`.
-pub trait BlockingJob: Send + Drop {
-    fn run(&mut self);
-}
+/// Type-erased unconditional blocking closure submitted to `BlockingPool`.
+pub type BlockingJob = Box<dyn FnOnce() + Unconditional + Send + Drop>;
 
 #[derive(Drop)]
 struct PoolState {
-    queue: VecDeque<Box<dyn BlockingJob + Send + Drop>>,
+    queue: VecDeque<BlockingJob>,
     active_threads: usize,
     idle_threads: usize,
     max_threads: usize,
@@ -123,36 +127,42 @@ struct PoolShared {
     state: Mutex<PoolState>,
     notify: Condvar,
     metrics: RuntimeMetrics,
+    spawned_threads: AtomicU64,
 }
 
 impl PoolShared {
     #[partial]
+    fn pop_or_wait(&self) -> Option<BlockingJob> {
+        loop {
+            let listener = {
+                let mut g = self.state.lock();
+                if let Some(job) = g.queue.pop_front() {
+                    g.unlock();
+                    return Some(job);
+                }
+                if g.closed {
+                    if g.active_threads > 0 { g.active_threads -= 1; }
+                    g.unlock();
+                    return None;
+                }
+                g.idle_threads = g.idle_threads.saturating_add(1);
+                let l = self.notify.listen();
+                g.unlock();
+                l
+            };
+            listener.wait();
+            let mut g = self.state.lock();
+            if g.idle_threads > 0 { g.idle_threads -= 1; }
+            g.unlock();
+        }
+    }
+
+    #[partial]
     fn worker_loop(self: Arc<PoolShared>) {
         loop {
-            let job_opt = {
-                let mut g = self.state.lock();
-                loop {
-                    if let Some(job) = g.queue.pop_front() {
-                        g.unlock();
-                        break Some(job);
-                    }
-                    if g.closed {
-                        if g.active_threads > 0 { g.active_threads -= 1; }
-                        g.unlock();
-                        break None;
-                    }
-                    g.idle_threads = g.idle_threads.saturating_add(1);
-                    let listener = self.notify.listen();
-                    g.unlock();
-                    listener.wait();
-                    g = self.state.lock();
-                    if g.idle_threads > 0 { g.idle_threads -= 1; }
-                }
-            };
-            let Some(mut job) = job_opt else { return; };
+            let Some(job) = self.pop_or_wait() else { return; };
             self.metrics.inc_blocking();
-            job.run();
-            drop(job);
+            job();
             self.metrics.dec_blocking();
         }
     }
@@ -178,12 +188,20 @@ impl BlockingPool {
                 }),
                 notify: Condvar::new(),
                 metrics,
+                spawned_threads: AtomicU64::new(0),
             }),
         }
     }
 
+    pub fn spawned_threads(&self) -> u64 { self.shared.spawned_threads.load(Ordering::Relaxed) }
+
     #[partial]
-    pub fn submit(&self, job: Box<dyn BlockingJob + Send + Drop>) {
+    pub fn submit_fn<F: FnOnce() + Unconditional + Send + Drop + 'static>(&self, work: F) {
+        self.submit(Box::new(work));
+    }
+
+    #[partial]
+    pub fn submit(&self, job: BlockingJob) {
         let mut spawn_new = false;
         {
             let mut g = self.shared.state.lock();
@@ -198,6 +216,7 @@ impl BlockingPool {
             g.unlock();
         }
         if spawn_new {
+            let _ = self.shared.spawned_threads.fetch_add(1, Ordering::Relaxed);
             let shared = self.shared.clone();
             thread::spawn_detached(move || { shared.worker_loop(); });
         }

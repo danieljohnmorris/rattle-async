@@ -41,6 +41,19 @@ pub trait ReactorDriver {
     fn deregister_fd(&self, fd: i32) -> io::Result<()>;
 }
 
+/// Hook used by executors to wake an inline same-thread reactor when a cross-thread waker fires.
+pub trait ParkWaker: Send + Sync + Drop {
+    fn wake_parker(&self);
+}
+
+/// Inline I/O + timer driver polled directly by executor threads (zero background reactor thread).
+pub trait IoDriver: Send + Sync + Drop {
+    fn poll_once(&self, max_wait_ms: u32);
+    fn wake(&self);
+    fn now_us(&self) -> u64;
+    fn wakeup_count(&self) -> u64;
+}
+
 /// Readiness bitmask for reactor registration.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Interest {
@@ -74,60 +87,24 @@ pub trait Stream {
 }
 
 /// Future returned by `read()` on any `AsyncRead`.
-pub struct ReadFuture<'a, 'b, R> {
-    reader: &'a pin mut R,
-    buffer: &'b mut [u8],
-}
-
-impl<'a, 'b, R> Drop for ReadFuture<'a, 'b, R> {
-    fn drop(&mut self) {}
-}
-
+pub struct ReadFuture<'a, 'b, R> { reader: &'a pin mut R, buffer: &'b mut [u8] }
+impl<'a, 'b, R> Drop for ReadFuture<'a, 'b, R> { fn drop(&mut self) {} }
 impl<'a, 'b, R: AsyncRead> Future for ReadFuture<'a, 'b, R> {
     type Output = io::Result<usize>;
-
-    #[partial]
-    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<io::Result<usize>> {
-        R::poll_read(&pin mut *self.reader, context, self.buffer)
-    }
-
+    #[partial] fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> { R::poll_read(&pin mut *self.reader, cx, self.buffer) }
     fn finish(pin self) {}
 }
-
-pub fn read<'a, 'b, R: AsyncRead>(
-    reader: &'a pin mut R,
-    buffer: &'b mut [u8],
-) -> ReadFuture<'a, 'b, R> {
-    ReadFuture { reader, buffer }
-}
+pub fn read<'a, 'b, R: AsyncRead>(reader: &'a pin mut R, buffer: &'b mut [u8]) -> ReadFuture<'a, 'b, R> { ReadFuture { reader, buffer } }
 
 /// Future returned by `write()` on any `AsyncWrite`.
-pub struct WriteFuture<'a, 'b, W> {
-    writer: &'a pin mut W,
-    bytes: &'b [u8],
-}
-
-impl<'a, 'b, W> Drop for WriteFuture<'a, 'b, W> {
-    fn drop(&mut self) {}
-}
-
+pub struct WriteFuture<'a, 'b, W> { writer: &'a pin mut W, bytes: &'b [u8] }
+impl<'a, 'b, W> Drop for WriteFuture<'a, 'b, W> { fn drop(&mut self) {} }
 impl<'a, 'b, W: AsyncWrite> Future for WriteFuture<'a, 'b, W> {
     type Output = io::Result<usize>;
-
-    #[partial]
-    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<io::Result<usize>> {
-        W::poll_write(&pin mut *self.writer, context, self.bytes)
-    }
-
+    #[partial] fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> { W::poll_write(&pin mut *self.writer, cx, self.bytes) }
     fn finish(pin self) {}
 }
-
-pub fn write<'a, 'b, W: AsyncWrite>(
-    writer: &'a pin mut W,
-    bytes: &'b [u8],
-) -> WriteFuture<'a, 'b, W> {
-    WriteFuture { writer, bytes }
-}
+pub fn write<'a, 'b, W: AsyncWrite>(writer: &'a pin mut W, bytes: &'b [u8]) -> WriteFuture<'a, 'b, W> { WriteFuture { writer, bytes } }
 
 /// Write an entire byte slice asynchronously, looping on short writes and failing on `Ok(0)`.
 #[partial]
@@ -136,12 +113,8 @@ pub async fn write_all<W: AsyncWrite>(writer: &pin mut W, bytes: &[u8]) -> io::R
     while offset < bytes.len() {
         let rem = bytes.len() - offset;
         let written = write(&pin mut *writer, &bytes[offset..]).await?;
-        if written == 0 {
-            return Err(io::Error::from(io::ErrorKind::WriteZero));
-        }
-        if written > rem {
-            return Err(io::Error::from(io::ErrorKind::InvalidData));
-        }
+        if written == 0 { return Err(io::Error::from(io::ErrorKind::WriteZero)); }
+        if written > rem { return Err(io::Error::from(io::ErrorKind::InvalidData)); }
         offset += written;
     }
     Ok(())
@@ -154,98 +127,46 @@ pub async fn read_exact<R: AsyncRead>(reader: &pin mut R, buffer: &mut [u8]) -> 
     while offset < buffer.len() {
         let rem = buffer.len() - offset;
         let count = read(&pin mut *reader, &mut buffer[offset..]).await?;
-        if count == 0 {
-            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-        }
-        if count > rem {
-            return Err(io::Error::from(io::ErrorKind::InvalidData));
-        }
+        if count == 0 { return Err(io::Error::from(io::ErrorKind::UnexpectedEof)); }
+        if count > rem { return Err(io::Error::from(io::ErrorKind::InvalidData)); }
         offset += count;
     }
     Ok(())
 }
 
 /// Future returned by `next()` on any `Stream`.
-pub struct NextFuture<'a, S> {
-    stream: &'a pin mut S,
-}
-
-impl<'a, S> Drop for NextFuture<'a, S> {
-    fn drop(&mut self) {}
-}
-
+pub struct NextFuture<'a, S> { stream: &'a pin mut S }
+impl<'a, S> Drop for NextFuture<'a, S> { fn drop(&mut self) {} }
 impl<'a, S: Stream> Future for NextFuture<'a, S> {
     type Output = Option<S::Item>;
-
-    #[partial]
-    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Option<S::Item>> {
-        S::poll_next(&pin mut *self.stream, context)
-    }
-
+    #[partial] fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<Option<S::Item>> { S::poll_next(&pin mut *self.stream, cx) }
     fn finish(pin self) {}
 }
-
-pub fn next<'a, S: Stream>(stream: &'a pin mut S) -> NextFuture<'a, S> {
-    NextFuture { stream }
-}
+pub fn next<'a, S: Stream>(stream: &'a pin mut S) -> NextFuture<'a, S> { NextFuture { stream } }
 
 /// In-memory `AsyncRead` over a byte slice — zero syscalls, ideal for protocol tests & `SimRuntime`.
 #[derive(Drop)]
-pub struct SliceReader<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
-
-impl<'a> SliceReader<'a> {
-    pub fn new(bytes: &'a [u8]) -> SliceReader<'a> {
-        SliceReader { bytes, offset: 0 }
-    }
-}
-
+pub struct SliceReader<'a> { bytes: &'a [u8], offset: usize }
+impl<'a> SliceReader<'a> { pub fn new(bytes: &'a [u8]) -> SliceReader<'a> { SliceReader { bytes, offset: 0 } } }
 impl<'a> AsyncRead for SliceReader<'a> {
-    fn poll_read(
-        &pin mut self,
-        _context: &mut Context<'_>,
-        buffer: &mut [u8],
-    ) -> Poll<io::Result<usize>> {
-        if self.offset >= self.bytes.len() {
-            return Poll::Ready(Ok(0));
-        }
-        let remaining = self.bytes.len() - self.offset;
-        let to_copy = if remaining < buffer.len() { remaining } else { buffer.len() };
-        buffer[..to_copy].copy_from_slice(&self.bytes[self.offset..self.offset + to_copy]);
-        self.offset += to_copy;
-        Poll::Ready(Ok(to_copy))
+    fn poll_read(&pin mut self, _cx: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
+        if self.offset >= self.bytes.len() { return Poll::Ready(Ok(0)); }
+        let rem = self.bytes.len() - self.offset;
+        let n = if rem < buffer.len() { rem } else { buffer.len() };
+        buffer[..n].copy_from_slice(&self.bytes[self.offset..self.offset + n]);
+        self.offset += n;
+        Poll::Ready(Ok(n))
     }
 }
 
 /// In-memory `AsyncWrite` appending into a `Vec<u8>`.
 #[derive(Drop)]
-pub struct VecWriter {
-    pub data: Vec<u8>,
-}
-
-impl VecWriter {
-    pub fn new() -> VecWriter {
-        VecWriter { data: Vec::new() }
-    }
-}
-
+pub struct VecWriter { pub data: Vec<u8> }
+impl VecWriter { pub fn new() -> VecWriter { VecWriter { data: Vec::new() } } }
 impl AsyncWrite for VecWriter {
-    fn poll_write(
-        &pin mut self,
-        _context: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        self.data.extend_from_slice(bytes);
-        Poll::Ready(Ok(bytes.len()))
+    fn poll_write(&pin mut self, _cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        self.data.extend_from_slice(bytes); Poll::Ready(Ok(bytes.len()))
     }
-
-    fn poll_flush(&pin mut self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(&pin mut self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
+    fn poll_flush(&pin mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(Ok(())) }
+    fn poll_shutdown(&pin mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(Ok(())) }
 }
