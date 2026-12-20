@@ -210,12 +210,12 @@ impl LocalRuntime {
         Ok(LocalRuntime::from_reactor_with_flavor(reactor, flavor))
     }
 
-    #[partial]
+    #[partial] #[unconfined]
     pub fn from_reactor(reactor: Reactor) -> LocalRuntime {
         LocalRuntime::from_reactor_with_flavor(reactor, RuntimeFlavor::CurrentThread)
     }
 
-    #[partial]
+    #[partial] #[unconfined]
     pub fn from_reactor_with_flavor(reactor: Reactor, flavor: RuntimeFlavor) -> LocalRuntime {
         let executor = CurrentThreadRuntime::new();
         if reactor.is_inline() {
@@ -274,7 +274,7 @@ impl Runtime {
         Ok(Runtime::from_config_and_reactor(RuntimeConfig::defaults(workers), reactor, RuntimeFlavor::MultiThread))
     }
 
-    #[partial]
+    #[partial] #[unconfined]
     pub fn from_config_and_reactor(config: RuntimeConfig, reactor: Reactor, flavor: RuntimeFlavor) -> Runtime {
         let drv: Option<Arc<dyn IoDriver + Send + Sync + Drop>> = if reactor.is_inline() {
             Some(Arc::new(reactor.handle()))
@@ -289,7 +289,7 @@ impl Runtime {
         Runtime { executor, reactor, flavor }
     }
 
-    #[partial]
+    #[partial] #[unconfined]
     pub fn from_reactor(workers: usize, reactor: Reactor) -> Runtime {
         let flavor = if reactor.backend_kind() == BackendKind::IoUring { RuntimeFlavor::IoUring } else { RuntimeFlavor::MultiThread };
         Runtime::from_config_and_reactor(RuntimeConfig::defaults(workers), reactor, flavor)
@@ -311,7 +311,7 @@ impl Runtime {
     pub fn blocking_threads_spawned(&self) -> u64 { self.executor.blocking_threads_spawned() }
     #[partial] pub fn dump_tasks(&self) -> Vec<TaskInfo> { self.executor.dump_tasks() }
     #[partial] pub fn format_task_dump(&self) -> String { self.executor.format_task_dump() }
-    #[partial] pub fn shutdown_timeout(self, timeout_ms: u64) -> bool { self.executor.shutdown_timeout(timeout_ms) }
+    #[partial] #[unconfined] pub fn shutdown_timeout(self, timeout_ms: u64) -> bool { self.executor.shutdown_timeout(timeout_ms) }
     pub fn handle(&self) -> Handle { Handle { executor: self.executor.handle(), reactor: self.reactor.handle(), flavor: self.flavor } }
     pub fn backend_kind(&self) -> BackendKind { self.reactor.backend_kind() }
     #[partial] pub fn block_on<F: Future + Drop>(&self, future: F) -> F::Output { self.executor.block_on(future) }
