@@ -1,7 +1,7 @@
 # shed package manifest for `rattle_async` (umbrella runtime)
 [package]
 name = "rattle_async"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2026"
 license = "Apache-2.0"
 repository = "https://github.com/danieljohnmorris/rattle-async"
@@ -12,9 +12,9 @@ root = "crates/rattle_async/src/lib.rt"
 supported = ["arm64-macos", "aarch64-linux", "x86_64-linux"]
 
 [dependencies]
-rattle_async_core = { path = "crates/core", version = "0.1.0" }
-rattle_async_sync = { path = "crates/sync", version = "0.1.0" }
-rattle_async_executor = { path = "crates/executor", version = "0.1.0" }
-rattle_async_sim = { path = "crates/sim", version = "0.1.0" }
-rattle_async_reactor = { path = "crates/reactor", version = "0.1.0" }
-rattle_async_net = { path = "crates/net", version = "0.1.0" }
+rattle_async_core = { path = "crates/core", version = "0.2.0" }
+rattle_async_sync = { path = "crates/sync", version = "0.2.0" }
+rattle_async_executor = { path = "crates/executor", version = "0.2.0" }
+rattle_async_sim = { path = "crates/sim", version = "0.2.0" }
+rattle_async_reactor = { path = "crates/reactor", version = "0.2.0" }
+rattle_async_net = { path = "crates/net", version = "0.2.0" }

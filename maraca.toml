@@ -1,7 +1,7 @@
 # maraca.dev seed manifest for `rattle_async` (batteries-included umbrella)
 [seed]
 name = "rattle_async"
-version = "0.1.0"
+version = "0.2.0"
 license = "Apache-2.0"
 repository = "https://github.com/danieljohnmorris/rattle-async"
 homepage = "https://github.com/danieljohnmorris/rattle-async"

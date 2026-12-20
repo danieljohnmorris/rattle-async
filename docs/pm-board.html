@@ -176,8 +176,8 @@
     <div class="sub">Layered, AnTT-verified, cross-platform async core &amp; runtime for Rattle (<code>arm64-macos</code> &middot; <code>aarch64-linux</code> &middot; <code>x86_64-linux</code>)</div>
   </div>
   <div class="kpis">
-    <div class="kpi"><div class="kpi-val" id="kpi-total">20</div><div class="kpi-lbl">Total Tasks</div></div>
-    <div class="kpi"><div class="kpi-val" style="color:var(--teal)" id="kpi-done">19</div><div class="kpi-lbl">Done (v0.1.0)</div></div>
+    <div class="kpi"><div class="kpi-val" id="kpi-total">29</div><div class="kpi-lbl">Total Tasks</div></div>
+    <div class="kpi"><div class="kpi-val" style="color:var(--teal)" id="kpi-done">27</div><div class="kpi-lbl">Done (v0.2.0)</div></div>
     <div class="kpi"><div class="kpi-val" style="color:var(--indigo)">7</div><div class="kpi-lbl">Crates (&le;1k LOC)</div></div>
     <div class="kpi"><div class="kpi-val" style="color:var(--copper)">3</div><div class="kpi-lbl">Targets</div></div>
   </div>
@@ -196,7 +196,7 @@
     <button class="filter-btn" onclick="filterMs('M2', this)">M2 Local+Sim</button>
     <button class="filter-btn" onclick="filterMs('M3', this)">M3 Reactor+Net</button>
     <button class="filter-btn" onclick="filterMs('M4', this)">M4 Pool</button>
-    <button class="filter-btn" onclick="filterMs('M5', this)">M5 Release</button>
+    <button class="filter-btn" onclick="filterMs('M5', this)">M5 v0.1–v0.2</button>
   </div>
 </div>
 
@@ -294,7 +294,7 @@ const MILESTONES = [
   { id: 'M2', title: 'Local + Sim', cls: 'm2' },
   { id: 'M3', title: 'Reactor & Net', cls: 'm3' },
   { id: 'M4', title: 'PoolRuntime', cls: 'm4' },
-  { id: 'M5', title: 'kqueue & v0.1', cls: 'm5' },
+  { id: 'M5', title: 'v0.1–v0.2 & Eco', cls: 'm5' },
 ];
 
 const TASKS = [
@@ -321,7 +321,18 @@ const TASKS = [
   { id: 'RA-017', ms: 'M3', col: 'done', title: '3-target TCP echo, HTTP/1.1 & Sim suite', desc: '48-client tcp_echo + 16-client http_server passed on arm64-macos, FROM scratch linux/arm64 Docker, and cortex-a53 QEMU (0 LSE).', tags: ['Gates 3-5', 'Cross-Target'], deps: ['RA-016'] },
   { id: 'RA-020', ms: 'M5', col: 'done', title: 'x86_64-linux ELF, manifests & v0.1.0 tag', desc: 'Static-PIE x86_64-linux ELF verified, Rattle.toml (shed) + maraca.toml (umbrella & standalone core), tagged v0.1.0.', tags: ['Release', 'Gate 6'], deps: ['RA-017'] },
 
-  { id: 'RA-019', ms: 'M5', col: 'backlog', title: 'Post-v0.1: Darwin kqueue & v0.2 io_uring', desc: 'Optional _kqueue/_kevent in rattle darwin.rt + v0.2 OwnedRead/OwnedWrite completion traits.', tags: ['OS Edge'], deps: ['RA-020'] },
+  { id: 'RA-021', ms: 'M5', col: 'done', title: 'GitHub Release v0.1.0 + SHA256SUMS', desc: 'Published 10 verified binaries across arm64-macos, aarch64-linux (0 LSE), and x86_64-linux with SHA256SUMS.txt.', tags: ['Release', 'Gate A'], deps: ['RA-020'] },
+  { id: 'RA-022', ms: 'M5', col: 'done', title: 'maraca.dev Seed.toml & docs/packaging.md', desc: 'Aligned all 7 crates + root with real maraca.dev Seed.toml schema and documented maraca publish workflow.', tags: ['Packaging', 'Gate A'], deps: ['RA-020'] },
+  { id: 'RA-023', ms: 'M5', col: 'done', title: 'GitHub Actions CI & ci_check.py guardrails', desc: 'Automated 12-manifest check, <=1000 LOC/crate, 0 unsafe pin / Waker::from_raw guard, and Linux AnTT CI job.', tags: ['CI', 'Gate A'], deps: ['RA-022'] },
+  { id: 'RA-024', ms: 'M5', col: 'done', title: 'async_bench suite & ecosystem comparison', desc: 'Measured MPSC (1.39M msg/s), SimRuntime (20,408x), TCP echo, HTTP/1.1 + honest comparison vs coil/ratio/rokio.', tags: ['Benchmarks', 'Gate A'], deps: ['RA-020'] },
+
+  { id: 'RA-019', ms: 'M5', col: 'done', title: 'Darwin kqueue PR (xymoxy/rattle#4) & KqueueReactor', desc: 'Added _kqueue/_kevent + FIONBIO + SO_REUSEADDR + fcntl_getfl in rattle; O(1) KqueueReactor delivers 4.4x median HTTP speedup on arm64-macos.', tags: ['OS Edge', 'Gate B'], deps: ['RA-020'] },
+  { id: 'RA-025', ms: 'M5', col: 'done', title: 'Proved crates/sync AnTT kernel (0 axioms)', desc: 'verify_sync.rt + proofs.antt proved across all 3 targets (FROM scratch + 0 LSE) with 3/3 negative mutations rejected.', tags: ['AnTT Proved', 'Gate B'], deps: ['RA-010'] },
+  { id: 'RA-026', ms: 'M5', col: 'done', title: 'Completion-based OwnedRead / OwnedWrite', desc: 'Borrow-free owned-buffer traits (poll_*, 0 unsafe) + OwnedMemIo and AsyncTcpStream adapters verified on macOS & Linux.', tags: ['I/O Traits', 'Gate B'], deps: ['RA-009'] },
+  { id: 'RA-027', ms: 'M5', col: 'done', title: 'Release rattle-async v0.2.0', desc: '12 manifests bumped to 0.2.0, README/banner/benchmarks updated, tagged v0.2.0 and published GitHub Release with SHA256SUMS.', tags: ['Release', 'Gate B'], deps: ['RA-019', 'RA-025', 'RA-026'] },
+
+  { id: 'RA-028', ms: 'M5', col: 'progress', title: 'Rattle Ecosystem Research & Contribution Map', desc: 'Live GitHub survey, compiler gap audit, scored opportunity matrix + executive PDF (docs/rattle-ecosystem-opportunities.pdf).', tags: ['Strategy', 'Gate C'], deps: ['RA-027'] },
+  { id: 'RA-029', ms: 'M5', col: 'backlog', title: 'Linux native io_uring syscall reactor backend', desc: 'Pure-Rattle io_uring_setup/io_uring_enter reactor plugging directly into OwnedRead/OwnedWrite.', tags: ['OS Edge'], deps: ['RA-026'] },
 ];
 
 let activeMs = 'ALL';

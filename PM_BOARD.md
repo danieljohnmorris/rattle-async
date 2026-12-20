@@ -14,7 +14,9 @@
 | **M2 — Local, Pool & Sim Executors** | `crates/{sync,executor,sim}`: `CurrentThreadRuntime`, `MultiThreadRuntime`, `SimRuntime`, `sync` primitives | **Gate 2**: Deterministic sim tests + cancellation/drop-order + pool/waker/channel tests pass natively | **Done** |
 | **M3 — Cross-Platform Reactor & Net** | `crates/{reactor,net,rattle_async}` (`PollReactor`, `EpollReactor`, `AsyncTcp*`, `AsyncUdp*`, `sleep`/`timeout`, umbrella) | **Gates 3–5**: Live TCP/UDP/timer loopback verified on `arm64-macos` (`PollReactor`) & `aarch64-linux` Docker (`EpollReactor`) | **Done** |
 | **M4 — Flagship Examples & v0.1.0 Release** | `examples/{tcp_echo,http_server,sim_deterministic}`, `Rattle.toml`, `maraca.toml`, all 6 gates, `v0.1.0` tag | **Gates 1–6**: All 6 gates verified with real command output and tagged `v0.1.0` | **Done** |
-| **M5 — Post-v0.1 (`kqueue` & `io_uring`)** | Optional `_kqueue`/`_kevent` in `rattle` `darwin.rt`, v0.2 `OwnedRead`/`OwnedWrite` completion traits | Post-v0.1 roadmap | **Backlog** |
+| **M5 — Release, CI & Benchmarks (`E5`)** | GitHub Release `v0.1.0`, `maraca.dev` `Seed.toml`, GitHub Actions CI, reproducible `async_bench` vs `coil`/`ratio`/`rokio` | **Gate A**: Live `v0.1.0` release, CI green, measured benchmarks | **Done** |
+| **M6 — `v0.2.0` (`kqueue`, Proved `sync`, Completion I/O) (`E6`)** | Upstream Darwin `_kqueue`/`_kevent` PR (`xymoxy/rattle#4`), `KqueueReactor`, AnTT-proved `crates/sync` (`0 axioms`, 3 neg tests), `OwnedRead`/`OwnedWrite` | **Gate B**: `v0.2.0` live with 6/6 verdicts, 6/6 neg tests, `KqueueReactor` 4.4× HTTP win | **Done** |
+| **M7 — Ecosystem Survey & Next Project (`E7`)** | Live GitHub survey, compiler gap audit, scored opportunity matrix + executive PDF (`RA-028`) | **Gate C**: `docs/ecosystem-roadmap.md` + verified PDF | **In Progress** |
 
 ---
 
@@ -45,13 +47,12 @@
 - [x] **RA-023** `[E5]` **GitHub Actions CI (`.github/workflows/ci.yml` + `scripts/ci_check.py`):** Automated manifest, LOC (`<=1000`), plain-`.rt`, zero-`unsafe`-pin, LSE self-test, and Linux AnTT verification workflow
 - [x] **RA-024** `[E5]` **Benchmarks & Comparison (`benches/async_bench`, `docs/benchmarks.md`):** Measured 1T/4T MPSC (`1.39M msg/s`), `SimRuntime` (`20,408x`), TCP echo, and HTTP/1.1 across `arm64-macos` & `aarch64-linux` + honest comparison vs `coil`, `ratio`, `rokio`
 
-### In Progress
-- [ ] **RA-019** `[E6]` **Darwin `_kqueue`/`_kevent` + Non-Blocking Socket Upstream PR & `KqueueReactor`:** Branch `feat/darwin-kqueue-nonblock` in `rattle`, rebuild compiler (picking up 12B↔16B epoll shim + Darwin kqueue/fcntl/ioctl/setsockopt), add O(1) `KqueueReactor` on `arm64-macos`
+- [x] **RA-019** `[E6]` **Darwin `_kqueue`/`_kevent` + Non-Blocking Socket Upstream PR & `KqueueReactor`:** Opened [`xymoxy/rattle#4`](https://github.com/xymoxy/rattle/pull/4) (`feat/darwin-kqueue-nonblock`, 210/210 bootstrap), added O(1) `KqueueReactor` + sticky edge latches + `PollReactor` fallback on `arm64-macos` (**4.4× median HTTP speedup**: `7,111` vs `1,600 req/s`)
+- [x] **RA-025** `[E6]` **Proved `crates/sync` AnTT Kernel:** `verify_sync.rt` + `proofs.antt` proved (`0 axioms`, `0 holes`) across all 3 targets + `FROM scratch` + **3/3 negative mutations rejected**
+- [x] **RA-026** `[E6]` **Completion-Based I/O (`OwnedRead`/`OwnedWrite` — `2A -> v0.2`):** Borrow-free owned-buffer traits (`poll_*`, zero `async fn` in traits, `0 unsafe`) + `OwnedMemIo` & `AsyncTcpStream` adapters verified on `arm64-macos` & `aarch64-linux`
+- [x] **RA-027** `[E6]` **Release `rattle-async v0.2.0`:** Bumped all 12 manifests to `0.2.0`, updated `README.md`, `docs/benchmarks.md`, `docs/assets/banner.svg`, tagged `v0.2.0`, published GitHub Release with verified 3-target binaries + `SHA256SUMS.txt`
 
-### Ready (Next Up)
-- [ ] **RA-025** `[E6]` **Proved `crates/sync` AnTT Kernel:** `verify_sync.rt` + `proofs.antt` (`0 axioms`, `0 holes`) proving oneshot, MPSC ring/refcount, Semaphore permit conservation, Notify epoch + 3 negative mutations
-- [ ] **RA-026** `[E6]` **Completion-Based I/O (`OwnedRead`/`OwnedWrite` — `2A -> v0.2`):** Borrow-free owned-buffer traits (`poll_*`, zero `async fn` in traits) + loopback & in-memory round-trip tests
-- [ ] **RA-027** `[E6]` **Release `rattle-async v0.2.0`:** Full cross-target verification, `KqueueReactor` vs `PollReactor` benchmarks, docs/banner sync, tag & GitHub Release `v0.2.0`
+### In Progress
 - [ ] **RA-028** `[E7]` **Rattle Ecosystem Research & Contribution Map:** Live GitHub survey, compiler/stdlib gap audit, scored opportunity matrix (`docs/ecosystem-roadmap.md` + `docs/rattle-ecosystem-opportunities.pdf`)
 
 ### Backlog — Post-v0.2
