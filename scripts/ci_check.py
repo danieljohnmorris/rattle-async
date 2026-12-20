@@ -17,7 +17,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CRATES = ["core", "sync", "channels", "metrics", "executor", "sim", "sim_net", "io", "reactor", "net", "fs", "rattle_async", "uring"]
+CRATES = ["core", "sync", "channels", "metrics", "executor", "sim", "sim_net", "io", "reactor", "net", "dns", "fs", "rattle_async", "uring"]
 MAX_CRATE_LOC = 1000
 BANNED_RT_TOKENS = [
     "Pin::new_unchecked",

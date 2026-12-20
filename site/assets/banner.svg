@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 330" width="980" height="330" role="img" aria-label="rattle-async v0.5.0 6-mode inline-reactor formally verified async runtime architecture">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 330" width="980" height="330" role="img" aria-label="rattle-async v0.6.0 6-mode inline-reactor formally verified async runtime architecture">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0C1118"/>
@@ -16,10 +16,10 @@
   <!-- Header row -->
   <text x="32" y="42" fill="#F6F7F9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="24" font-weight="800" letter-spacing="-0.5">rattle-async</text>
   <rect x="186" y="24" width="66" height="22" rx="11" fill="#132A23" stroke="#22A06B" stroke-width="1"/>
-  <text x="219" y="39" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" text-anchor="middle">v0.5.0</text>
+  <text x="219" y="39" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" text-anchor="middle">v0.6.0</text>
   <rect x="262" y="24" width="144" height="22" rx="11" fill="#2A1B12" stroke="#D96B38" stroke-width="1"/>
   <text x="334" y="39" fill="#FDBA8C" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700" text-anchor="middle">maraca.dev VERIFIED</text>
-  <text x="948" y="39" fill="#9AA5B4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.8" text-anchor="end">Pure Rattle · Zero C · 0 unsafe pin · 13 crates · ≤991 LOC</text>
+  <text x="948" y="39" fill="#9AA5B4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.8" text-anchor="end">Pure Rattle · Zero C · 0 unsafe pin · 14 crates · ≤991 LOC</text>
 
   <!-- Layer 1: Unified RuntimeBuilder & 6 Modes -->
   <rect x="32" y="58" width="916" height="44" rx="8" fill="#182232" stroke="#2E3C52" stroke-width="1.2"/>
@@ -72,9 +72,9 @@
   <rect x="32" y="196" width="916" height="58" rx="8" fill="#102521" stroke="#22A06B" stroke-width="1.6"/>
   <text x="48" y="218" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="800">rattle_async_core :: laws</text>
   <rect x="254" y="204" width="388" height="20" rx="4" fill="#177A52"/>
-  <text x="448" y="218" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.3" font-weight="700" text-anchor="middle">AnTT: 6 kernels · 18/18 verdicts · 0 axioms · 18 neg tests</text>
+  <text x="448" y="218" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.3" font-weight="700" text-anchor="middle">AnTT: 7 kernels · 21/21 verdicts · 0 axioms · 21 neg tests</text>
   <text x="932" y="218" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" text-anchor="end">915 LOC</text>
-  <text x="48" y="241" fill="#D1FAE5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.1">Direct proof-to-code laws invoked live: lifecycle · lifo_step · steal_half · coop_consume · broadcast_lag · slab_slot · uring_dma</text>
+  <text x="48" y="241" fill="#D1FAE5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.1">Direct proof-to-code laws invoked live: lifecycle · lifo_step · steal_half · coop_consume · broadcast_lag · slab_slot · uring_dma · dns_ptr</text>
 
   <!-- Footer targets bar -->
   <text x="32" y="294" fill="#9AA5B4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">VERIFIED TARGETS:</text>

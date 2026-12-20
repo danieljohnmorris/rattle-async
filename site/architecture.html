@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Architecture &amp; Proofs — rattle-async v0.5.0</title>
+  <title>Architecture &amp; Proofs — rattle-async v0.6.0</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
@@ -15,16 +15,14 @@
       <span class="stack-brand">Rattle Verified Stack</span>
       <nav class="stack-links">
         <a href="https://danieljohnmorris.github.io/rattle-async/" class="active">rattle-async</a>
-        <a href="https://danieljohnmorris.github.io/rattle-cli/">rattle-cli</a>
         <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://danieljohnmorris.github.io/rattle-h2/">rattle-h2</a>
         <a href="https://maraca.dev">maraca.dev</a>
       </nav>
     </div>
   </div>
   <header class="site-header">
     <div class="header-inner">
-      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">v0.5.0</span></a>
+      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">v0.6.0</span></a>
       <nav class="nav-links">
         <a href="index.html">Overview</a>
         <a href="tutorial.html">Tutorial</a>
@@ -38,12 +36,12 @@
 
   <main class="container prose">
     <section class="hero">
-      <h1>Inside the v0.5.0 inline, lock-free engine</h1>
+      <h1>Inside the v0.6.0 inline, lock-free engine</h1>
       <p class="lead">Thirteen focused crates (each ≤ 991 LOC), zero background reactor threads, direct proof-to-code transitions, and an explicit formal verification boundary.</p>
     </section>
 
     <h2>Inline same-thread reactor parking (0 background threads)</h2>
-    <p>Prior to <code>v0.5.0</code>, every runtime spawned a dedicated background OS thread looping on <code>epoll_wait</code> or <code>kevent</code>. In <code>v0.5.0</code>, <code>Reactor::new_inline()</code> spawns zero background threads:</p>
+    <p>Prior to <code>v0.6.0</code>, every runtime spawned a dedicated background OS thread looping on <code>epoll_wait</code> or <code>kevent</code>. In <code>v0.6.0</code>, <code>Reactor::new_inline()</code> spawns zero background threads:</p>
     <ul>
       <li><strong><code>LocalRuntime</code> &amp; <code>ThreadPerCore</code>:</strong> Runs on exactly 1 OS thread per core. When the local run queue empties, the thread sets <code>ReadyQueue::parked = true</code> (<code>SeqCst</code>), re-checks readiness, and calls <code>reactor.poll_once(50)</code> directly. Any cross-thread waker sees <code>parked == true</code> and writes the self-pipe/eventfd via <code>ParkWaker</code>.</li>
       <li><strong><code>MultiThreadRuntime</code>:</strong> Idle workers race on a single atomic <code>driver_lock</code>. The winner parks inside <code>IoDriver::poll_once(50)</code>; siblings park on the scheduler condvar. Busy workers run a non-blocking <code>poll_once(0)</code> every <code>event_interval</code> (61) ticks so I/O and timers are never starved.</li>
@@ -90,7 +88,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <div><strong>rattle-async v0.5.0</strong> · Apache-2.0 · Rattle Verified Stack</div>
+      <div><strong>rattle-async v0.6.0</strong> · Apache-2.0 · Rattle Verified Stack</div>
       <div class="footer-stack">
         <a href="index.html">Overview</a>
         <a href="tutorial.html">Tutorial</a>

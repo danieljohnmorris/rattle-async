@@ -1,7 +1,7 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! `rattle_async` — 6-mode, inline-reactor, lock-free, AnTT-verified pure-Rattle async runtime (`v0.5.0`).
+//! `rattle_async` — 6-mode, inline-reactor, lock-free, AnTT-verified pure-Rattle async runtime (`v0.6.0`).
 
 pub mod builder;
 
@@ -74,8 +74,12 @@ pub mod util {
     };
 }
 
+/// Pure-Rattle, zero-C, AnTT-verified async RFC 1035 DNS resolver (`lookup_ipv4`, `lookup_host`).
+pub mod dns { pub use rattle_async_dns::*; }
+
 /// Cross-platform async TCP (IPv4/IPv6 + `into_split` + `SO_REUSEPORT`), UDP, Unix sockets, DNS.
 pub mod net {
+    pub use rattle_async_dns::{lookup_host, lookup_ipv4};
     pub use rattle_async_fs::{
         AcceptV6Future, AsyncTcpListenerV6, AsyncTcpStreamV6, AsyncUnixListener, AsyncUnixStream,
         SocketAddr, SocketAddrV6, UnixAcceptFuture, encode_dns_query_a, lookup_host_v4,
@@ -135,6 +139,34 @@ impl LocalRuntimeHandle {
     #[partial] #[unconfined] pub fn udp_bind(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncUdpSocket> { net::AsyncUdpSocket::bind(self.reactor.clone(), a) }
     #[partial] #[unconfined] pub fn unix_bind(&self, p: &str) -> std::io::Result<net::AsyncUnixListener> { net::AsyncUnixListener::bind(self.reactor.clone(), p) }
     #[partial] #[unconfined] pub fn unix_connect(&self, p: &str) -> std::io::Result<net::AsyncUnixStream> { net::AsyncUnixStream::connect(self.reactor.clone(), p) }
+
+    /// Resolve `host` to IPv4 addresses via AnTT-verified pure-Rattle async UDP DNS.
+    #[partial] #[unconfined]
+    pub async fn lookup_ipv4(&self, host: &str) -> std::io::Result<Vec<[u8; 4]>> {
+        rattle_async_dns::lookup_ipv4(self.reactor.clone(), host).await
+    }
+
+    /// Resolve `(host, port)` to `Vec<SocketAddrV4>` via async UDP DNS.
+    #[partial] #[unconfined]
+    pub async fn lookup_host(&self, host: &str, port: u16) -> std::io::Result<Vec<net::SocketAddrV4>> {
+        rattle_async_dns::lookup_host(self.reactor.clone(), host, port).await
+    }
+
+    /// Resolve `host` via async DNS and connect a non-blocking `AsyncTcpStream` (trying returned A records).
+    #[partial] #[unconfined]
+    pub async fn tcp_connect_host(&self, host: &str, port: u16) -> std::io::Result<net::AsyncTcpStream> {
+        let addrs = rattle_async_dns::lookup_host(self.reactor.clone(), host, port).await?;
+        let mut last_err = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let mut i: usize = 0;
+        while i < addrs.len() {
+            match net::AsyncTcpStream::connect(self.reactor.clone(), addrs[i]).await {
+                Ok(s) => return Ok(s),
+                Err(e) => { last_err = e; }
+            }
+            i = i.saturating_add(1);
+        }
+        Err(last_err)
+    }
 }
 
 #[derive(Clone, Drop)]
@@ -190,6 +222,34 @@ impl Handle {
     #[partial] #[unconfined] pub fn udp_bind(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncUdpSocket> { net::AsyncUdpSocket::bind(self.reactor.clone(), a) }
     #[partial] #[unconfined] pub fn unix_bind(&self, p: &str) -> std::io::Result<net::AsyncUnixListener> { net::AsyncUnixListener::bind(self.reactor.clone(), p) }
     #[partial] #[unconfined] pub fn unix_connect(&self, p: &str) -> std::io::Result<net::AsyncUnixStream> { net::AsyncUnixStream::connect(self.reactor.clone(), p) }
+
+    /// Resolve `host` to IPv4 addresses via AnTT-verified pure-Rattle async UDP DNS.
+    #[partial] #[unconfined]
+    pub async fn lookup_ipv4(&self, host: &str) -> std::io::Result<Vec<[u8; 4]>> {
+        rattle_async_dns::lookup_ipv4(self.reactor.clone(), host).await
+    }
+
+    /// Resolve `(host, port)` to `Vec<SocketAddrV4>` via async UDP DNS.
+    #[partial] #[unconfined]
+    pub async fn lookup_host(&self, host: &str, port: u16) -> std::io::Result<Vec<net::SocketAddrV4>> {
+        rattle_async_dns::lookup_host(self.reactor.clone(), host, port).await
+    }
+
+    /// Resolve `host` via async DNS and connect a non-blocking `AsyncTcpStream` (trying returned A records).
+    #[partial] #[unconfined]
+    pub async fn tcp_connect_host(&self, host: &str, port: u16) -> std::io::Result<net::AsyncTcpStream> {
+        let addrs = rattle_async_dns::lookup_host(self.reactor.clone(), host, port).await?;
+        let mut last_err = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let mut i: usize = 0;
+        while i < addrs.len() {
+            match net::AsyncTcpStream::connect(self.reactor.clone(), addrs[i]).await {
+                Ok(s) => return Ok(s),
+                Err(e) => { last_err = e; }
+            }
+            i = i.saturating_add(1);
+        }
+        Err(last_err)
+    }
 }
 
 /// Single-threaded runtime with inline same-thread reactor parking (1 OS thread total — 0 background threads!).

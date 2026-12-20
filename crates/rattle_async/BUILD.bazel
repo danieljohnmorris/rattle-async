@@ -13,6 +13,7 @@ rattle_library(
         "//crates/io:rattle_async_io",
         "//crates/reactor:rattle_async_reactor",
         "//crates/net:rattle_async_net",
+        "//crates/dns:rattle_async_dns",
         "//crates/fs:rattle_async_fs",
         "@rattle//library/std",
     ],

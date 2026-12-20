@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tutorial — rattle-async v0.5.0</title>
+  <title>Tutorial — rattle-async v0.6.0</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
@@ -15,16 +15,14 @@
       <span class="stack-brand">Rattle Verified Stack</span>
       <nav class="stack-links" aria-label="Rattle Verified Stack">
         <a href="https://danieljohnmorris.github.io/rattle-async/" class="active">rattle-async</a>
-        <a href="https://danieljohnmorris.github.io/rattle-cli/">rattle-cli</a>
         <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://danieljohnmorris.github.io/rattle-h2/">rattle-h2</a>
         <a href="https://maraca.dev">maraca.dev</a>
       </nav>
     </div>
   </div>
   <header class="site-header">
     <div class="header-inner">
-      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">v0.5.0</span></a>
+      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">v0.6.0</span></a>
       <nav class="nav-links">
         <a href="index.html">Overview</a>
         <a href="tutorial.html" class="current">Tutorial</a>
@@ -51,7 +49,7 @@ maraca add rattle_async
 maraca add rattle_async_core</pre>
 
     <h2>Build an inline-reactor TCP echo server</h2>
-    <p>Unlike traditional runtimes that spawn a dedicated reactor thread, <code>rattle-async v0.5.0</code> drives <code>Kqueue</code>, <code>Epoll</code>, or <code>Poll</code> inline on idle worker threads using Tokio's atomic <code>driver_lock</code>. Explicit <code>Handle</code> passing avoids <code>thread_local!</code> prover walls.</p>
+    <p>Unlike traditional runtimes that spawn a dedicated reactor thread, <code>rattle-async v0.6.0</code> drives <code>Kqueue</code>, <code>Epoll</code>, or <code>Poll</code> inline on idle worker threads using Tokio's atomic <code>driver_lock</code>. Explicit <code>Handle</code> passing avoids <code>thread_local!</code> prover walls.</p>
 <pre class="standalone">use rattle_async::io::{read, write_all};
 use rattle_async::net::SocketAddrV4;
 use rattle_async::RuntimeBuilder;
@@ -137,7 +135,7 @@ let clean = rt.shutdown_timeout(500);</pre>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <div><strong>rattle-async v0.5.0</strong> · Apache-2.0 · Rattle Verified Stack</div>
+      <div><strong>rattle-async v0.6.0</strong> · Apache-2.0 · Rattle Verified Stack</div>
       <div class="footer-stack">
         <a href="index.html">Overview</a>
         <a href="from-tokio.html">From Tokio</a>

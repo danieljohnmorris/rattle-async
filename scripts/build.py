@@ -55,6 +55,11 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
             ["core", "os", "std", "rattle_async_core", "rattle_async_reactor"],
         ),
         (
+            "rattle_async_dns",
+            crates_dir / "dns/src/lib.rt",
+            ["core", "os", "std", "rattle_async_reactor", "rattle_async_net"],
+        ),
+        (
             "rattle_async_fs",
             crates_dir / "fs/src/lib.rt",
             [
@@ -85,6 +90,7 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
                 "rattle_async_io",
                 "rattle_async_reactor",
                 "rattle_async_net",
+                "rattle_async_dns",
                 "rattle_async_fs",
             ],
         ),
@@ -127,7 +133,7 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
             "rattle_async_reactor",
         ]
     if layers == "net":
-        return all_crates[:11], [
+        return all_crates[:12], [
             "core",
             "os",
             "std",
@@ -141,6 +147,7 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
             "rattle_async_io",
             "rattle_async_reactor",
             "rattle_async_net",
+            "rattle_async_dns",
             "rattle_async_fs",
         ]
     if layers == "full":
@@ -158,6 +165,7 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
             "rattle_async_io",
             "rattle_async_reactor",
             "rattle_async_net",
+            "rattle_async_dns",
             "rattle_async_fs",
             "rattle_async",
         ]
@@ -176,6 +184,7 @@ def workspace_graph(layers: str) -> tuple[list[tuple[str, Path, list[str]]], lis
             "rattle_async_io",
             "rattle_async_reactor",
             "rattle_async_net",
+            "rattle_async_dns",
             "rattle_async_fs",
             "rattle_async",
             "rattle_async_uring",

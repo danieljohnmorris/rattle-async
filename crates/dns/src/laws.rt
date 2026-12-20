@@ -1,0 +1,68 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Pure `#![total]` AnTT-verified RFC 1035 DNS wire safety laws (`0 axioms`, `0 holes`),
+//! proving DNS compression-pointer cycle impossibility, label/QNAME bounds, RR length bounds,
+//! and response transaction-ID authenticity.
+
+pub const DNS_MAX_LABEL_LEN: u8 = 63;
+pub const DNS_MAX_QNAME_LEN: u32 = 255;
+pub const DNS_MAX_PTR_HOPS: u8 = 16;
+
+/// Proved RFC 1035 §2.3.4 label length (`1 <= len <= 63`).
+pub fn dns_label_len_ok(len: u8) -> u8
+    ensures is_bool { result ≤ 1 }
+    ensures exact_bounds { (result ≡ 1) ↔ ((len ≥ 1) × (len ≤ 63)) }
+{
+    if len >= 1 && len <= DNS_MAX_LABEL_LEN { 1 } else { 0 }
+}
+
+/// Proved RFC 1035 max wire QNAME length (`1 <= total_len <= 255`).
+pub fn dns_qname_len_ok(total_len: u32) -> u8
+    ensures is_bool { result ≤ 1 }
+    ensures exact_bounds { (result ≡ 1) ↔ ((total_len ≥ 1) × (total_len ≤ 255)) }
+{
+    if total_len >= 1 && total_len <= DNS_MAX_QNAME_LEN { 1 } else { 0 }
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct DnsPtrStep {
+    pub next_hops: u8,
+    pub ok: u8,
+}
+
+/// Proved RFC 1035 DNS compression-pointer loop impossibility:
+/// every pointer jump MUST strictly decrease packet offset (`target_off < cur_off`) AND stay
+/// under `DNS_MAX_PTR_HOPS` (`16`) -> pointer cycles / infinite loops are mathematically impossible!
+pub fn dns_ptr_step(target_off: u16, cur_off: u16, hops: u8) -> DnsPtrStep
+    requires valid_hops { hops ≤ 16 }
+    ensures is_bool { result.ok ≤ 1 }
+    ensures hops_bounded { result.next_hops ≤ 16 }
+    ensures rejects_forward_or_self { (target_off ≥ cur_off) → (result.ok ≡ 0) × (result.next_hops ≡ hops) }
+    ensures rejects_hop_limit { (hops ≡ 16) → (result.ok ≡ 0) × (result.next_hops ≡ 16) }
+    ensures accepts_backward { (target_off < cur_off) × (hops < 16) → (result.ok ≡ 1) × (result.next_hops ≡ hops + 1) }
+{
+    if target_off < cur_off && hops < DNS_MAX_PTR_HOPS {
+        DnsPtrStep { next_hops: hops + 1, ok: 1 }
+    } else {
+        DnsPtrStep { next_hops: hops, ok: 0 }
+    }
+}
+
+/// Proved RR RDATA slice bounds: zero out-of-packet reads.
+pub fn dns_rdlen_bounds_ok(off: u32, rdlen: u32, pkt_len: u32) -> u8
+    requires bounded { (off ≤ 65536) × (rdlen ≤ 65536) × (pkt_len ≤ 65536) }
+    ensures is_bool { result ≤ 1 }
+    ensures exact_bounds { (result ≡ 1) ↔ (off + rdlen ≤ pkt_len) }
+{
+    if off + rdlen <= pkt_len { 1 } else { 0 }
+}
+
+/// Proved DNS response transaction-ID and QR response-flag verification.
+pub fn dns_txid_match(req_id: u16, resp_id: u16, qr_bit: u8) -> u8
+    requires is_bit { qr_bit ≤ 1 }
+    ensures is_bool { result ≤ 1 }
+    ensures exact_match { (result ≡ 1) ↔ ((req_id ≡ resp_id) × (qr_bit ≡ 1)) }
+{
+    if req_id == resp_id && qr_bit == 1 { 1 } else { 0 }
+}

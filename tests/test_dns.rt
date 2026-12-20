@@ -1,0 +1,138 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Tests for `rattle_async_dns` (RFC 1035 wire codec, proved compression-pointer loop rejection,
+//! `/etc/resolv.conf` & `/etc/hosts`, optional `--live` public DNS) + `SimCluster` FIFO bursts.
+
+use rattle_async::dns::{
+    decode_a_response, encode_a_query, parse_hosts_lookup, parse_ipv4_literal, parse_resolv_conf,
+    skip_dns_name,
+};
+use rattle_async::io::{read_exact, write_all};
+use rattle_async::{LocalRuntime, SimCluster};
+
+#[partial]
+fn test_wire_and_cycle_rejection() {
+    // 1. Query encoding
+    let q = encode_a_query(0xBEEF, "example.com").expect("encode_a_query");
+    assert_eq!(q[0], 0xBE);
+    assert_eq!(q[1], 0xEF);
+    assert_eq!(q[12], 7); // "example"
+    assert_eq!(q[20], 3); // "com"
+    assert_eq!(q[24], 0); // root
+
+    // Reject > 63 byte label
+    let long_label = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com";
+    assert!(encode_a_query(1, long_label).is_none());
+
+    // 2. Valid compressed A response (pointer 0xC0 0x0C -> offset 12)
+    let mut resp: Vec<u8> = Vec::new();
+    resp.extend_from_slice(&[0xBE, 0xEF, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]);
+    resp.extend_from_slice(&q[12..]); // question
+    resp.extend_from_slice(&[0xC0, 0x0C]); // compressed name pointer -> offset 12
+    resp.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]); // TYPE=A, CLASS=IN
+    resp.extend_from_slice(&[0x00, 0x00, 0x00, 0x3C]); // TTL=60
+    resp.extend_from_slice(&[0x00, 0x04]); // RDLENGTH=4
+    resp.extend_from_slice(&[93, 184, 216, 34]); // 93.184.216.34
+
+    let addrs = decode_a_response(resp.as_slice(), 0xBEEF).expect("decode valid A response");
+    assert_eq!(addrs.len(), 1);
+    assert_eq!(addrs[0], [93, 184, 216, 34]);
+
+    // 3. TXID mismatch & QR=0 rejected
+    assert!(decode_a_response(resp.as_slice(), 0x1234).is_none());
+    let mut bad_qr = resp.clone();
+    bad_qr[2] = 0x01; // QR=0
+    assert!(decode_a_response(bad_qr.as_slice(), 0xBEEF).is_none());
+
+    // 4. Malicious compression pointer self-loop (0xC0 0x0C at offset 12) -> rejected!
+    let mut self_loop = [0u8; 16];
+    self_loop[12] = 0xC0;
+    self_loop[13] = 0x0C;
+    assert!(skip_dns_name(&self_loop, 12).is_none());
+
+    // 5. Malicious mutual/forward pointer cycle (offset 12 -> 14, offset 14 -> 12) -> rejected!
+    let mut cycle = [0u8; 16];
+    cycle[12] = 0xC0;
+    cycle[13] = 0x0E;
+    cycle[14] = 0xC0;
+    cycle[15] = 0x0C;
+    assert!(skip_dns_name(&cycle, 12).is_none());
+
+    // 6. Config & literal parsers
+    assert_eq!(parse_ipv4_literal("1.1.1.1"), Some([1, 1, 1, 1]));
+    assert!(parse_ipv4_literal("999.1.1.1").is_none());
+    let ns = parse_resolv_conf("# comment\nnameserver 1.1.1.1\nnameserver 8.8.4.4 # google\n");
+    assert_eq!(ns.len(), 2);
+    assert_eq!(ns[0], [1, 1, 1, 1]);
+    assert_eq!(ns[1], [8, 8, 4, 4]);
+    let hosts = "127.0.0.1 localhost mybox.local\n10.0.0.5 db.internal\n";
+    assert_eq!(parse_hosts_lookup(hosts, "MYBOX.LOCAL"), Some([127, 0, 0, 1]));
+    assert_eq!(parse_hosts_lookup(hosts, "db.internal"), Some([10, 0, 0, 5]));
+    println!("[test_dns] unit wire + cycle-rejection + config parsers PASS");
+}
+
+#[partial]
+fn test_sim_zero_latency_fifo() {
+    let cluster = SimCluster::new(42);
+    cluster.block_on_with(|h| async move {
+        h.set_latency_ms(0, 0);
+        let listener = h.bind("srv", 9000).expect("sim bind");
+        let sh = h.sim();
+        let srv_task = sh.spawn(async move {
+            let (pin mut s, _) = listener.accept().await.expect("accept");
+            let mut got = [0u8; 64];
+            read_exact(&pin mut s, &mut got).await.expect("read_exact");
+            let mut i: usize = 0;
+            while i < 64 {
+                assert_eq!(got[i], (i & 0xff) as u8);
+                i = i.saturating_add(1);
+            }
+        });
+        let pin mut cli = h.connect("cli", "srv", 9000).await.expect("connect");
+        let mut i: usize = 0;
+        while i < 64 {
+            let b = [(i & 0xff) as u8];
+            write_all(&pin mut cli, &b).await.expect("write_all");
+            i = i.saturating_add(1);
+        }
+        let _ = srv_task.await;
+    });
+    println!("[test_dns] SimCluster 64-chunk zero-latency FIFO burst PASS");
+}
+
+#[partial] #[unconfined]
+fn main() {
+    test_wire_and_cycle_rejection();
+    test_sim_zero_latency_fifo();
+
+    let mut run_live = false;
+    for a in std::env::args() {
+        if a.as_str() == "--live" { run_live = true; }
+    }
+
+    let rt = LocalRuntime::new().expect("LocalRuntime::new");
+    rt.block_on_with(|h| async move {
+        let lo = h.lookup_ipv4("localhost").await.expect("localhost");
+        assert_eq!(lo[0], [127, 0, 0, 1]);
+        let lit = h.lookup_host("127.0.0.1", 443).await.expect("literal");
+        assert_eq!(lit[0].port, 443);
+
+        if run_live {
+            let targets = ["example.com", "api.github.com", "maraca.dev"];
+            let mut i: usize = 0;
+            while i < targets.len() {
+                let host = targets[i];
+                let ips = h.lookup_ipv4(host).await.expect("live DNS lookup failed");
+                assert!(!ips.is_empty());
+                let ip = ips[0];
+                println!(
+                    "[test_dns:live] {} -> {}.{}.{}.{} ({} A records)",
+                    host, ip[0], ip[1], ip[2], ip[3], ips.len()
+                );
+                i = i.saturating_add(1);
+            }
+        }
+    });
+    println!("[test_dns] ALL PASS");
+}

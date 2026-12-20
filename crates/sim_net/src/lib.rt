@@ -71,11 +71,24 @@ struct ConnHalf {
     eof: bool,
     reset: bool,
     last_arrival_ms: u64,
+    next_tx_seq: u64,
+    next_rx_seq: u64,
+    reorder: Vec<(u64, Vec<u8>)>,
 }
 
 impl ConnHalf {
     fn new() -> ConnHalf {
-        ConnHalf { rx: VecDeque::new(), rx_waker: None, in_flight: 0, eof: false, reset: false, last_arrival_ms: 0 }
+        ConnHalf {
+            rx: VecDeque::new(),
+            rx_waker: None,
+            in_flight: 0,
+            eof: false,
+            reset: false,
+            last_arrival_ms: 0,
+            next_tx_seq: 0,
+            next_rx_seq: 0,
+            reorder: Vec::new(),
+        }
     }
 }
 
@@ -532,6 +545,7 @@ impl AsyncWrite for SimTcpStream {
         if bytes.is_empty() { return Poll::Ready(Ok(0)); }
         let now = self.sim.now_ms();
         let delay: u64;
+        let my_seq: u64;
         {
             let mut g = self.net.borrow_mut();
             if !g.is_host_alive(self.local_host.as_str()) {
@@ -550,10 +564,12 @@ impl AsyncWrite for SimTcpStream {
             let dst_half = if self.is_side_a { &mut c.a_to_b } else { &mut c.b_to_a };
             if dst_half.reset { return Poll::Ready(Err(io::Error::from(io::ErrorKind::ConnectionReset))); }
             if dst_half.eof { return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe))); }
-            // Preserve in-order TCP stream semantics even under latency jitter / retransmits.
+            // Preserve in-order TCP stream semantics even under zero-latency bursts or jitter.
             let target = now.saturating_add(raw_d);
             let ordered_arrival = if target < dst_half.last_arrival_ms { dst_half.last_arrival_ms } else { target };
             dst_half.last_arrival_ms = ordered_arrival;
+            my_seq = dst_half.next_tx_seq;
+            dst_half.next_tx_seq = dst_half.next_tx_seq.wrapping_add(1);
             dst_half.in_flight = dst_half.in_flight.saturating_add(1);
             delay = ordered_arrival.saturating_sub(now);
             g.record(9, now, (self.conn_id << 16) | (bytes.len() as u64));
@@ -596,9 +612,26 @@ impl AsyncWrite for SimTcpStream {
                         dst_half.rx_waker.take()
                     } else {
                         let plen = payload.len() as u64;
-                        let mut k: usize = 0;
-                        while k < payload.len() { dst_half.rx.push_back(payload[k]); k += 1; }
-                        let w = dst_half.rx_waker.take();
+                        dst_half.reorder.push((my_seq, payload));
+                        let mut advanced = false;
+                        loop {
+                            let mut found = dst_half.reorder.len();
+                            let mut ri: usize = 0;
+                            while ri < dst_half.reorder.len() {
+                                if dst_half.reorder[ri].0 == dst_half.next_rx_seq {
+                                    found = ri;
+                                    break;
+                                }
+                                ri = ri.saturating_add(1);
+                            }
+                            if found >= dst_half.reorder.len() { break; }
+                            let (_, chunk) = dst_half.reorder.remove(found);
+                            let mut k: usize = 0;
+                            while k < chunk.len() { dst_half.rx.push_back(chunk[k]); k = k.saturating_add(1); }
+                            dst_half.next_rx_seq = dst_half.next_rx_seq.wrapping_add(1);
+                            advanced = true;
+                        }
+                        let w = if advanced { dst_half.rx_waker.take() } else { None };
                         g.packets_delivered = g.packets_delivered.wrapping_add(1);
                         g.record(10, delivered_at, (cid << 16) | plen);
                         w

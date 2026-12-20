@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "rattle_async_dns",
+    deps = [
+        "@rattle//library/std",
+        "//crates/reactor:rattle_async_reactor",
+        "//crates/net:rattle_async_net",
+    ],
+    visibility = ["//visibility:public"],
+)

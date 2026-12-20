@@ -152,6 +152,28 @@ SUITES = {
             ),
         ],
     },
+    "dns": {
+        "source": ROOT / "crates/dns/tests/verify_dns.rt",
+        "proof": ROOT / "crates/dns/tests/proofs.antt",
+        "crate_name": "rattle_async_verify_dns",
+        "mutations": [
+            (
+                "dns-forward-ptr-cycle",
+                "if target_off < cur_off && hops < DNS_MAX_PTR_HOPS {",
+                "if target_off <= cur_off && hops < DNS_MAX_PTR_HOPS {",
+            ),
+            (
+                "dns-label-over-63",
+                "if len >= 1 && len <= DNS_MAX_LABEL_LEN { 1 } else { 0 }",
+                "if len >= 1 && len <= 64 { 1 } else { 0 }",
+            ),
+            (
+                "dns-txid-mismatch",
+                "if req_id == resp_id && qr_bit == 1 { 1 } else { 0 }",
+                "if qr_bit == 1 { 1 } else { 0 }",
+            ),
+        ],
+    },
 }
 
 
@@ -236,7 +258,7 @@ def run_negative_suite(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Formally prove rattle-async kernels with AnTT")
-    ap.add_argument("--suite", default="core", choices=["core", "sync", "uring", "scale", "channels", "laws", "all"])
+    ap.add_argument("--suite", default="core", choices=["core", "sync", "uring", "scale", "channels", "laws", "dns", "all"])
     ap.add_argument("--source", type=Path, default=None)
     ap.add_argument("--proof", type=Path, default=None)
     ap.add_argument("--crate-name", default=None)
@@ -247,7 +269,7 @@ def main() -> None:
     ap.add_argument("--rattle-root", type=Path, default=DEFAULT_RATTLE_ROOT)
     args = ap.parse_args()
 
-    suites = ["core", "sync", "uring", "scale", "channels", "laws"] if args.suite == "all" else [args.suite]
+    suites = ["core", "sync", "uring", "scale", "channels", "laws", "dns"] if args.suite == "all" else [args.suite]
     for s in suites:
         cfg = SUITES[s]
         src = args.source or cfg["source"]

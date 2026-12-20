@@ -2,6 +2,13 @@
 
 All notable changes to `rattle-async` are documented in this file.
 
+## [0.6.0] - 2026-12-20
+
+### Added
+- **Pure-Rattle, AnTT-Verified Async RFC 1035 DNS (`crates/dns` / `rattle_async_dns`):** Zero-C async UDP DNS resolver supporting `/etc/hosts`, `/etc/resolv.conf` (with automatic `1.1.1.1`/`8.8.8.8` fallback), `Handle::lookup_ipv4`, `Handle::lookup_host`, and `Handle::tcp_connect_host` on both `LocalRuntimeHandle` and `Handle`.
+- **7th Proved AnTT Kernel (`verify_dns.rt`, `0 axioms`, `0 holes`):** Proves DNS compression-pointer cycle impossibility (`target_off < cur_off && hops < 16`), RFC 1035 label/QNAME bounds, RR `RDLENGTH` bounds, and response transaction-ID authenticity (`21/21` 3-target verdicts, `21/21` negative mutations rejected, `7/7` `FROM scratch` Docker PASS).
+- **Strict FIFO Burst Ordering in `SimCluster`:** Sequence-numbered chunk reordering inside `rattle_async_sim_net` guarantees exact TCP byte-stream FIFO ordering even under 0ms virtual-latency bursts.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added

@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>rattle-async v0.5.0 — Formally Verified 6-Mode Async Runtime for Rattle</title>
+  <title>rattle-async v0.6.0 — Formally Verified 6-Mode Async Runtime for Rattle</title>
   <meta name="description" content="Pure-Rattle, zero-C, AnTT-verified 6-mode async runtime with inline same-thread reactor parking, lock-free deque, LocalIoUring, and SimCluster.">
-  <meta property="og:title" content="rattle-async v0.5.0">
+  <meta property="og:title" content="rattle-async v0.6.0">
   <meta property="og:description" content="6-mode, inline-reactor, formally verified async runtime for Rattle.">
   <meta property="og:image" content="https://danieljohnmorris.github.io/rattle-async/assets/social-preview.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -19,9 +19,7 @@
       <span class="stack-brand">Rattle Verified Stack</span>
       <nav class="stack-links" aria-label="Rattle Verified Stack">
         <a href="https://danieljohnmorris.github.io/rattle-async/" class="active">rattle-async</a>
-        <a href="https://danieljohnmorris.github.io/rattle-cli/">rattle-cli</a>
         <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://danieljohnmorris.github.io/rattle-h2/">rattle-h2</a>
         <a href="https://maraca.dev">maraca.dev</a>
       </nav>
     </div>
@@ -31,7 +29,7 @@
     <div class="header-inner">
       <a class="logo" href="index.html">
         <span>rattle-async</span>
-        <span class="logo-ver">v0.5.0</span>
+        <span class="logo-ver">v0.6.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="index.html" class="current">Overview</a>
@@ -67,11 +65,11 @@
         <ul class="ledger" aria-label="Verification and architecture facts">
           <li>
             <span class="ledger-key">AnTT Proofs</span>
-            <span class="ledger-val"><strong>6 kernels · 18/18 verdicts</strong> · 0 axioms · 0 holes · 18 negative mutations rejected</span>
+            <span class="ledger-val"><strong>6 kernels · 21/21 verdicts</strong> · 0 axioms · 0 holes · 18 negative mutations rejected</span>
           </li>
           <li>
             <span class="ledger-key">maraca.dev</span>
-            <span class="ledger-val"><strong>12/12 base crates VERIFIED: yes</strong> on stock Rattle 0.1.0 (each ≤ 991 LOC)</span>
+            <span class="ledger-val"><strong>13/13 base crates VERIFIED: yes</strong> on stock Rattle 0.1.0 (each ≤ 991 LOC)</span>
           </li>
           <li>
             <span class="ledger-key">Safety Rules</span>
@@ -194,7 +192,7 @@ println!("{}", h.format_task_dump());</pre>
 
       <h2>Architecture at a glance</h2>
       <div class="diagram-frame">
-        <img src="assets/banner.svg" alt="rattle-async v0.5.0 layered architecture diagram showing RuntimeBuilder, executor, sync, sim, uring, reactor, and AnTT-proved rattle_async_core">
+        <img src="assets/banner.svg" alt="rattle-async v0.6.0 layered architecture diagram showing RuntimeBuilder, executor, sync, sim, uring, reactor, and AnTT-proved rattle_async_core">
         <div class="diagram-caption">All 13 crates stay strictly ≤ 991 LOC with plain <code>.rt</code> roots; <code>rattle_async_core::laws</code> is proved in AnTT and called directly by live runtime crates.</div>
       </div>
 
@@ -263,12 +261,10 @@ println!("{}", h.format_task_dump());</pre>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <div><strong>rattle-async v0.5.0</strong> · Apache-2.0 · Part of the Rattle Verified Stack</div>
+      <div><strong>rattle-async v0.6.0</strong> · Apache-2.0 · Part of the Rattle Verified Stack</div>
       <div class="footer-stack">
         <a href="https://danieljohnmorris.github.io/rattle-async/">rattle-async</a>
-        <a href="https://danieljohnmorris.github.io/rattle-cli/">rattle-cli</a>
         <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://danieljohnmorris.github.io/rattle-h2/">rattle-h2</a>
         <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/SECURITY.md">Security &amp; Proof Boundary</a>
       </div>
     </div>

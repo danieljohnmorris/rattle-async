@@ -1,0 +1,254 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Pure-Rattle zero-`unsafe` RFC 1035 DNS wire codec, `/etc/resolv.conf` & `/etc/hosts` parsers,
+//! wired directly to AnTT-proved `laws.rt` pointer-cycle and bounds invariants.
+
+use crate::laws::{
+    dns_label_len_ok, dns_ptr_step, dns_qname_len_ok, dns_rdlen_bounds_ok, dns_txid_match,
+};
+
+pub const DNS_TYPE_A: u16 = 1;
+pub const DNS_CLASS_IN: u16 = 1;
+
+fn rd_u16_be(b: &[u8], off: usize) -> Option<u16> {
+    let end = off.checked_add(2)?;
+    if end > b.len() { return None; }
+    Some(((b[off] as u16) << 8) | (b[off.saturating_add(1)] as u16))
+}
+
+#[partial]
+fn parse_u8_dec(b: &[u8]) -> Option<u8> {
+    if b.is_empty() || b.len() > 3 { return None; }
+    let mut acc: u32 = 0;
+    let mut i: usize = 0;
+    while i < b.len() {
+        if b[i] < b'0' || b[i] > b'9' { return None; }
+        acc = acc.saturating_mul(10).saturating_add((b[i] - b'0') as u32);
+        i = i.saturating_add(1);
+    }
+    if acc > 255 { None } else { Some((acc & 0xff) as u8) }
+}
+
+/// Parse a dotted-decimal IPv4 literal (e.g. `"1.1.1.1"`, `"127.0.0.1"`).
+#[partial]
+pub fn parse_ipv4_literal(s: &str) -> Option<[u8; 4]> {
+    let b = s.as_bytes();
+    let mut out = [0u8; 4];
+    let mut part: usize = 0;
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i <= b.len() {
+        if i == b.len() || b[i] == b'.' {
+            if part >= 4 || i <= start { return None; }
+            out[part] = parse_u8_dec(&b[start..i])?;
+            part = part.saturating_add(1);
+            start = i.saturating_add(1);
+        }
+        i = i.saturating_add(1);
+    }
+    if part == 4 { Some(out) } else { None }
+}
+
+/// Encode an RFC 1035 recursive IPv4 `A` query (`RD=1`, `QTYPE=1`, `QCLASS=1`),
+/// enforcing AnTT-proved `dns_label_len_ok` and `dns_qname_len_ok`.
+#[partial]
+pub fn encode_a_query(txid: u16, host: &str) -> Option<Vec<u8>> {
+    let b = host.as_bytes();
+    if b.is_empty() { return None; }
+    let end = if b[b.len().saturating_sub(1)] == b'.' { b.len().saturating_sub(1) } else { b.len() };
+    if end == 0 { return None; }
+
+    let mut qname: Vec<u8> = Vec::with_capacity(end.saturating_add(2));
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i <= end {
+        if i == end || b[i] == b'.' {
+            let llen = i.saturating_sub(start);
+            if llen > 255 { return None; }
+            let llen_u8 = (llen & 0xff) as u8;
+            if dns_label_len_ok(llen_u8) == 0 { return None; }
+            qname.push(llen_u8);
+            qname.extend_from_slice(&b[start..i]);
+            start = i.saturating_add(1);
+        }
+        i = i.saturating_add(1);
+    }
+    qname.push(0); // root label
+    if dns_qname_len_ok(qname.len() as u32) == 0 { return None; }
+
+    let mut pkt: Vec<u8> = Vec::with_capacity(qname.len().saturating_add(16));
+    pkt.push(((txid >> 8) & 0xff) as u8);
+    pkt.push((txid & 0xff) as u8);
+    pkt.extend_from_slice(&[0x01, 0x00]); // RD = 1 (standard recursive query)
+    pkt.extend_from_slice(&[0x00, 0x01]); // QDCOUNT = 1
+    pkt.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00]); // AN/NS/AR = 0
+    pkt.extend_from_slice(qname.as_slice());
+    pkt.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]); // QTYPE=A, QCLASS=IN
+    Some(pkt)
+}
+
+/// Skip an RFC 1035 wire domain name (with compression pointers `0xC0xx`), guarded by
+/// AnTT-proved `dns_ptr_step` so malicious pointer cycles can NEVER loop infinitely.
+#[partial]
+pub fn skip_dns_name(pkt: &[u8], start: usize) -> Option<usize> {
+    if pkt.len() > 65_535 { return None; }
+    let mut pos = start;
+    let mut jumped = false;
+    let mut end_pos: usize = 0;
+    let mut hops: u8 = 0;
+    let mut steps: u32 = 0;
+
+    while pos < pkt.len() && steps < 256 {
+        steps = steps.saturating_add(1);
+        let len = pkt[pos];
+        if len == 0 {
+            let after = pos.saturating_add(1);
+            return Some(if jumped { end_pos } else { after });
+        }
+        if (len & 0xc0) == 0xc0 {
+            if pos.saturating_add(1) >= pkt.len() { return None; }
+            let target = ((((len & 0x3f) as u16) << 8) | (pkt[pos.saturating_add(1)] as u16));
+            let cur_u16 = (pos & 0xffff) as u16;
+            let st = dns_ptr_step(target, cur_u16, hops);
+            if st.ok == 0 || (target as usize) >= pkt.len() { return None; }
+            if !jumped {
+                end_pos = pos.saturating_add(2);
+                jumped = true;
+            }
+            hops = st.next_hops;
+            pos = target as usize;
+        } else {
+            if dns_label_len_ok(len) == 0 { return None; }
+            let next = pos.checked_add(1)?.checked_add(len as usize)?;
+            if next > pkt.len() { return None; }
+            pos = next;
+        }
+    }
+    None
+}
+
+/// Decode all IPv4 `A` records from an RFC 1035 DNS response packet, verifying transaction ID,
+/// `QR=1`, `RCODE=0`, compression pointers, and RR payload bounds via AnTT-proved laws.
+#[partial]
+pub fn decode_a_response(pkt: &[u8], expected_txid: u16) -> Option<Vec<[u8; 4]>> {
+    if pkt.len() < 12 || pkt.len() > 65_535 { return None; }
+    let resp_id = rd_u16_be(pkt, 0)?;
+    let flags = rd_u16_be(pkt, 2)?;
+    let qr_bit: u8 = if (flags & 0x8000) != 0 { 1 } else { 0 };
+    if dns_txid_match(expected_txid, resp_id, qr_bit) == 0 { return None; }
+    let rcode = flags & 0x000f;
+    if rcode != 0 { return None; }
+
+    let qdcount = rd_u16_be(pkt, 4)? as usize;
+    let ancount = rd_u16_be(pkt, 6)? as usize;
+    let mut off: usize = 12;
+
+    let mut q: usize = 0;
+    while q < qdcount {
+        off = skip_dns_name(pkt, off)?;
+        off = off.checked_add(4)?; // QTYPE + QCLASS
+        if off > pkt.len() { return None; }
+        q = q.saturating_add(1);
+    }
+
+    let mut addrs: Vec<[u8; 4]> = Vec::new();
+    let pkt_len_u32 = pkt.len() as u32;
+    let mut a: usize = 0;
+    while a < ancount {
+        off = skip_dns_name(pkt, off)?;
+        let rtype = rd_u16_be(pkt, off)?;
+        let rclass = rd_u16_be(pkt, off.saturating_add(2))?;
+        let rdlen = rd_u16_be(pkt, off.saturating_add(8))?;
+        off = off.checked_add(10)?;
+        if off > 65_536 || dns_rdlen_bounds_ok(off as u32, rdlen as u32, pkt_len_u32) == 0 {
+            return None;
+        }
+        if rtype == DNS_TYPE_A && rclass == DNS_CLASS_IN && rdlen == 4 {
+            if off.saturating_add(3) < pkt.len() {
+                addrs.push([pkt[off], pkt[off + 1], pkt[off + 2], pkt[off + 3]]);
+            }
+        }
+        off = off.saturating_add(rdlen as usize);
+        a = a.saturating_add(1);
+    }
+    Some(addrs)
+}
+
+#[partial]
+fn ascii_eq_ignore_case(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut i: usize = 0;
+    while i < a.len() {
+        let ca = if a[i] >= b'A' && a[i] <= b'Z' { a[i].saturating_add(32) } else { a[i] };
+        let cb = if b[i] >= b'A' && b[i] <= b'Z' { b[i].saturating_add(32) } else { b[i] };
+        if ca != cb { return false; }
+        i = i.saturating_add(1);
+    }
+    true
+}
+
+/// Extract IPv4 `nameserver <ip>` entries from `/etc/resolv.conf` text.
+#[partial]
+pub fn parse_resolv_conf(text: &str) -> Vec<[u8; 4]> {
+    let b = text.as_bytes();
+    let mut out: Vec<[u8; 4]> = Vec::new();
+    let mut pos: usize = 0;
+    while pos < b.len() {
+        let mut eol = pos;
+        while eol < b.len() && b[eol] != b'\n' { eol = eol.saturating_add(1); }
+        let line = &b[pos..eol];
+        pos = eol.saturating_add(1);
+        let mut s: usize = 0;
+        while s < line.len() && (line[s] == b' ' || line[s] == b'\t') { s = s.saturating_add(1); }
+        if s >= line.len() || line[s] == b'#' || line[s] == b';' { continue; }
+        let rest = &line[s..];
+        if rest.len() > 10 && &rest[..10] == b"nameserver" && (rest[10] == b' ' || rest[10] == b'\t') {
+            let mut k: usize = 10;
+            while k < rest.len() && (rest[k] == b' ' || rest[k] == b'\t') { k = k.saturating_add(1); }
+            let mut end = k;
+            while end < rest.len() && rest[end] != b' ' && rest[end] != b'\t' && rest[end] != b'\r' && rest[end] != b'#' {
+                end = end.saturating_add(1);
+            }
+            if let Ok(ip_str) = core::str::from_utf8(&rest[k..end]) {
+                if let Some(ip) = parse_ipv4_literal(ip_str) { out.push(ip); }
+            }
+        }
+    }
+    out
+}
+
+/// Lookup an IPv4 entry in `/etc/hosts` text (case-insensitive hostname match).
+#[partial]
+pub fn parse_hosts_lookup(text: &str, host: &str) -> Option<[u8; 4]> {
+    let b = text.as_bytes();
+    let hb = host.as_bytes();
+    let mut pos: usize = 0;
+    while pos < b.len() {
+        let mut eol = pos;
+        while eol < b.len() && b[eol] != b'\n' { eol = eol.saturating_add(1); }
+        let line = &b[pos..eol];
+        pos = eol.saturating_add(1);
+        let mut s: usize = 0;
+        while s < line.len() && (line[s] == b' ' || line[s] == b'\t') { s = s.saturating_add(1); }
+        if s >= line.len() || line[s] == b'#' { continue; }
+        let mut ip_end = s;
+        while ip_end < line.len() && line[ip_end] != b' ' && line[ip_end] != b'\t' && line[ip_end] != b'\r' {
+            ip_end = ip_end.saturating_add(1);
+        }
+        let Ok(ip_str) = core::str::from_utf8(&line[s..ip_end]) else { continue; };
+        let Some(ip) = parse_ipv4_literal(ip_str) else { continue; };
+        let mut k = ip_end;
+        while k < line.len() {
+            while k < line.len() && (line[k] == b' ' || line[k] == b'\t') { k = k.saturating_add(1); }
+            if k >= line.len() || line[k] == b'#' || line[k] == b'\r' { break; }
+            let mut te = k;
+            while te < line.len() && line[te] != b' ' && line[te] != b'\t' && line[te] != b'\r' && line[te] != b'#' {
+                te = te.saturating_add(1);
+            }
+            if ascii_eq_ignore_case(&line[k..te], hb) { return Some(ip); }
+            k = te;
+        }
+    }
+    None
+}
