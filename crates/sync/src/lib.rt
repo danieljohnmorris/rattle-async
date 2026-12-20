@@ -16,7 +16,7 @@ use core::future::Future;
 use core::task::{Context, Poll, Waker};
 use rattle_async_core::ring::{MAX_RING_CAP, RingState, ring_new, ring_pop, ring_push};
 use std::collections::VecDeque;
-use std::sync::{Arc, Leveled, Mutex};
+use std::sync::{Arc, Mutex};
 
 // ============================================================================
 // 1. Oneshot Channel
@@ -34,7 +34,7 @@ struct OneshotInner<T> {
 
 #[derive(Drop)]
 struct OneshotShared<T> {
-    state: Mutex<OneshotInner<T>, Leveled>,
+    state: Mutex<OneshotInner<T>>,
 }
 
 pub struct OneshotSender<T> {
@@ -67,11 +67,12 @@ impl<T: Drop> OneshotSender<T> {
             self.sent = true;
             return Err(value);
         }
-        guard.value = Some(value);
+        let old_val = core::mem::replace(&mut guard.value, Some(value));
         guard.closed = true;
         let waker = guard.waker.take();
         guard.unlock();
         self.sent = true;
+        drop(old_val);
         if let Some(w) = waker {
             w.wake();
         }
@@ -116,16 +117,19 @@ impl<T: Drop> Future for OneshotReceiver<T> {
 
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Result<T, RecvError>> {
+        let waker_copy = context.waker().clone();
         let mut guard = self.shared.state.lock();
         if let Some(v) = guard.value.take() {
             guard.unlock();
+            drop(waker_copy);
             return Poll::Ready(Ok(v));
         }
         if guard.closed {
             guard.unlock();
+            drop(waker_copy);
             return Poll::Ready(Err(RecvError));
         }
-        let old_waker = guard.waker.replace(context.waker().clone());
+        let old_waker = guard.waker.replace(waker_copy);
         guard.unlock();
         drop(old_waker);
         Poll::Pending
@@ -136,7 +140,7 @@ impl<T: Drop> Future for OneshotReceiver<T> {
 
 pub fn oneshot<T: Drop>() -> (OneshotSender<T>, OneshotReceiver<T>) {
     let shared = Arc::new(OneshotShared {
-        state: Mutex::with_level(OneshotInner {
+        state: Mutex::new(OneshotInner {
             value: None,
             closed: false,
             waker: None,
@@ -176,7 +180,7 @@ struct MpscInner<T> {
 
 #[derive(Drop)]
 struct MpscShared<T> {
-    state: Mutex<MpscInner<T>, Leveled>,
+    state: Mutex<MpscInner<T>>,
 }
 
 pub struct MpscSender<T> {
@@ -187,7 +191,7 @@ impl<T: Drop> Clone for MpscSender<T> {
     #[partial]
     fn clone(&self) -> MpscSender<T> {
         let mut guard = self.shared.state.lock();
-        guard.senders += 1;
+        guard.senders = guard.senders.saturating_add(1);
         guard.unlock();
         MpscSender {
             shared: self.shared.clone(),
@@ -222,15 +226,22 @@ impl<T: Drop> MpscSender<T> {
             guard.unlock();
             return Err(TrySendError::Closed(value));
         }
-        let push = ring_push(guard.ring);
-        if push.ok == 0 {
+        let r = guard.ring;
+        if r.cap == 0 || r.cap > MAX_RING_CAP || r.head >= r.cap || r.len > r.cap {
+            guard.unlock();
+            return Err(TrySendError::Full(value));
+        }
+        let push = ring_push(r);
+        let idx = push.slot as usize;
+        if push.ok == 0 || idx >= guard.slots.len() {
             guard.unlock();
             return Err(TrySendError::Full(value));
         }
         guard.ring = push.next;
-        guard.slots[push.slot as usize] = Some(value);
+        let old_val = guard.slots[idx].replace(value);
         let waker = guard.recv_waker.take();
         guard.unlock();
+        drop(old_val);
         if let Some(w) = waker {
             w.wake();
         }
@@ -259,27 +270,35 @@ impl<'a, T: Drop> Future for MpscSendFuture<'a, T> {
 
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Result<(), SendError<T>>> {
+        let waker_copy = context.waker().clone();
         let mut guard = self.sender.shared.state.lock();
         if guard.rx_closed {
             guard.unlock();
+            drop(waker_copy);
             if let Some(val) = self.pending.take() {
                 return Poll::Ready(Err(SendError(val)));
             }
             return Poll::Pending;
         }
-        let push = ring_push(guard.ring);
-        if push.ok == 1 {
-            guard.ring = push.next;
-            let val = self.pending.take();
-            guard.slots[push.slot as usize] = val;
-            let waker = guard.recv_waker.take();
-            guard.unlock();
-            if let Some(w) = waker {
-                w.wake();
+        let r = guard.ring;
+        if r.cap > 0 && r.cap <= MAX_RING_CAP && r.head < r.cap && r.len <= r.cap {
+            let push = ring_push(r);
+            let idx = push.slot as usize;
+            if push.ok == 1 && idx < guard.slots.len() {
+                guard.ring = push.next;
+                let val = self.pending.take();
+                let old_val = core::mem::replace(&mut guard.slots[idx], val);
+                let waker = guard.recv_waker.take();
+                guard.unlock();
+                drop(waker_copy);
+                drop(old_val);
+                if let Some(w) = waker {
+                    w.wake();
+                }
+                return Poll::Ready(Ok(()));
             }
-            return Poll::Ready(Ok(()));
         }
-        guard.send_waiters.push_back(context.waker().clone());
+        guard.send_waiters.push_back(waker_copy);
         guard.unlock();
         Poll::Pending
     }
@@ -297,13 +316,10 @@ impl<T: Drop> Drop for MpscReceiver<T> {
         let mut guard = self.shared.state.lock();
         guard.rx_closed = true;
         let old_rx = guard.recv_waker.take();
-        let mut waiters = Vec::new();
-        while let Some(w) = guard.send_waiters.pop_front() {
-            waiters.push(w);
-        }
+        let mut waiters = core::mem::replace(&mut guard.send_waiters, VecDeque::new());
         guard.unlock();
         drop(old_rx);
-        for w in waiters {
+        while let Some(w) = waiters.pop_front() {
             w.wake();
         }
     }
@@ -313,13 +329,19 @@ impl<T: Drop> MpscReceiver<T> {
     #[partial]
     pub fn try_recv(&mut self) -> Option<T> {
         let mut guard = self.shared.state.lock();
-        let pop = ring_pop(guard.ring);
-        if pop.ok == 0 {
+        let r = guard.ring;
+        if r.cap == 0 || r.cap > MAX_RING_CAP || r.head >= r.cap || r.len > r.cap {
+            guard.unlock();
+            return None;
+        }
+        let pop = ring_pop(r);
+        let idx = pop.slot as usize;
+        if pop.ok == 0 || idx >= guard.slots.len() {
             guard.unlock();
             return None;
         }
         guard.ring = pop.next;
-        let val = guard.slots[pop.slot as usize].take();
+        let val = guard.slots[idx].take();
         let waiter = guard.send_waiters.pop_front();
         guard.unlock();
         if let Some(w) = waiter {
@@ -346,23 +368,30 @@ impl<'a, T: Drop> Future for MpscRecvFuture<'a, T> {
 
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Option<T>> {
+        let waker_copy = context.waker().clone();
         let mut guard = self.receiver.shared.state.lock();
-        let pop = ring_pop(guard.ring);
-        if pop.ok == 1 {
-            guard.ring = pop.next;
-            let val = guard.slots[pop.slot as usize].take();
-            let waiter = guard.send_waiters.pop_front();
-            guard.unlock();
-            if let Some(w) = waiter {
-                w.wake();
+        let r = guard.ring;
+        if r.cap > 0 && r.cap <= MAX_RING_CAP && r.head < r.cap && r.len <= r.cap {
+            let pop = ring_pop(r);
+            let idx = pop.slot as usize;
+            if pop.ok == 1 && idx < guard.slots.len() {
+                guard.ring = pop.next;
+                let val = guard.slots[idx].take();
+                let waiter = guard.send_waiters.pop_front();
+                guard.unlock();
+                drop(waker_copy);
+                if let Some(w) = waiter {
+                    w.wake();
+                }
+                return Poll::Ready(val);
             }
-            return Poll::Ready(val);
         }
         if guard.senders == 0 {
             guard.unlock();
+            drop(waker_copy);
             return Poll::Ready(None);
         }
-        let old = guard.recv_waker.replace(context.waker().clone());
+        let old = guard.recv_waker.replace(waker_copy);
         guard.unlock();
         drop(old);
         Poll::Pending
@@ -387,7 +416,7 @@ pub fn mpsc_channel<T: Drop>(capacity: u32) -> (MpscSender<T>, MpscReceiver<T>) 
         i += 1;
     }
     let shared = Arc::new(MpscShared {
-        state: Mutex::with_level(MpscInner {
+        state: Mutex::new(MpscInner {
             ring: ring_new(cap),
             slots,
             senders: 1,
@@ -417,13 +446,13 @@ struct NotifyInner {
 
 #[derive(Drop)]
 pub struct Notify {
-    state: Mutex<NotifyInner, Leveled>,
+    state: Mutex<NotifyInner>,
 }
 
 impl Notify {
     pub fn new() -> Notify {
         Notify {
-            state: Mutex::with_level(NotifyInner {
+            state: Mutex::new(NotifyInner {
                 permits: false,
                 epoch: 0,
                 waiters: VecDeque::new(),
@@ -447,13 +476,10 @@ impl Notify {
     #[partial]
     pub fn notify_waiters(&self) {
         let mut guard = self.state.lock();
-        guard.epoch += 1;
-        let mut waiters = Vec::new();
-        while let Some(w) = guard.waiters.pop_front() {
-            waiters.push(w);
-        }
+        guard.epoch = guard.epoch.wrapping_add(1);
+        let mut waiters = core::mem::replace(&mut guard.waiters, VecDeque::new());
         guard.unlock();
-        for w in waiters {
+        while let Some(w) = waiters.pop_front() {
             w.wake();
         }
     }
@@ -484,17 +510,20 @@ impl<'a> Future for Notified<'a> {
 
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<()> {
+        let waker_copy = context.waker().clone();
         let mut guard = self.notify.state.lock();
         if guard.permits {
             guard.permits = false;
             guard.unlock();
+            drop(waker_copy);
             return Poll::Ready(());
         }
         if guard.epoch != self.seen_epoch {
             guard.unlock();
+            drop(waker_copy);
             return Poll::Ready(());
         }
-        guard.waiters.push_back(context.waker().clone());
+        guard.waiters.push_back(waker_copy);
         guard.unlock();
         Poll::Pending
     }
@@ -514,13 +543,13 @@ struct SemaphoreInner {
 
 #[derive(Drop)]
 pub struct Semaphore {
-    state: Mutex<SemaphoreInner, Leveled>,
+    state: Mutex<SemaphoreInner>,
 }
 
 impl Semaphore {
     pub fn new(permits: usize) -> Semaphore {
         Semaphore {
-            state: Mutex::with_level(SemaphoreInner {
+            state: Mutex::new(SemaphoreInner {
                 permits,
                 waiters: VecDeque::new(),
             }),
@@ -557,19 +586,17 @@ impl Semaphore {
             return;
         }
         let mut guard = self.state.lock();
-        guard.permits += count;
-        let mut wakes = Vec::new();
-        let mut left = count;
-        while left > 0 {
-            if let Some(w) = guard.waiters.pop_front() {
-                wakes.push(w);
-                left -= 1;
-            } else {
-                break;
-            }
-        }
+        guard.permits = guard.permits.saturating_add(count);
+        let (single, mut many) = if count == 1 {
+            (guard.waiters.pop_front(), VecDeque::new())
+        } else {
+            (None, core::mem::replace(&mut guard.waiters, VecDeque::new()))
+        };
         guard.unlock();
-        for w in wakes {
+        if let Some(w) = single {
+            w.wake();
+        }
+        while let Some(w) = many.pop_front() {
             w.wake();
         }
     }
@@ -599,13 +626,15 @@ impl<'a> Future for AcquireFuture<'a> {
 
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<SemaphorePermit<'a>> {
+        let waker_copy = context.waker().clone();
         let mut guard = self.sem.state.lock();
         if guard.permits > 0 {
             guard.permits -= 1;
             guard.unlock();
+            drop(waker_copy);
             return Poll::Ready(SemaphorePermit { sem: self.sem });
         }
-        guard.waiters.push_back(context.waker().clone());
+        guard.waiters.push_back(waker_copy);
         guard.unlock();
         Poll::Pending
     }

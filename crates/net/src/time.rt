@@ -6,7 +6,6 @@
 
 use core::future::Future;
 use core::task::{Context, Poll};
-use rattle_async_core::combinators::{EitherOut, Race, race};
 use rattle_async_core::wheel::deadline_remaining;
 use rattle_async_reactor::{ReactorHandle, monotonic_now_ms};
 
@@ -51,6 +50,7 @@ pub struct Sleep {
 
 impl Drop for Sleep {
     #[partial]
+    #[unconfined]
     fn drop(&mut self) {
         if self.token != 0 {
             self.reactor.cancel_deadline(self.token);
@@ -81,6 +81,7 @@ impl Future for Sleep {
         Poll::Pending
     }
 
+    #[unconfined]
     fn finish(pin self) {}
 }
 
@@ -104,10 +105,12 @@ pub fn sleep_until(reactor: ReactorHandle, deadline: Deadline) -> Sleep {
     }
 }
 
-/// Future racing `F` against a `Sleep` deadline via zero-`unsafe` `Race`.
+/// Future racing `F` against a `Sleep` deadline via zero-`unsafe` native `pin` fields.
 #[derive(Drop)]
-pub struct Timeout<F: Future + Drop> {
-    pin inner: Race<F, Sleep>,
+pub struct Timeout<F> {
+    pin future: F,
+    pin sleep: Sleep,
+    done: bool,
 }
 
 impl<F: Future + Drop> Future for Timeout<F> {
@@ -116,13 +119,25 @@ impl<F: Future + Drop> Future for Timeout<F> {
     #[partial]
     #[unconfined]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Result<F::Output, Elapsed>> {
-        match Race::poll(&pin mut self.inner, context) {
-            Poll::Ready(EitherOut::First(val)) => Poll::Ready(Ok(val)),
-            Poll::Ready(EitherOut::Second(())) => Poll::Ready(Err(Elapsed)),
-            Poll::Pending => Poll::Pending,
+        if self.done {
+            return Poll::Pending;
+        }
+        match F::poll(&pin mut self.future, context) {
+            Poll::Ready(val) => {
+                self.done = true;
+                Poll::Ready(Ok(val))
+            }
+            Poll::Pending => match Sleep::poll(&pin mut self.sleep, context) {
+                Poll::Ready(()) => {
+                    self.done = true;
+                    Poll::Ready(Err(Elapsed))
+                }
+                Poll::Pending => Poll::Pending,
+            },
         }
     }
 
+    #[unconfined]
     fn finish(pin self) {}
 }
 
@@ -135,6 +150,8 @@ pub fn timeout_ms<F: Future + Drop>(
     future: F,
 ) -> Timeout<F> {
     Timeout {
-        inner: race(future, sleep_ms(reactor, duration_ms)),
+        future,
+        sleep: sleep_ms(reactor, duration_ms),
+        done: false,
     }
 }

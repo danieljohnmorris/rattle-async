@@ -11,4 +11,4 @@ pub use local::{
     AbortHandle, CurrentThreadRuntime, JoinError, JoinHandle, LocalHandle, block_on, run_on_threads,
 };
 pub use pool::{Handle, MultiThreadRuntime, PoolAbortHandle, PoolJoinHandle};
-pub use waker::{ReadyQueue, SignalWake, SignalWaker, TaskWake, TaskWaker, cas_lifecycle, next_waker_id};
+pub use waker::{LifecycleOp, ReadyQueue, SignalWake, SignalWaker, TaskWake, TaskWaker, cas_lifecycle};

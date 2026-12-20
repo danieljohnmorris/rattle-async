@@ -69,11 +69,11 @@ pub fn encode_sockaddr_in(addr: SocketAddrV4, is_linux: bool) -> [u8; 16] {
 }
 
 pub fn decode_sockaddr_in(buf: &[u8]) -> SocketAddrV4 {
-    let port = u16::from_be_bytes([buf[2], buf[3]]);
-    SocketAddrV4 {
-        ip: [buf[4], buf[5], buf[6], buf[7]],
-        port,
+    if buf.len() < 8 {
+        return SocketAddrV4::localhost(0);
     }
+    let port = u16::from_be_bytes([buf[2], buf[3]]);
+    SocketAddrV4 { ip: [buf[4], buf[5], buf[6], buf[7]], port }
 }
 
 pub fn map_errno(rc: isize) -> io::Error {
@@ -102,9 +102,8 @@ pub fn create_tcp_socket() -> io::Result<u32> {
         SOCK_STREAM
     };
     let rc = linux::socket(AF_INET, ty, 0);
-    if rc < 0 {
-        return Err(map_errno(rc));
-    }
+    if rc < 0 { return Err(map_errno(rc)); }
+    if rc >= 0x8000_0000 { return Err(io::Error::from(io::ErrorKind::Other)); }
     let fd = rc as u32;
     let one = [1u8, 0, 0, 0];
     let _ = linux::setsockopt_reuseaddr(fd, SOL_SOCKET_LINUX, SO_REUSEADDR_LINUX, Some(&one), 4);
@@ -118,15 +117,10 @@ pub fn create_tcp_socket() -> io::Result<u32> {
 #[unconfined]
 pub fn create_udp_socket() -> io::Result<u32> {
     let is_linux = is_linux_kernel();
-    let ty = if is_linux {
-        SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC
-    } else {
-        SOCK_DGRAM
-    };
+    let ty = if is_linux { SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC } else { SOCK_DGRAM };
     let rc = linux::socket(AF_INET, ty, 0);
-    if rc < 0 {
-        return Err(map_errno(rc));
-    }
+    if rc < 0 { return Err(map_errno(rc)); }
+    if rc >= 0x8000_0000 { return Err(io::Error::from(io::ErrorKind::Other)); }
     let fd = rc as u32;
     if !is_linux && has_darwin_kqueue() {
         let one = [1u8, 0, 0, 0];
@@ -198,12 +192,9 @@ pub fn try_accept_v4(fd: u32) -> io::Result<Option<(u32, SocketAddrV4)>> {
     let mut addr_buf = [0u8; 128];
     let mut len_buf = [128u8, 0, 0, 0];
     let rc = linux::accept(fd, &mut addr_buf, &mut len_buf);
-    if rc == EAGAIN || rc == EINTR {
-        return Ok(None);
-    }
-    if rc < 0 {
-        return Err(map_errno(rc));
-    }
+    if rc == EAGAIN || rc == EINTR { return Ok(None); }
+    if rc < 0 { return Err(map_errno(rc)); }
+    if rc >= 0x8000_0000 { return Err(io::Error::from(io::ErrorKind::Other)); }
     let client_fd = rc as u32;
     if native_nb {
         let one = [1u8, 0, 0, 0];

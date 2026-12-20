@@ -148,6 +148,7 @@ impl Handle {
     where
         F: FnOnce() -> T + Send + Drop + 'static,
         T: Send + Drop + 'static,
+        requires { F-FnOnce.pre work tt }
     {
         self.executor.spawn_blocking(work)
     }
@@ -221,6 +222,7 @@ impl LocalRuntime {
     where
         F: FnOnce(LocalRuntimeHandle) -> Fut,
         Fut: Future + Drop,
+        requires { (h : _) → F-FnOnce.pre make h }
     {
         let fut = make(self.handle());
         self.executor.block_on(fut)
@@ -280,6 +282,7 @@ impl Runtime {
     where
         F: FnOnce(Handle) -> Fut,
         Fut: Future + Drop,
+        requires { (h : _) → F-FnOnce.pre make h }
     {
         let fut = make(self.handle());
         self.executor.block_on(fut)

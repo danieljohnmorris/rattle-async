@@ -26,7 +26,7 @@ impl TimerQueue {
 
     pub(crate) fn insert(&mut self, deadline_ms: u64, waker: Waker) -> u64 {
         let token = self.next_token;
-        self.next_token += 1;
+        self.next_token = self.next_token.wrapping_add(1);
         self.timers.push(TimerEntry { token, deadline_ms, waker });
         token
     }

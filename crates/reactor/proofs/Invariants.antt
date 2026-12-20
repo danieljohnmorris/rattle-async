@@ -1,0 +1,17 @@
+-- Copyright 2026 Daniel Morris
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌, ◌<◌, ◌≤◌, ◌*◌, length
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rattle_async_reactor.crate.given use poll-build_poll_batch-given
+from Rattle.rattle_async_reactor.specs use AreUnanswered
+
+abbrev pub poll-build_poll_batch {𝓁} : poll-build_poll_batch-given {𝓁, _}
+poll-build_poll_batch = record {
+  loop-j = λ now.
+      (0 < length now.poll_fds.old)
+      × (length now.poll_fds.old ≤ 1073741823)
+      × (length now.poll_buf.old ≡ length now.poll_fds.old * 8)
+      × AreUnanswered now.poll_buf.old;
+}

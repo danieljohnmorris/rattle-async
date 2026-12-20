@@ -118,16 +118,15 @@ pub enum EitherOut<A, B> {
 
 /// Concurrently drives two futures to completion and returns `(A::Output, B::Output)`.
 #[derive(Drop)]
-pub struct Join<A: Future + Drop, B: Future + Drop>
-where
-    A::Output: Drop,
-    B::Output: Drop,
-{
-    pin first: Stage<A, A::Output>,
-    pin second: Stage<B, B::Output>,
+pub struct Join<A, B, OA, OB> {
+    pin first: Stage<A, OA>,
+    pin second: Stage<B, OB>,
 }
 
-pub fn join<A: Future + Drop, B: Future + Drop>(first: A, second: B) -> Join<A, B>
+pub fn join<A: Future + Drop, B: Future + Drop>(
+    first: A,
+    second: B,
+) -> Join<A, B, A::Output, B::Output>
 where
     A::Output: Drop,
     B::Output: Drop,
@@ -138,7 +137,7 @@ where
     }
 }
 
-impl<A: Future + Drop, B: Future + Drop> Future for Join<A, B>
+impl<A: Future + Drop, B: Future + Drop> Future for Join<A, B, A::Output, B::Output>
 where
     A::Output: Drop,
     B::Output: Drop,

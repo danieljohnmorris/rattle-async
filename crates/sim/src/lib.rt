@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rattle_async_executor::local::{AbortHandle, JoinHandle};
-use rattle_async_executor::waker::{ReadyQueue, TaskWake, TaskWaker, next_waker_id};
+use rattle_async_executor::waker::{ReadyQueue, TaskWake, TaskWaker};
 use rattle_async_sync::oneshot;
 
 #[derive(Drop)]
@@ -62,12 +62,13 @@ impl SimInner {
 
     #[partial]
     fn alloc_task(&mut self, future: LocalBoxFuture) -> Arc<TaskWake> {
-        let id = if let Some(reused) = self.free_ids.pop() {
-            reused
-        } else {
-            let next = self.slots.len();
-            self.slots.push(None);
-            next
+        let id = match self.free_ids.pop() {
+            Some(reused) if reused < self.slots.len() => reused,
+            _ => {
+                let next = self.slots.len();
+                self.slots.push(None);
+                next
+            }
         };
         let wake = TaskWake::new(id, STATE_SCHEDULED, self.ready.clone());
         self.slots[id] = Some(SimSlot {
@@ -115,6 +116,7 @@ pub struct SimSleep {
 }
 
 impl Drop for SimSleep {
+    #[partial]
     fn drop(&mut self) {
         if self.token != 0 {
             let mut inner = self.sim.borrow_mut();
@@ -152,7 +154,7 @@ impl Future for SimSleep {
                 i += 1;
             }
         }
-        inner.next_timer_token += 1;
+        inner.next_timer_token = inner.next_timer_token.wrapping_add(1);
         let tok = inner.next_timer_token;
         self.token = tok;
         inner.timers.push(SimTimerEntry {
@@ -166,10 +168,11 @@ impl Future for SimSleep {
     fn finish(pin self) {}
 }
 
-/// Virtual-clock timeout combinator using zero-`unsafe` `rattle_async_core::combinators::Race`.
+/// Virtual-clock timeout combinator using native zero-`unsafe` `pin` fields.
 #[derive(Drop)]
-pub struct SimTimeout<F: Future + Drop> {
-    pin inner: Race<F, SimSleep>,
+pub struct SimTimeout<F> {
+    pin future: F,
+    pin sleep: SimSleep,
 }
 
 impl<F: Future + Drop> Future for SimTimeout<F> {
@@ -177,11 +180,13 @@ impl<F: Future + Drop> Future for SimTimeout<F> {
 
     #[partial]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Result<F::Output, SimElapsed>> {
-        match Race::poll(&pin mut self.inner, context) {
-            Poll::Ready(EitherOut::First(val)) => Poll::Ready(Ok(val)),
-            Poll::Ready(EitherOut::Second(())) => Poll::Ready(Err(SimElapsed)),
-            Poll::Pending => Poll::Pending,
+        if let Poll::Ready(val) = F::poll(&pin mut self.future, context) {
+            return Poll::Ready(Ok(val));
         }
+        if let Poll::Ready(()) = SimSleep::poll(&pin mut self.sleep, context) {
+            return Poll::Ready(Err(SimElapsed));
+        }
+        Poll::Pending
     }
 
     fn finish(pin self) {}
@@ -229,7 +234,8 @@ impl SimHandle {
 
     pub fn timeout_ms<F: Future + Drop>(&self, duration_ms: u64, future: F) -> SimTimeout<F> {
         SimTimeout {
-            inner: race(future, self.sleep_ms(duration_ms)),
+            future,
+            sleep: self.sleep_ms(duration_ms),
         }
     }
 }
@@ -249,7 +255,7 @@ impl TimerDriver for SimHandle {
     #[partial]
     fn register_timer(&self, deadline_ms: u64, waker: Waker) -> u64 {
         let mut inner = self.inner.borrow_mut();
-        inner.next_timer_token += 1;
+        inner.next_timer_token = inner.next_timer_token.wrapping_add(1);
         let token = inner.next_timer_token;
         inner.timers.push(SimTimerEntry {
             token,
@@ -259,6 +265,7 @@ impl TimerDriver for SimHandle {
         token
     }
 
+    #[partial]
     fn cancel_timer(&self, token: u64) {
         let mut inner = self.inner.borrow_mut();
         let mut i: usize = 0;
@@ -314,10 +321,13 @@ impl SimRuntime {
     where
         F: FnOnce(SimHandle) -> Fut,
         Fut: Future + Drop,
+        requires { (h : _) → F-FnOnce.pre make h }
+        panics_only_if { ⊤ }
     {
         let mut future = make(self.handle());
+        let root_id = self.handle.inner.borrow().ready.alloc_id();
         let root_flag = Arc::new(SimRootFlag {
-            id: next_waker_id(),
+            id: root_id,
             ready: AtomicBool::new(true),
         });
         let root_waker = Waker::new(SimRootWaker(root_flag.clone()));
@@ -335,7 +345,8 @@ impl SimRuntime {
 
             // Poll root whenever woken (or on first step).
             if root_flag.ready.swap(false, Ordering::AcqRel) {
-                self.handle.inner.borrow_mut().poll_steps += 1;
+                let ps = self.handle.inner.borrow().poll_steps.wrapping_add(1);
+                self.handle.inner.borrow_mut().poll_steps = ps;
                 if let Poll::Ready(out) = Fut::poll(&pin mut future, &mut root_cx) {
                     return out;
                 }
@@ -347,7 +358,7 @@ impl SimRuntime {
             }
 
             if !runnable.is_empty() {
-                let pick = (self.handle.inner.borrow_mut().next_rand() as usize) % runnable.len();
+                let pick = ((self.handle.inner.borrow_mut().next_rand() & 0x3fff_ffff) as usize) % runnable.len();
                 let id = runnable.swap_remove(pick);
                 let slot_opt = {
                     let mut inner = self.handle.inner.borrow_mut();
@@ -362,7 +373,8 @@ impl SimRuntime {
                         drop(slot);
                         self.handle.inner.borrow_mut().free_ids.push(id);
                     } else if slot.wake.try_begin_poll() {
-                        self.handle.inner.borrow_mut().poll_steps += 1;
+                        let ps = self.handle.inner.borrow().poll_steps.wrapping_add(1);
+                        self.handle.inner.borrow_mut().poll_steps = ps;
                         let waker = Waker::new(TaskWaker(slot.wake.clone()));
                         let mut cx = Context::from_waker(&waker);
                         match slot.future.as_mut().poll(&mut cx) {
@@ -377,12 +389,18 @@ impl SimRuntime {
                                     self.handle.inner.borrow_mut().free_ids.push(id);
                                 } else {
                                     slot.wake.finish_poll_pending();
-                                    self.handle.inner.borrow_mut().slots[id] = Some(slot);
+                                    let mut inner = self.handle.inner.borrow_mut();
+                                    if id < inner.slots.len() {
+                                        inner.slots[id] = Some(slot);
+                                    }
                                 }
                             }
                         }
                     } else {
-                        self.handle.inner.borrow_mut().slots[id] = Some(slot);
+                        let mut inner = self.handle.inner.borrow_mut();
+                        if id < inner.slots.len() {
+                            inner.slots[id] = Some(slot);
+                        }
                     }
                 }
                 continue;

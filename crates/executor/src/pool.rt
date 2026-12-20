@@ -11,20 +11,17 @@
 //!   - Built-in `spawn_blocking` for offloading blocking/CPU-bound closures onto OS threads.
 
 use core::future::Future;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use core::task::{Context, Poll, Task, Waker};
-use rattle_async_core::lifecycle::{
-    STATE_CANCELLED, STATE_IDLE, STATE_SCHEDULED, on_begin_poll, on_cancel, on_poll_pending,
-    on_poll_ready, on_wake,
-};
+use rattle_async_core::lifecycle::{STATE_CANCELLED, STATE_IDLE, STATE_SCHEDULED};
 use rattle_async_core::traits::{BoxFuture, Spawner};
 use rattle_async_sync::{OneshotReceiver, RecvError, oneshot};
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Leveled, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use crate::local::JoinError;
-use crate::waker::{ReadyQueue, SignalWake, SignalWaker, cas_lifecycle, next_waker_id};
+use crate::waker::{LifecycleOp, ReadyQueue, SignalWake, SignalWaker, cas_lifecycle};
 
 #[derive(Drop)]
 struct PoolQueueInner {
@@ -34,19 +31,25 @@ struct PoolQueueInner {
 
 #[derive(Drop)]
 struct PoolQueue {
-    inner: Mutex<PoolQueueInner, Leveled>,
+    inner: Mutex<PoolQueueInner>,
     notify: Condvar,
+    next_id: AtomicUsize,
 }
 
 impl PoolQueue {
     fn new() -> Arc<PoolQueue> {
         Arc::new(PoolQueue {
-            inner: Mutex::with_level(PoolQueueInner {
+            inner: Mutex::new(PoolQueueInner {
                 tasks: VecDeque::new(),
                 closed: false,
             }),
             notify: Condvar::new(),
+            next_id: AtomicUsize::new(1),
         })
+    }
+
+    fn alloc_id(&self) -> usize {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
     #[partial]
@@ -102,7 +105,7 @@ struct PoolWaker(Arc<PoolTask>);
 impl PoolTask {
     #[partial]
     fn schedule(self: &Arc<PoolTask>) {
-        let (changed, _, flag) = cas_lifecycle(&self.state, on_wake);
+        let (changed, _, flag) = cas_lifecycle(&self.state, LifecycleOp::Wake);
         if changed && flag == 1 {
             self.queue.push(self.clone());
         }
@@ -111,7 +114,7 @@ impl PoolTask {
     #[partial]
     fn abort(self: &Arc<PoolTask>) {
         self.aborted.store(true, Ordering::Release);
-        let (changed, prev, flag) = cas_lifecycle(&self.state, on_cancel);
+        let (changed, prev, flag) = cas_lifecycle(&self.state, LifecycleOp::Cancel);
         if changed && prev != STATE_CANCELLED && (prev == STATE_IDLE || flag == 1) {
             self.queue.push(self.clone());
         }
@@ -126,7 +129,7 @@ impl PoolTask {
             drop(dropped);
             return;
         }
-        let (claimed, _, flag) = cas_lifecycle(&self.state, on_begin_poll);
+        let (claimed, _, flag) = cas_lifecycle(&self.state, LifecycleOp::BeginPoll);
         if !claimed || flag == 0 {
             return;
         }
@@ -148,7 +151,7 @@ impl PoolTask {
         match fut.as_mut().poll(&mut cx) {
             Poll::Ready(()) => {
                 drop(fut);
-                let _ = cas_lifecycle(&self.state, on_poll_ready);
+                let _ = cas_lifecycle(&self.state, LifecycleOp::PollReady);
             }
             Poll::Pending => {
                 if self.aborted.load(Ordering::Acquire) {
@@ -158,7 +161,7 @@ impl PoolTask {
                 let mut slot = self.future.lock();
                 *slot = Some(fut);
                 slot.unlock();
-                let (changed, _, reschedule) = cas_lifecycle(&self.state, on_poll_pending);
+                let (changed, _, reschedule) = cas_lifecycle(&self.state, LifecycleOp::PollPending);
                 if changed && reschedule == 1 {
                     self.queue.push(self.clone());
                 }
@@ -255,7 +258,7 @@ impl Handle {
             let _ = tx.send(val);
         });
         let task = Arc::new(PoolTask {
-            id: next_waker_id(),
+            id: self.queue.alloc_id(),
             state: AtomicU8::new(STATE_SCHEDULED),
             aborted: AtomicBool::new(false),
             future: Mutex::new(Some(wrapped)),
@@ -273,6 +276,7 @@ impl Handle {
     where
         F: FnOnce() -> T + Send + Drop + 'static,
         T: Send + Drop + 'static,
+        requires { F-FnOnce.pre work tt }
     {
         let (tx, rx) = oneshot::<T>();
         thread::spawn_detached(move || {
@@ -287,7 +291,7 @@ impl Spawner for Handle {
     #[partial]
     fn spawn_boxed(&self, task: BoxFuture) {
         let node = Arc::new(PoolTask {
-            id: next_waker_id(),
+            id: self.queue.alloc_id(),
             state: AtomicU8::new(STATE_SCHEDULED),
             aborted: AtomicBool::new(false),
             future: Mutex::new(Some(task)),
@@ -352,6 +356,7 @@ impl MultiThreadRuntime {
     where
         F: FnOnce(Handle) -> Fut,
         Fut: Future + Drop,
+        requires { (h : _) → F-FnOnce.pre make h }
     {
         let fut = make(self.handle());
         self.block_on(fut)

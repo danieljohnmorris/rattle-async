@@ -101,6 +101,7 @@ impl<'a> Future for AcceptFuture<'a> {
         }
     }
 
+    #[unconfined]
     fn finish(pin self) {}
 }
 
@@ -293,5 +294,6 @@ impl Future for ConnectFuture {
         }
     }
 
+    #[unconfined]
     fn finish(pin self) {}
 }

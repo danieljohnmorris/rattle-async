@@ -10,7 +10,7 @@ use core::task::Waker;
 use rattle_async_core::traits::Interest;
 use std::io;
 use std::os::linux;
-use std::sync::{Leveled, Mutex};
+use std::sync::Mutex;
 
 use crate::clock::monotonic_now_ms;
 use crate::timers::TimerQueue;
@@ -39,7 +39,7 @@ struct PollState {
 pub struct PollReactor {
     wake_r: u32,
     wake_w: u32,
-    state: Mutex<PollState, Leveled>,
+    state: Mutex<PollState>,
 }
 
 impl PollReactor {
@@ -55,7 +55,7 @@ impl PollReactor {
         Ok(PollReactor {
             wake_r,
             wake_w,
-            state: Mutex::with_level(PollState {
+            state: Mutex::new(PollState {
                 entries: Vec::new(),
                 timers: TimerQueue::new(),
                 wake_pending: false,
@@ -154,19 +154,7 @@ impl PollReactor {
             let mut guard = self.state.lock();
             timeout_ms = guard.timers.collect_due(now, max_wait_ms, &mut due_wakers);
             if due_wakers.is_empty() {
-                push_pollfd(&mut poll_buf, self.wake_r, POLLIN);
-                poll_fds.push(self.wake_r);
-                let mut j: usize = 0;
-                while j < guard.entries.len() {
-                    let mut ev: i16 = 0;
-                    if guard.entries[j].read_waker.is_some() { ev |= POLLIN; }
-                    if guard.entries[j].write_waker.is_some() { ev |= POLLOUT; }
-                    if ev != 0 {
-                        push_pollfd(&mut poll_buf, guard.entries[j].fd, ev);
-                        poll_fds.push(guard.entries[j].fd);
-                    }
-                    j += 1;
-                }
+                build_poll_batch(self.wake_r, &guard.entries, &mut poll_fds, &mut poll_buf);
             }
             guard.unlock();
         }
@@ -175,7 +163,8 @@ impl PollReactor {
             return;
         }
 
-        let rc = linux::poll(&mut poll_buf, poll_fds.len() as u32, timeout_ms);
+        let nfds = poll_fds.len() as u32;
+        let rc = linux::poll(&mut poll_buf, nfds, timeout_ms);
         let mut ready_wakers: Vec<Waker> = Vec::new();
         if rc > 0 {
             if (read_revents(&poll_buf, 0) & POLLIN) != 0 {
@@ -229,14 +218,54 @@ impl Drop for PollReactor {
     }
 }
 
-fn push_pollfd(buf: &mut Vec<u8>, fd: u32, events: i16) {
+fn build_poll_batch(
+    wake_r: u32,
+    entries: &[PollEntry],
+    poll_fds: &mut Vec<u32>,
+    poll_buf: &mut Vec<u8>,
+)
+    requires empty_fds { length poll_fds.old ≡ 0 }
+    requires empty_buf { length poll_buf.old ≡ 0 }
+    ensures non_empty { 0 < length poll_fds.new }
+    ensures bounded { length poll_fds.new ≤ 1073741823 }
+    ensures aligned { length poll_buf.new ≡ length poll_fds.new * 8 }
+    ensures unanswered { specs.AreUnanswered poll_buf.new }
+{
+    push_pollfd(poll_buf, wake_r, POLLIN);
+    poll_fds.push(wake_r);
+    let mut j: usize = 0;
+    while j < entries.len() {
+        if poll_fds.len() < 1073741823 {
+            let mut ev: i16 = 0;
+            if entries[j].read_waker.is_some() { ev |= POLLIN; }
+            if entries[j].write_waker.is_some() { ev |= POLLOUT; }
+            if ev != 0 {
+                push_pollfd(poll_buf, entries[j].fd, ev);
+                poll_fds.push(entries[j].fd);
+            }
+        }
+        j += 1;
+    }
+}
+
+fn push_pollfd(buf: &mut Vec<u8>, fd: u32, events: i16)
+    requires unanswered { specs.AreUnanswered buf.old }
+    ensures unanswered { specs.AreUnanswered buf.new }
+    ensures grown { length buf.new ≡ length buf.old + 8 }
+{
     let f = fd.to_le_bytes();
     let e = events.to_le_bytes();
-    buf.push(f[0]); buf.push(f[1]); buf.push(f[2]); buf.push(f[3]);
-    buf.push(e[0]); buf.push(e[1]); buf.push(0); buf.push(0);
+    let entry = [f[0], f[1], f[2], f[3], e[0], e[1], 0u8, 0u8];
+    buf.extend_from_slice(&entry);
 }
 
 fn read_revents(buf: &[u8], idx: usize) -> i16 {
+    if idx > (usize::MAX - 8) / 8 {
+        return 0;
+    }
     let b = idx * 8 + 6;
+    if b + 1 >= buf.len() {
+        return 0;
+    }
     i16::from_le_bytes([buf[b], buf[b + 1]])
 }

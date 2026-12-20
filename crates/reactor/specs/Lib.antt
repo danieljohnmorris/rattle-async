@@ -1,0 +1,15 @@
+-- Copyright 2026 Daniel Morris
+-- SPDX-License-Identifier: Apache-2.0
+
+pub from RattleSpecs.SystemCalls use AreUnanswered, no_entries, next_entry
+from Prim.Native.Nat use ℕ
+from std.List use List, ◌++◌, [], ◌∷◌
+
+pub are_unanswered_append : {xs ys : List ℕ} → AreUnanswered xs → AreUnanswered ys → AreUnanswered (xs ++ ys)
+are_unanswered_append no_entries hy = hy
+are_unanswered_append (next_entry hx) hy = next_entry (are_unanswered_append hx hy)
+
+pub are_unanswered_push : {xs : List ℕ} {a b c d e f : ℕ}
+    → AreUnanswered xs
+    → AreUnanswered (xs ++ [ a, b, c, d, e, f, 0, 0 ])
+are_unanswered_push hx = are_unanswered_append hx (next_entry no_entries)

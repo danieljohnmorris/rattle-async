@@ -57,13 +57,12 @@ impl OwnedRead for OwnedMemIo {
         let Some(mut owned) = buf.take() else {
             return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
         };
+        if self.read_pos >= self.read_src.len() {
+            return Poll::Ready((Ok(0), owned));
+        }
         let rem = self.read_src.len() - self.read_pos;
         let n = if rem < owned.data.len() { rem } else { owned.data.len() };
-        let mut i: usize = 0;
-        while i < n {
-            owned.data[i] = self.read_src[self.read_pos + i];
-            i += 1;
-        }
+        owned.data[..n].copy_from_slice(&self.read_src[self.read_pos..self.read_pos + n]);
         self.read_pos += n;
         Poll::Ready((Ok(n), owned))
     }
@@ -74,12 +73,8 @@ impl OwnedWrite for OwnedMemIo {
         let Some(owned) = buf.take() else {
             return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
         };
-        let mut i: usize = 0;
-        while i < owned.data.len() {
-            self.written.push(owned.data[i]);
-            i += 1;
-        }
         let n = owned.data.len();
+        self.written.extend_from_slice(owned.data.as_slice());
         Poll::Ready((Ok(n), owned))
     }
 }

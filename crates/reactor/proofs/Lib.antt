@@ -1,0 +1,7 @@
+-- Copyright 2026 Daniel Morris
+-- SPDX-License-Identifier: Apache-2.0
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.rattle_async_reactor.specs use are_unanswered_push, no_entries
+
+pub ruleset default_tactic = (auto, are_unanswered_push, no_entries)

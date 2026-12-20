@@ -134,9 +134,13 @@ pub fn write<'a, 'b, W: AsyncWrite>(
 pub async fn write_all<W: AsyncWrite>(writer: &pin mut W, bytes: &[u8]) -> io::Result<()> {
     let mut offset: usize = 0;
     while offset < bytes.len() {
+        let rem = bytes.len() - offset;
         let written = write(&pin mut *writer, &bytes[offset..]).await?;
         if written == 0 {
             return Err(io::Error::from(io::ErrorKind::WriteZero));
+        }
+        if written > rem {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
         offset += written;
     }
@@ -148,9 +152,13 @@ pub async fn write_all<W: AsyncWrite>(writer: &pin mut W, bytes: &[u8]) -> io::R
 pub async fn read_exact<R: AsyncRead>(reader: &pin mut R, buffer: &mut [u8]) -> io::Result<()> {
     let mut offset: usize = 0;
     while offset < buffer.len() {
+        let rem = buffer.len() - offset;
         let count = read(&pin mut *reader, &mut buffer[offset..]).await?;
         if count == 0 {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        if count > rem {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
         offset += count;
     }
@@ -200,13 +208,12 @@ impl<'a> AsyncRead for SliceReader<'a> {
         _context: &mut Context<'_>,
         buffer: &mut [u8],
     ) -> Poll<io::Result<usize>> {
+        if self.offset >= self.bytes.len() {
+            return Poll::Ready(Ok(0));
+        }
         let remaining = self.bytes.len() - self.offset;
         let to_copy = if remaining < buffer.len() { remaining } else { buffer.len() };
-        let mut i: usize = 0;
-        while i < to_copy {
-            buffer[i] = self.bytes[self.offset + i];
-            i += 1;
-        }
+        buffer[..to_copy].copy_from_slice(&self.bytes[self.offset..self.offset + to_copy]);
         self.offset += to_copy;
         Poll::Ready(Ok(to_copy))
     }
@@ -230,11 +237,7 @@ impl AsyncWrite for VecWriter {
         _context: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let mut i: usize = 0;
-        while i < bytes.len() {
-            self.data.push(bytes[i]);
-            i += 1;
-        }
+        self.data.extend_from_slice(bytes);
         Poll::Ready(Ok(bytes.len()))
     }
 

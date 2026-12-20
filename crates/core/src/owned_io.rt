@@ -16,22 +16,14 @@ pub struct OwnedBuf {
 
 impl OwnedBuf {
     pub fn zeroed(len: usize) -> OwnedBuf {
-        let mut data = Vec::with_capacity(len);
-        let mut i: usize = 0;
-        while i < len {
-            data.push(0);
-            i += 1;
-        }
+        let mut data = Vec::new();
+        data.resize(len, 0);
         OwnedBuf { data }
     }
 
     pub fn from_slice(bytes: &[u8]) -> OwnedBuf {
-        let mut data = Vec::with_capacity(bytes.len());
-        let mut i: usize = 0;
-        while i < bytes.len() {
-            data.push(bytes[i]);
-            i += 1;
-        }
+        let mut data = Vec::new();
+        data.extend_from_slice(bytes);
         OwnedBuf { data }
     }
 

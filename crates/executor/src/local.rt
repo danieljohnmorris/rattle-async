@@ -105,12 +105,13 @@ struct LocalScheduler {
 impl LocalScheduler {
     #[partial]
     fn alloc_task(&mut self, future: LocalBoxFuture) -> Arc<TaskWake> {
-        let id = if let Some(reused) = self.free_ids.pop() {
-            reused
-        } else {
-            let next = self.slots.len();
-            self.slots.push(None);
-            next
+        let id = match self.free_ids.pop() {
+            Some(reused) if reused < self.slots.len() => reused,
+            _ => {
+                let next = self.slots.len();
+                self.slots.push(None);
+                next
+            }
         };
         let wake = TaskWake::new(id, STATE_SCHEDULED, self.ready.clone());
         self.slots[id] = Some(LocalSlot {
@@ -210,7 +211,10 @@ impl CurrentThreadRuntime {
                 continue;
             }
             if !slot.wake.try_begin_poll() {
-                self.handle.sched.borrow_mut().slots[id] = Some(slot);
+                let mut s = self.handle.sched.borrow_mut();
+                if id < s.slots.len() {
+                    s.slots[id] = Some(slot);
+                }
                 continue;
             }
 
@@ -229,7 +233,10 @@ impl CurrentThreadRuntime {
                         self.handle.sched.borrow_mut().free_ids.push(id);
                     } else {
                         slot.wake.finish_poll_pending();
-                        self.handle.sched.borrow_mut().slots[id] = Some(slot);
+                        let mut s = self.handle.sched.borrow_mut();
+                        if id < s.slots.len() {
+                            s.slots[id] = Some(slot);
+                        }
                     }
                 }
             }
@@ -264,6 +271,7 @@ impl CurrentThreadRuntime {
     where
         F: FnOnce(LocalHandle) -> Fut,
         Fut: Future + Drop,
+        requires { (h : _) → F-FnOnce.pre make h }
     {
         let fut = make(self.handle());
         self.block_on(fut)
@@ -275,6 +283,7 @@ impl CurrentThreadRuntime {
     where
         F: Future + Drop,
         P: FnMut() + Drop,
+        requires { (p : P) → P-FnMut.pre p tt }
     {
         let signal = SignalWake::new(self.handle.ready.clone());
         let root_waker = Waker::new(SignalWaker(signal.clone()));
@@ -300,6 +309,7 @@ impl CurrentThreadRuntime {
 pub fn run_on_threads<F>(threads: usize, start: F)
 where
     F: Fn(usize, LocalHandle) + Send + Sync + Drop + 'static,
+    requires { (i : ℕ) → (h : _) → F-Fn.pre start (i, h) }
 {
     let count = if threads == 0 { 1 } else { threads };
     let shared_fn = Arc::new(start);

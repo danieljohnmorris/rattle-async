@@ -9,29 +9,37 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use core::task::{Task, Waker};
 use rattle_async_core::lifecycle::{
-    STATE_CANCELLED, STATE_IDLE, Transition, on_begin_poll, on_cancel, on_poll_pending,
-    on_poll_ready, on_wake,
+    STATE_CANCELLED, STATE_IDLE, on_begin_poll, on_cancel, on_poll_pending, on_poll_ready, on_wake,
 };
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Leveled, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
-static NEXT_WAKER_ID: AtomicUsize = AtomicUsize::new(1);
-
-/// Allocate a process-unique non-zero waker ID for exact `Waker::will_wake()`.
-pub fn next_waker_id() -> usize {
-    NEXT_WAKER_ID.fetch_add(1, Ordering::Relaxed)
+/// Lifecycle transition operation selector (avoids uncontracted `fn` pointer coercion).
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum LifecycleOp {
+    Wake,
+    BeginPoll,
+    PollPending,
+    PollReady,
+    Cancel,
 }
 
 /// Apply a proved `rattle_async_core::lifecycle` transition atomically via CAS.
 /// Returns `(changed, previous_state, flag)`.
 #[partial]
-pub fn cas_lifecycle(state: &AtomicU8, step: fn(u8) -> Transition) -> (bool, u8, u8) {
+pub fn cas_lifecycle(state: &AtomicU8, op: LifecycleOp) -> (bool, u8, u8) {
     loop {
         let cur = state.load(Ordering::Acquire);
         if cur > 5 {
             return (false, cur, 0);
         }
-        let tr = step(cur);
+        let tr = match op {
+            LifecycleOp::Wake => on_wake(cur),
+            LifecycleOp::BeginPoll => on_begin_poll(cur),
+            LifecycleOp::PollPending => on_poll_pending(cur),
+            LifecycleOp::PollReady => on_poll_ready(cur),
+            LifecycleOp::Cancel => on_cancel(cur),
+        };
         if tr.next == cur {
             return (false, cur, tr.flag);
         }
@@ -53,19 +61,25 @@ pub struct ReadyInner {
 
 #[derive(Drop)]
 pub struct ReadyQueue {
-    pub inner: Mutex<ReadyInner, Leveled>,
+    pub inner: Mutex<ReadyInner>,
     pub notify: Condvar,
+    pub next_id: AtomicUsize,
 }
 
 impl ReadyQueue {
     pub fn new() -> Arc<ReadyQueue> {
         Arc::new(ReadyQueue {
-            inner: Mutex::with_level(ReadyInner {
+            inner: Mutex::new(ReadyInner {
                 ids: VecDeque::new(),
                 closed: false,
             }),
             notify: Condvar::new(),
+            next_id: AtomicUsize::new(1),
         })
+    }
+
+    pub fn alloc_id(&self) -> usize {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
     #[partial]
@@ -144,7 +158,7 @@ impl TaskWake {
 
     #[partial]
     pub fn wake_task(&self) {
-        let (changed, _, flag) = cas_lifecycle(&self.state, on_wake);
+        let (changed, _, flag) = cas_lifecycle(&self.state, LifecycleOp::Wake);
         if changed && flag == 1 {
             self.ready.push(self.id);
         }
@@ -152,13 +166,13 @@ impl TaskWake {
 
     #[partial]
     pub fn try_begin_poll(&self) -> bool {
-        let (changed, _, flag) = cas_lifecycle(&self.state, on_begin_poll);
+        let (changed, _, flag) = cas_lifecycle(&self.state, LifecycleOp::BeginPoll);
         changed && flag == 1
     }
 
     #[partial]
     pub fn finish_poll_pending(&self) {
-        let (changed, _, flag) = cas_lifecycle(&self.state, on_poll_pending);
+        let (changed, _, flag) = cas_lifecycle(&self.state, LifecycleOp::PollPending);
         if changed && flag == 1 {
             self.ready.push(self.id);
         }
@@ -166,13 +180,13 @@ impl TaskWake {
 
     #[partial]
     pub fn finish_poll_ready(&self) {
-        let _ = cas_lifecycle(&self.state, on_poll_ready);
+        let _ = cas_lifecycle(&self.state, LifecycleOp::PollReady);
     }
 
     #[partial]
     pub fn abort(&self) {
         self.aborted.store(true, Ordering::Release);
-        let (changed, prev, flag) = cas_lifecycle(&self.state, on_cancel);
+        let (changed, prev, flag) = cas_lifecycle(&self.state, LifecycleOp::Cancel);
         if changed && prev != STATE_CANCELLED && (prev == STATE_IDLE || flag == 1) {
             self.ready.push(self.id);
         }
@@ -210,8 +224,9 @@ pub struct SignalWake {
 
 impl SignalWake {
     pub fn new(ready: Arc<ReadyQueue>) -> Arc<SignalWake> {
+        let id = ready.alloc_id();
         Arc::new(SignalWake {
-            id: next_waker_id(),
+            id,
             fired: AtomicBool::new(false),
             ready,
         })
