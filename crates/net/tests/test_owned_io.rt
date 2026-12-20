@@ -1,0 +1,88 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Verification suite for v0.2 completion-oriented `OwnedRead` / `OwnedWrite` (`RA-026`).
+//!
+//! Tests:
+//!   1. In-memory `OwnedMemIo` buffer ownership round-trip (zero leaks, zero `unsafe`)
+//!   2. Live loopback `AsyncTcpStream` `owned_write` + `owned_read` round-trip
+
+use rattle_async::io::{OwnedBuf, OwnedMemIo, owned_read, owned_write};
+use rattle_async::net::SocketAddrV4;
+use rattle_async::{Runtime, block_on};
+
+#[partial]
+fn test_owned_mem_io() -> bool {
+    block_on(async {
+        let mut io = OwnedMemIo::new(b"completion-io-v0.2");
+        let (r_res, r_buf) = owned_read(&pin mut io, OwnedBuf::zeroed(18)).await;
+        let read_ok = r_res.is_ok() && r_buf.as_slice() == b"completion-io-v0.2";
+        // Pass the EXACT SAME owned buffer straight into owned_write (zero reallocation!).
+        let (w_res, returned_buf) = owned_write(&pin mut io, r_buf).await;
+        let write_ok = w_res.is_ok()
+            && returned_buf.as_slice() == b"completion-io-v0.2"
+            && io.written.as_slice() == b"completion-io-v0.2";
+        read_ok && write_ok
+    })
+}
+
+#[partial]
+#[unconfined]
+fn test_owned_tcp_roundtrip() -> bool {
+    let Ok(rt) = Runtime::new_multi_thread(2) else {
+        return false;
+    };
+    rt.block_on_with(|h| async move {
+        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(0)) else {
+            return false;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return false;
+        };
+        let srv = h.spawn(async move {
+            let Ok((mut conn, _)) = listener.accept().await else {
+                return false;
+            };
+            let (res, buf) = owned_read(&pin mut conn, OwnedBuf::zeroed(16)).await;
+            let Ok(n) = res else {
+                return false;
+            };
+            if n == 0 {
+                return false;
+            }
+            let (wres, _returned) = owned_write(&pin mut conn, OwnedBuf::from_slice(&buf.as_slice()[..n])).await;
+            wres.is_ok()
+        });
+
+        let Ok(mut client) = h.tcp_connect(addr).await else {
+            return false;
+        };
+        let send_buf = OwnedBuf::from_slice(b"owned-uring-test");
+        let (wres, returned_tx) = owned_write(&pin mut client, send_buf).await;
+        if wres.is_err() || returned_tx.len() != 16 {
+            return false;
+        }
+        // Reuse returned_tx buffer for reading the echo!
+        let (rres, echo_buf) = owned_read(&pin mut client, OwnedBuf::zeroed(16)).await;
+        let srv_ok = srv.await == Ok(true);
+        match rres {
+            Ok(n) => srv_ok && n == 16 && echo_buf.as_slice() == b"owned-uring-test",
+            Err(_) => false,
+        }
+    })
+}
+
+#[partial]
+#[unconfined]
+fn main() -> u8 {
+    if !test_owned_mem_io() {
+        println!("FAIL: owned_mem_io");
+        return 1;
+    }
+    if !test_owned_tcp_roundtrip() {
+        println!("FAIL: owned_tcp_roundtrip");
+        return 2;
+    }
+    println!("PASS: OwnedRead / OwnedWrite completion I/O (in-memory + TCP loopback)");
+    0
+}

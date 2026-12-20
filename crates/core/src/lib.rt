@@ -7,6 +7,7 @@
 
 pub mod combinators;
 pub mod lifecycle;
+pub mod owned_io;
 pub mod ring;
 pub mod traits;
 pub mod wheel;
@@ -15,6 +16,10 @@ pub use combinators::{Either, EitherOut, Fuse, Join, Race, Stage, YieldNow, fuse
 pub use lifecycle::{
     STATE_CANCELLED, STATE_COMPLETED, STATE_IDLE, STATE_NOTIFIED, STATE_POLLING, STATE_SCHEDULED,
     Transition, on_begin_poll, on_cancel, on_poll_pending, on_poll_ready, on_wake,
+};
+pub use owned_io::{
+    BufResult, OwnedBuf, OwnedRead, OwnedReadFuture, OwnedWrite, OwnedWriteFuture, owned_read,
+    owned_write,
 };
 pub use ring::{MAX_RING_CAP, RingPop, RingPush, RingState, ring_available, ring_new, ring_pop, ring_push};
 pub use traits::{

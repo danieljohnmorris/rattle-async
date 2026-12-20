@@ -1,0 +1,90 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Completion-based owned-buffer async I/O traits (`OwnedBuf`, `OwnedRead`, `OwnedWrite`).
+
+use core::future::Future;
+use core::task::{Context, Poll};
+use std::io;
+
+pub type BufResult<T, B> = (io::Result<T>, B);
+
+#[derive(Drop)]
+pub struct OwnedBuf {
+    pub data: Vec<u8>,
+}
+
+impl OwnedBuf {
+    pub fn zeroed(len: usize) -> OwnedBuf {
+        let mut data = Vec::with_capacity(len);
+        let mut i: usize = 0;
+        while i < len {
+            data.push(0);
+            i += 1;
+        }
+        OwnedBuf { data }
+    }
+
+    pub fn from_slice(bytes: &[u8]) -> OwnedBuf {
+        let mut data = Vec::with_capacity(bytes.len());
+        let mut i: usize = 0;
+        while i < bytes.len() {
+            data.push(bytes[i]);
+            i += 1;
+        }
+        OwnedBuf { data }
+    }
+
+    pub fn len(&self) -> usize { self.data.len() }
+    pub fn as_slice(&self) -> &[u8] { self.data.as_slice() }
+}
+
+pub trait OwnedRead {
+    ghost owned_read_bounds: { ℕ → ℕ → Type 0 } = { λ _ _. ⊤ };
+    fn poll_read_owned(&pin mut self, context: &mut Context<'_>, buf: &mut Option<OwnedBuf>) -> Poll<BufResult<usize, OwnedBuf>>;
+}
+
+pub trait OwnedWrite {
+    ghost owned_write_bounds: { ℕ → ℕ → Type 0 } = { λ _ _. ⊤ };
+    fn poll_write_owned(&pin mut self, context: &mut Context<'_>, buf: &mut Option<OwnedBuf>) -> Poll<BufResult<usize, OwnedBuf>>;
+}
+
+pub struct OwnedReadFuture<'a, R> {
+    reader: &'a pin mut R,
+    buf: Option<OwnedBuf>,
+}
+
+impl<'a, R> Drop for OwnedReadFuture<'a, R> { fn drop(&mut self) {} }
+
+impl<'a, R: OwnedRead> Future for OwnedReadFuture<'a, R> {
+    type Output = BufResult<usize, OwnedBuf>;
+    #[partial]
+    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<BufResult<usize, OwnedBuf>> {
+        R::poll_read_owned(&pin mut *self.reader, context, &mut self.buf)
+    }
+    fn finish(pin self) {}
+}
+
+pub fn owned_read<'a, R: OwnedRead>(reader: &'a pin mut R, buf: OwnedBuf) -> OwnedReadFuture<'a, R> {
+    OwnedReadFuture { reader, buf: Some(buf) }
+}
+
+pub struct OwnedWriteFuture<'a, W> {
+    writer: &'a pin mut W,
+    buf: Option<OwnedBuf>,
+}
+
+impl<'a, W> Drop for OwnedWriteFuture<'a, W> { fn drop(&mut self) {} }
+
+impl<'a, W: OwnedWrite> Future for OwnedWriteFuture<'a, W> {
+    type Output = BufResult<usize, OwnedBuf>;
+    #[partial]
+    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<BufResult<usize, OwnedBuf>> {
+        W::poll_write_owned(&pin mut *self.writer, context, &mut self.buf)
+    }
+    fn finish(pin self) {}
+}
+
+pub fn owned_write<'a, W: OwnedWrite>(writer: &'a pin mut W, buf: OwnedBuf) -> OwnedWriteFuture<'a, W> {
+    OwnedWriteFuture { writer, buf: Some(buf) }
+}

@@ -52,46 +52,24 @@ pub const INTEREST_WRITE: Interest = Interest { bits: 2 };
 pub const INTEREST_BOTH: Interest = Interest { bits: 3 };
 
 impl Interest {
-    pub fn is_readable(self) -> bool {
-        (self.bits & 1) != 0
-    }
-
-    pub fn is_writable(self) -> bool {
-        (self.bits & 2) != 0
-    }
+    pub fn is_readable(self) -> bool { (self.bits & 1) != 0 }
+    pub fn is_writable(self) -> bool { (self.bits & 2) != 0 }
 }
 
-/// An asynchronous byte reader using borrowed buffers (readiness model).
 pub trait AsyncRead {
-    /// Contract predicate relating the buffer length and any `Ready(Ok(count))` result.
     ghost read_at_most: { ℕ → ℕ → Type 0 } = { λ _ _. ⊤ };
-
-    fn poll_read(
-        &pin mut self,
-        context: &mut Context<'_>,
-        buffer: &mut [u8],
-    ) -> Poll<io::Result<usize>>;
+    fn poll_read(&pin mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>>;
 }
 
-/// An asynchronous byte writer using borrowed buffers (readiness model).
 pub trait AsyncWrite {
     ghost write_at_most: { ℕ → ℕ → Type 0 } = { λ _ _. ⊤ };
-
-    fn poll_write(
-        &pin mut self,
-        context: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>>;
-
+    fn poll_write(&pin mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>>;
     fn poll_flush(&pin mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
-
     fn poll_shutdown(&pin mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
 }
 
-/// An asynchronous sequence of values (the async counterpart of `Iterator`).
 pub trait Stream {
     type Item;
-
     fn poll_next(&pin mut self, context: &mut Context<'_>) -> Poll<Option<Self::Item>>;
 }
 

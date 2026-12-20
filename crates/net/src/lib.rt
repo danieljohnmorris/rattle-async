@@ -3,11 +3,13 @@
 
 //! `rattle_async_net` — Cross-platform asynchronous TCP, UDP, and real-time timers.
 
+pub mod owned;
 pub mod sys;
 pub mod tcp;
 pub mod time;
 pub mod udp;
 
+pub use owned::OwnedMemIo;
 pub use sys::SocketAddrV4;
 pub use tcp::{AcceptFuture, AsyncTcpListener, AsyncTcpStream, ConnectFuture};
 pub use time::{Deadline, Elapsed, Sleep, Timeout, sleep_ms, sleep_until, timeout_ms};

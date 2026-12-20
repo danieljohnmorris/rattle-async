@@ -1,0 +1,85 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Completion-oriented `OwnedRead` / `OwnedWrite` adapters for `AsyncTcpStream` and in-memory I/O.
+
+use core::task::{Context, Poll};
+use rattle_async_core::owned_io::{BufResult, OwnedBuf, OwnedRead, OwnedWrite};
+use rattle_async_core::traits::{AsyncRead, AsyncWrite};
+use std::io;
+
+use crate::tcp::AsyncTcpStream;
+
+impl OwnedRead for AsyncTcpStream {
+    #[partial]
+    #[unconfined]
+    fn poll_read_owned(&pin mut self, cx: &mut Context<'_>, buf: &mut Option<OwnedBuf>) -> Poll<BufResult<usize, OwnedBuf>> {
+        let Some(mut owned) = buf.take() else {
+            return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
+        };
+        match AsyncTcpStream::poll_read(self, cx, owned.data.as_mut_slice()) {
+            Poll::Ready(res) => Poll::Ready((res, owned)),
+            Poll::Pending => { *buf = Some(owned); Poll::Pending }
+        }
+    }
+}
+
+impl OwnedWrite for AsyncTcpStream {
+    #[partial]
+    #[unconfined]
+    fn poll_write_owned(&pin mut self, cx: &mut Context<'_>, buf: &mut Option<OwnedBuf>) -> Poll<BufResult<usize, OwnedBuf>> {
+        let Some(owned) = buf.take() else {
+            return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
+        };
+        match AsyncTcpStream::poll_write(self, cx, owned.data.as_slice()) {
+            Poll::Ready(res) => Poll::Ready((res, owned)),
+            Poll::Pending => { *buf = Some(owned); Poll::Pending }
+        }
+    }
+}
+
+/// In-memory `OwnedRead` + `OwnedWrite` pipe for completion-I/O & `SimRuntime` tests.
+#[derive(Drop)]
+pub struct OwnedMemIo {
+    pub written: Vec<u8>,
+    pub read_src: Vec<u8>,
+    pub read_pos: usize,
+}
+
+impl OwnedMemIo {
+    pub fn new(src: &[u8]) -> OwnedMemIo {
+        OwnedMemIo { written: Vec::new(), read_src: OwnedBuf::from_slice(src).data, read_pos: 0 }
+    }
+}
+
+impl OwnedRead for OwnedMemIo {
+    fn poll_read_owned(&pin mut self, _cx: &mut Context<'_>, buf: &mut Option<OwnedBuf>) -> Poll<BufResult<usize, OwnedBuf>> {
+        let Some(mut owned) = buf.take() else {
+            return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
+        };
+        let rem = self.read_src.len() - self.read_pos;
+        let n = if rem < owned.data.len() { rem } else { owned.data.len() };
+        let mut i: usize = 0;
+        while i < n {
+            owned.data[i] = self.read_src[self.read_pos + i];
+            i += 1;
+        }
+        self.read_pos += n;
+        Poll::Ready((Ok(n), owned))
+    }
+}
+
+impl OwnedWrite for OwnedMemIo {
+    fn poll_write_owned(&pin mut self, _cx: &mut Context<'_>, buf: &mut Option<OwnedBuf>) -> Poll<BufResult<usize, OwnedBuf>> {
+        let Some(owned) = buf.take() else {
+            return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
+        };
+        let mut i: usize = 0;
+        while i < owned.data.len() {
+            self.written.push(owned.data[i]);
+            i += 1;
+        }
+        let n = owned.data.len();
+        Poll::Ready((Ok(n), owned))
+    }
+}
