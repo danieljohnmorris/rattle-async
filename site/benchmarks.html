@@ -1,92 +1,156 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<html lang="en" data-root="">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Benchmarks — rattle-async</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <title>Benchmarks | rattle-async</title>
+  <meta name="description" content="Measured dev and -O3 results on Apple Silicon and Linux 6.12 aarch64, with methodology caveats and commands to reproduce locally.">
+  <meta property="og:title" content="Benchmarks | rattle-async">
+  <meta property="og:description" content="Measured dev and -O3 results on Apple Silicon and Linux 6.12 aarch64, with methodology caveats and commands to reproduce locally.">
+  <meta property="og:image" content="https://danieljohnmorris.github.io/rattle-async/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="styles.css">
+  <script>
+    (function () {
+      try {
+        var q = window.location.search;
+        var saved = q.indexOf("theme=dark") !== -1 ? "dark" : (q.indexOf("theme=light") !== -1 ? "light" : localStorage.getItem("ra-theme"));
+        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+      } catch (e) {}
+    })();
+  </script>
 </head>
-<body>
+<body class="page-docs">
+  <a class="skip-link" href="#content">Skip to content</a>
   <header class="site-header">
-    <div class="header-inner">
-      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">0.7.0</span></a>
-      <nav class="nav-links" aria-label="Primary">
-        <a href="index.html">Overview</a>
-        <a href="tutorial.html">Tutorial</a>
-        <a href="from-tokio.html">From Tokio</a>
-        <a href="architecture.html">Architecture</a>
-        <a href="benchmarks.html" class="current">Benchmarks</a>
-        <span class="nav-sep" aria-hidden="true"></span>
-        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
-      </nav>
+  <div class="header-inner">
+    <a class="brand" href="index.html" aria-label="rattle-async home">
+      <img class="brand-logo logo-light" src="assets/logo.svg" alt="rattle-async" height="28">
+      <img class="brand-logo logo-dark" src="assets/logo-dark.svg" alt="rattle-async" height="28">
+    </a>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="tutorial/index.html">Tutorial</a><a href="topics/bridging.html">Topics</a><a href="api.html">API</a><a href="proofs.html">Proofs</a><a href="benchmarks.html" class="is-active">Benchmarks</a>
+    </nav>
+    <div class="header-actions">
+      <button type="button" class="search-trigger" id="search-trigger" aria-label="Search documentation and API">
+        <span>Search</span><span class="search-kbd">&#8984;K</span>
+      </button>
+      <a class="icon-link" href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a class="icon-link" href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">Menu</button>
     </div>
-  </header>
+  </div>
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="tutorial/index.html">Tutorial</a><a href="topics/bridging.html">Topics</a><a href="api.html">API</a><a href="proofs.html">Proofs</a><a href="benchmarks.html" class="is-active">Benchmarks</a>
+      <a href="architecture.html">Architecture</a>
+      <a href="from-tokio.html">Coming from Tokio</a>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+    </nav>
+  </div>
+</header>
+  <div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation sections"><div class="side-group"><div class="side-title">Tutorial</div><ul><li><a href="tutorial/index.html">Overview</a></li><li><a href="tutorial/setup.html">Setup</a></li><li><a href="tutorial/hello.html">Hello Mini-Redis</a></li><li><a href="tutorial/spawning.html">Spawning</a></li><li><a href="tutorial/shared-state.html">Shared State</a></li><li><a href="tutorial/channels.html">Channels</a></li><li><a href="tutorial/io.html">I/O</a></li><li><a href="tutorial/framing.html">Framing</a></li><li><a href="tutorial/async-in-depth.html">Async in Depth</a></li><li><a href="tutorial/select-and-streams.html">Select and Streams</a></li></ul></div><div class="side-group"><div class="side-title">Topics</div><ul><li><a href="topics/bridging.html">Bridging with Sync Code</a></li><li><a href="topics/shutdown.html">Graceful Shutdown</a></li><li><a href="topics/testing.html">Deterministic Testing</a></li><li><a href="topics/observability.html">Metrics and Task Dumps</a></li><li><a href="topics/glossary.html">Glossary</a></li></ul></div><div class="side-group"><div class="side-title">Reference</div><ul><li><a href="api.html">API Reference</a></li><li><a href="from-tokio.html">Coming from Tokio</a></li><li><a href="architecture.html">Architecture</a></li><li><a href="proofs.html">Formal Proofs</a></li><li><a href="benchmarks.html" class="is-current">Benchmarks</a></li></ul></div></aside>
+  <main id="content" class="docs-article">
+    <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-expanded="false">Chapters &amp; guides</button>
+    <article class="prose">
+      <h1>Benchmarks</h1>
+      <p class="lead">Measured dev and -O3 results on Apple Silicon and Linux 6.12 aarch64, with methodology caveats and commands to reproduce locally.</p>
+      
+<h2 id="methodology-and-caveats">Methodology and caveats</h2>
+<p>Microbenchmarks measure narrow paths and should be read alongside full workload profiling:</p>
+<ul>
+  <li>Loopback TCP and HTTP tests include kernel socket buffer copies in addition to scheduler and reactor overhead.</li>
+  <li><code>aarch64-linux</code> results run inside Docker Desktop (<code>linux/arm64</code>, Linux 6.12) on Apple Silicon, where virtualized vCPU scheduling affects multi-thread contention numbers.</li>
+  <li>We do not invent or extrapolate competitor figures for other Rattle runtimes that do not publish a comparable cross-platform <code>-O3</code> harness.</li>
+</ul>
 
-  <main class="container doc-page">
-    <h1>Benchmarks</h1>
-    <p>Measurements from <code>benches/async_bench/src/main.rt</code> built with <code>--o3</code> on an idle Apple Silicon host and inside a <code>linux/arm64</code> Linux 6.12 container (static-PIE, zero ARMv8.1 LSE instructions).</p>
+<h2 id="apple-silicon-arm64-macos">Apple Silicon (arm64-macos)</h2>
+<div class="table-scroll">
+  <table>
+    <thead><tr><th>Workload</th><th class="num">Dev build</th><th class="num">-O3 build</th></tr></thead>
+    <tbody>
+      <tr><td>MPSC 1T (50,000 messages, cap 64)</td><td class="num">3.57M msg/s (14 ms)</td><td class="num">16.67M msg/s (3 ms)</td></tr>
+      <tr><td>MPSC 4T work-stealing (40,000 messages)</td><td class="num">1.33M msg/s (30 ms)</td><td class="num">1.54M msg/s (26 ms)</td></tr>
+      <tr><td><code>SimRuntime</code> (500 actors, 1,000s virtual time)</td><td class="num">111,111x (9 ms)</td><td class="num">333,333x (3 ms)</td></tr>
+      <tr><td><code>SimCluster</code> (200 RPCs, 42 drops, 2,677 ms virtual)</td><td class="num">66.7k RPC/s (3 ms)</td><td class="num">200k RPC/s (&lt; 1 ms)</td></tr>
+      <tr><td>TCP echo 64 clients (512 KiB), inline <code>KqueueReactor</code></td><td class="num">50.0 MiB/s (10 ms)</td><td class="num">55.6 MiB/s (9 ms)</td></tr>
+      <tr><td>TCP echo 64 clients (512 KiB), <code>ThreadPerCore</code> + <code>Kqueue</code></td><td class="num">45.5 MiB/s (11 ms)</td><td class="num">55.6 MiB/s (9 ms)</td></tr>
+      <tr><td>HTTP/1.1 32 clients (128 reqs), inline <code>KqueueReactor</code></td><td class="num">18,285 req/s (7 ms)</td><td class="num">18,285 req/s (7 ms)</td></tr>
+      <tr><td>TCP echo 64 clients (512 KiB), inline <code>PollReactor</code></td><td class="num">41.7 MiB/s (12 ms)</td><td class="num">50.0 MiB/s (10 ms)</td></tr>
+    </tbody>
+  </table>
+</div>
 
-    <h2>Apple Silicon (<code>arm64-macos</code>, <code>-O3</code>)</h2>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr><th>Workload</th><th class="num">v0.4.0</th><th class="num">Inline + Vyukov</th><th class="num">Delta</th></tr>
-        </thead>
-        <tbody>
-          <tr><td>MPSC 1T (50,000 messages, cap 64)</td><td class="num">11.2M msg/s</td><td class="num"><strong>16.67M msg/s</strong> (3 ms)</td><td class="num">+48%</td></tr>
-          <tr><td>MPSC 4T work-stealing (40,000 messages)</td><td class="num">114k msg/s</td><td class="num"><strong>1.54M msg/s</strong> (26 ms)</td><td class="num">13.5x</td></tr>
-          <tr><td><code>SimRuntime</code> (500 actors, 1,000s virtual)</td><td class="num">250,000x</td><td class="num"><strong>333,333x</strong> (3 ms)</td><td class="num">1.33x</td></tr>
-          <tr><td><code>SimCluster</code> (200 RPCs, 42 drops, 2,677 ms virtual)</td><td class="num">200k RPC/s</td><td class="num"><strong>200k RPC/s</strong> (&lt;1 ms)</td><td class="num">parity</td></tr>
-          <tr><td>TCP echo 64 clients (512 KiB), inline <code>KqueueReactor</code></td><td class="num">17.1 MiB/s</td><td class="num"><strong>55.6 MiB/s</strong> (9 ms)</td><td class="num">3.25x</td></tr>
-          <tr><td>TCP echo 64 clients (512 KiB), <code>ThreadPerCore</code> + <code>Kqueue</code></td><td class="num">19.7 MiB/s</td><td class="num"><strong>55.6 MiB/s</strong> (9 ms)</td><td class="num">2.82x</td></tr>
-          <tr><td>HTTP/1.1 32 clients (128 requests), inline <code>KqueueReactor</code></td><td class="num">12,800 req/s</td><td class="num"><strong>18,285 req/s</strong> (7 ms)</td><td class="num">+43%</td></tr>
-        </tbody>
-      </table>
-    </div>
+<h2 id="linux-6-12-aarch64-linux-static-pie-0-lse-opcodes">Linux 6.12 (aarch64-linux static-PIE, 0 LSE opcodes)</h2>
+<div class="table-scroll">
+  <table>
+    <thead><tr><th>Workload</th><th class="num">Dev build</th><th class="num">-O3 build</th></tr></thead>
+    <tbody>
+      <tr><td><code>LocalIoUring</code> 4-core ring-per-thread (65,536 batched ops)</td><td class="num">8.19M ops/s (8 ms)</td><td class="num">21.85M ops/s (3 ms)</td></tr>
+      <tr><td>MPSC 1T (50,000 messages)</td><td class="num">1.61M msg/s (31 ms)</td><td class="num">8.33M msg/s (6 ms)</td></tr>
+      <tr><td><code>SimRuntime</code> (500 actors, 1,000s virtual time)</td><td class="num">45,454x (22 ms)</td><td class="num">333,333x (3 ms)</td></tr>
+      <tr><td><code>SimCluster</code> (200 RPCs, 42 drops)</td><td class="num">40k RPC/s (5 ms)</td><td class="num">200k RPC/s (1 ms)</td></tr>
+      <tr><td>TCP echo 64 clients, <code>ThreadPerCore</code> + <code>SO_REUSEPORT</code></td><td class="num">38.5 MiB/s (13 ms)</td><td class="num">56.9 MiB/s (9 ms)</td></tr>
+      <tr><td>TCP echo 64 clients, inline <code>IoUringReactor</code></td><td class="num">31.3 MiB/s (16 ms)</td><td class="num">39.4 MiB/s (13 ms)</td></tr>
+      <tr><td>HTTP/1.1 32 clients, inline <code>EpollReactor</code></td><td class="num">32,000 req/s (4 ms)</td><td class="num">32,000 req/s (4 ms)</td></tr>
+      <tr><td>1,000-connection concurrent TCP stress (<code>test_six_modes</code>)</td><td class="num">51 ms (1000/1000)</td><td class="num">n/a</td></tr>
+    </tbody>
+  </table>
+</div>
 
-    <h2>Linux 6.12 Docker (<code>aarch64-linux</code>, 0 LSE, <code>-O3</code>)</h2>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr><th>Workload</th><th class="num">v0.4.0</th><th class="num">Inline + LocalIoUring</th><th class="num">Delta</th></tr>
-        </thead>
-        <tbody>
-          <tr><td><code>LocalIoUring</code> 4-core ring-per-thread (65,536 batched ops)</td><td class="num">—</td><td class="num"><strong>13.11M ops/s</strong> (5 ms)</td><td class="num">new</td></tr>
-          <tr><td>MPSC 1T (50,000 messages)</td><td class="num">4.55M msg/s</td><td class="num"><strong>5.00M msg/s</strong> (10 ms)</td><td class="num">+10%</td></tr>
-          <tr><td>TCP echo 64 clients, <code>ThreadPerCore</code> + <code>SO_REUSEPORT</code></td><td class="num">8.68 MiB/s</td><td class="num"><strong>41.7 MiB/s</strong> (12 ms)</td><td class="num">4.80x</td></tr>
-          <tr><td>TCP echo 64 clients, inline <code>IoUringReactor</code></td><td class="num">14.6 MiB/s</td><td class="num"><strong>35.7 MiB/s</strong> (14 ms)</td><td class="num">2.45x</td></tr>
-          <tr><td>HTTP/1.1 32 clients, inline <code>EpollReactor</code></td><td class="num">14,222 req/s</td><td class="num"><strong>25,600 req/s</strong> (5 ms)</td><td class="num">1.80x</td></tr>
-          <tr><td>1,000-connection concurrent TCP stress (<code>test_six_modes</code>)</td><td class="num">112 ms</td><td class="num"><strong>51 ms</strong> (1,000/1,000)</td><td class="num">2.20x</td></tr>
-        </tbody>
-      </table>
-    </div>
+<h2 id="reproducing-on-your-machine">Reproducing on your machine</h2>
+<div class="code-wrap"><div class="code-bar"><span class="code-file">sh</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-sh"><span class="tok-fn">python3</span> scripts/build.py benches/async_bench/src/main.rt \
+  <span class="tok-attr">--target</span> arm64-macos <span class="tok-attr">--layers</span> uring <span class="tok-attr">--o3</span> <span class="tok-attr">-o</span> build/async_bench-arm64-macos-o3
+<span class="tok-fn">./build/async_bench-arm64-macos-o3</span></code></pre></div>
 
-    <h2>Reproducing locally</h2>
-<pre># Native arm64-macos -O3
-python3 scripts/build.py benches/async_bench/src/main.rt --target arm64-macos --layers uring --o3 -o build/async_bench-arm64-macos-o3
-./build/async_bench-arm64-macos-o3
-
-# Linux aarch64 static-PIE -O3 with live io_uring
-python3 scripts/build.py benches/async_bench/src/main.rt --target aarch64-linux --layers uring --o3 -o build/async_bench-aarch64-linux-o3
-docker run --rm --platform linux/arm64 --security-opt seccomp=unconfined -v "$PWD/build:/b:ro" alpine:3.20 /b/async_bench-aarch64-linux-o3</pre>
+      <nav class="doc-pager" aria-label="Chapter navigation"><a class="pager-link prev" href="proofs.html"><span class="pager-dir">Previous</span><span class="pager-label">Formal Proofs</span></a></nav>
+    </article>
   </main>
-
+  <aside class="docs-toc" aria-label="On this page"><div class="toc-title">On this page</div><ul><li><a href="#methodology-and-caveats">Methodology and caveats</a></li><li><a href="#apple-silicon-arm64-macos">Apple Silicon (arm64-macos)</a></li><li><a href="#linux-6-12-aarch64-linux-static-pie-0-lse-opcodes">Linux 6.12 (aarch64-linux static-PIE, 0 LSE opcodes)</a></li><li><a href="#reproducing-on-your-machine">Reproducing on your machine</a></li></ul></aside>
+</div>
   <footer class="site-footer">
-    <div class="footer-inner">
-      <div>rattle-async 0.7.0 · Apache-2.0</div>
-      <div class="footer-links">
-        <a href="index.html">Overview</a>
-        <a href="tutorial.html">Tutorial</a>
-        <a href="from-tokio.html">From Tokio</a>
-        <a href="architecture.html">Architecture</a>
-        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
-      </div>
+  <div class="footer-inner">
+    <div class="footer-col">
+      <div class="footer-title">rattle-async</div>
+      <p class="footer-note">Asynchronous networking runtime for Rattle. Apache-2.0 licensed.</p>
     </div>
-  </footer>
+    <div class="footer-col">
+      <div class="footer-heading">Documentation</div>
+      <a href="tutorial/index.html">Mini-Redis Tutorial</a>
+      <a href="topics/bridging.html">Topic Guides</a>
+      <a href="api.html">API Reference</a>
+      <a href="from-tokio.html">Coming from Tokio</a>
+      <a href="architecture.html">Architecture</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Verification</div>
+      <a href="proofs.html">Formal Proofs &amp; Claims</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/SECURITY.md">Security Policy</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/ROADMAP.md">Roadmap</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Ecosystem</div>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls (TLS 1.3)</a>
+      <a href="https://maraca.dev">maraca.dev registry</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub repository</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/releases">Releases</a>
+    </div>
+  </div>
+</footer>
+  <div class="search-backdrop" id="search-backdrop" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search rattle-async docs">
+      <div class="search-input-row">
+        <input class="search-input" id="search-input" type="search" placeholder="Search guides, proofs, and public API symbols..." autocomplete="off">
+        <button type="button" class="copy-btn" id="search-close">Esc</button>
+      </div>
+      <div class="search-results" id="search-results"></div>
+    </div>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>

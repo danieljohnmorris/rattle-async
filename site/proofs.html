@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en" data-root="">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Formal Proofs and Claims Table | rattle-async</title>
+  <meta name="description" content="What rattle-async proves in AnTT, what is checked by CI and tests, and what remains in the trusted computing base.">
+  <meta property="og:title" content="Formal Proofs and Claims Table | rattle-async">
+  <meta property="og:description" content="What rattle-async proves in AnTT, what is checked by CI and tests, and what remains in the trusted computing base.">
+  <meta property="og:image" content="https://danieljohnmorris.github.io/rattle-async/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    (function () {
+      try {
+        var q = window.location.search;
+        var saved = q.indexOf("theme=dark") !== -1 ? "dark" : (q.indexOf("theme=light") !== -1 ? "light" : localStorage.getItem("ra-theme"));
+        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body class="page-docs">
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="index.html" aria-label="rattle-async home">
+      <img class="brand-logo logo-light" src="assets/logo.svg" alt="rattle-async" height="28">
+      <img class="brand-logo logo-dark" src="assets/logo-dark.svg" alt="rattle-async" height="28">
+    </a>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="tutorial/index.html">Tutorial</a><a href="topics/bridging.html">Topics</a><a href="api.html">API</a><a href="proofs.html" class="is-active">Proofs</a><a href="benchmarks.html">Benchmarks</a>
+    </nav>
+    <div class="header-actions">
+      <button type="button" class="search-trigger" id="search-trigger" aria-label="Search documentation and API">
+        <span>Search</span><span class="search-kbd">&#8984;K</span>
+      </button>
+      <a class="icon-link" href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a class="icon-link" href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">Menu</button>
+    </div>
+  </div>
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="tutorial/index.html">Tutorial</a><a href="topics/bridging.html">Topics</a><a href="api.html">API</a><a href="proofs.html" class="is-active">Proofs</a><a href="benchmarks.html">Benchmarks</a>
+      <a href="architecture.html">Architecture</a>
+      <a href="from-tokio.html">Coming from Tokio</a>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+    </nav>
+  </div>
+</header>
+  <div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation sections"><div class="side-group"><div class="side-title">Tutorial</div><ul><li><a href="tutorial/index.html">Overview</a></li><li><a href="tutorial/setup.html">Setup</a></li><li><a href="tutorial/hello.html">Hello Mini-Redis</a></li><li><a href="tutorial/spawning.html">Spawning</a></li><li><a href="tutorial/shared-state.html">Shared State</a></li><li><a href="tutorial/channels.html">Channels</a></li><li><a href="tutorial/io.html">I/O</a></li><li><a href="tutorial/framing.html">Framing</a></li><li><a href="tutorial/async-in-depth.html">Async in Depth</a></li><li><a href="tutorial/select-and-streams.html">Select and Streams</a></li></ul></div><div class="side-group"><div class="side-title">Topics</div><ul><li><a href="topics/bridging.html">Bridging with Sync Code</a></li><li><a href="topics/shutdown.html">Graceful Shutdown</a></li><li><a href="topics/testing.html">Deterministic Testing</a></li><li><a href="topics/observability.html">Metrics and Task Dumps</a></li><li><a href="topics/glossary.html">Glossary</a></li></ul></div><div class="side-group"><div class="side-title">Reference</div><ul><li><a href="api.html">API Reference</a></li><li><a href="from-tokio.html">Coming from Tokio</a></li><li><a href="architecture.html">Architecture</a></li><li><a href="proofs.html" class="is-current">Formal Proofs</a></li><li><a href="benchmarks.html">Benchmarks</a></li></ul></div></aside>
+  <main id="content" class="docs-article">
+    <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-expanded="false">Chapters &amp; guides</button>
+    <article class="prose">
+      <h1>Formal Proofs and Claims Table</h1>
+      <p class="lead">What rattle-async proves in AnTT, what is checked by CI and tests, and what remains in the trusted computing base.</p>
+      
+<h2 id="claims-table">Claims table</h2>
+<div class="table-scroll">
+  <table>
+    <thead><tr><th>Component</th><th>Claim</th><th>Status</th><th>Evidence</th></tr></thead>
+    <tbody>
+      <tr><td><code>crates/core/src/lifecycle.rt</code></td><td>Single-poller exclusivity, no lost wakeups during poll, terminal finality, safe cancellation across 6 task states</td><td><strong>Proved in AnTT</strong></td><td><code>verify_core.rt</code> (<code>0 axioms</code>, <code>0 holes</code>, 3 targets, 3 negative mutations)</td></tr>
+      <tr><td><code>crates/core/src/ring.rt</code>, <code>wheel.rt</code></td><td>Power-of-two FIFO ring bounds without overflow; monotonic timer saturation and timeout clamping</td><td><strong>Proved in AnTT</strong></td><td>Direct public <code>requires</code>/<code>ensures</code> + <code>verify_core.rt</code></td></tr>
+      <tr><td><code>crates/core/src/laws.rt</code></td><td>LIFO starvation cap (<code>&lt;= 3</code>), half-steal task conservation, cooperative budget yield (<code>&lt;= 128</code>), <code>io_uring</code> buffer safety</td><td><strong>Proved in AnTT</strong></td><td>Direct public contracts + <code>verify_runtime_laws.rt</code>, <code>verify_uring.rt</code>, <code>verify_scale.rt</code></td></tr>
+      <tr><td><code>crates/sync</code> &amp; <code>channels</code> kernels</td><td>Oneshot single delivery, bounded MPSC invariants, semaphore permit conservation, broadcast lag, watch monotonicity, RwLock exclusivity</td><td><strong>Proved in AnTT</strong></td><td><code>verify_sync.rt</code> + <code>verify_channels.rt</code> (6 negative mutations)</td></tr>
+      <tr><td><code>crates/dns/src/laws.rt</code>, <code>wire.rt</code></td><td>RFC 1035 compression-pointer cycle impossibility (strictly decreasing offset, <code>&lt;= 16</code> hops), label/QNAME/RR bounds, TXID match</td><td><strong>Proved in AnTT + <code>#[never_panics]</code></strong></td><td>Direct <code>#[never_panics]</code> wire parsers + <code>verify_dns.rt</code> (4 negative mutations)</td></tr>
+      <tr><td><code>crates/net/src/sys.rt</code></td><td>Panic-free <code>SocketAddrV4::parse</code></td><td><strong>Compiler-checked + Tested</strong></td><td><code>#[never_panics]</code> + <code>tests/test_mini_redis.rt</code></td></tr>
+      <tr><td><code>aarch64-linux</code> static-PIE</td><td>Zero <code>PT_INTERP</code> dynamic linker dependency; zero ARMv8.1 LSE opcodes</td><td><strong>ELF disassembly + Docker</strong></td><td><code>scripts/check_aarch64_elf.py</code> + <code>FROM scratch</code> container runs</td></tr>
+      <tr><td>Security review</td><td>Multi-round adversarial audit (<code>DeepSeek-V4.1-Flash-1214-Uncensored</code>)</td><td><strong>AI-assisted (not human-audited)</strong></td><td><a href="https://github.com/danieljohnmorris/rattle-async/blob/main/docs/security-audit-deepseek.md">Audit report</a></td></tr>
+      <tr><td>OS kernels, Rattle backend, CPUs</td><td>Syscall semantics, thread preemption, compiler codegen</td><td><strong>Assumed (TCB)</strong></td><td>Outside AnTT proof scope</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="negative-mutation-verification">Negative mutation verification</h2>
+<p>A theorem that is accidentally vacuous passes forever. To catch weak contracts, <code>scripts/prove.py --negative</code> mutates each kernel (22 distinct bugs across all 7 kernels), checks that the mutated Rattle source still parses cleanly, and verifies that <code>rattle theorem</code> rejects the broken invariant with zero binary emitted.</p>
+
+<h2 id="reproducing-all-proof-gates">Reproducing all proof gates</h2>
+<div class="code-wrap"><div class="code-bar"><span class="code-file">sh</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-sh"><span class="tok-fn">python3</span> scripts/ci_check.py
+<span class="tok-fn">python3</span> scripts/prove.py <span class="tok-attr">--suite</span> all <span class="tok-attr">--target</span> arm64-macos <span class="tok-attr">--negative</span>
+<span class="tok-fn">python3</span> scripts/prove.py <span class="tok-attr">--suite</span> all <span class="tok-attr">--target</span> aarch64-linux
+<span class="tok-fn">python3</span> scripts/prove.py <span class="tok-attr">--suite</span> all <span class="tok-attr">--target</span> x86_64-linux</code></pre></div>
+
+      <nav class="doc-pager" aria-label="Chapter navigation"><a class="pager-link prev" href="architecture.html"><span class="pager-dir">Previous</span><span class="pager-label">Architecture</span></a><a class="pager-link next" href="benchmarks.html"><span class="pager-dir">Next</span><span class="pager-label">Benchmarks</span></a></nav>
+    </article>
+  </main>
+  <aside class="docs-toc" aria-label="On this page"><div class="toc-title">On this page</div><ul><li><a href="#claims-table">Claims table</a></li><li><a href="#negative-mutation-verification">Negative mutation verification</a></li><li><a href="#reproducing-all-proof-gates">Reproducing all proof gates</a></li></ul></aside>
+</div>
+  <footer class="site-footer">
+  <div class="footer-inner">
+    <div class="footer-col">
+      <div class="footer-title">rattle-async</div>
+      <p class="footer-note">Asynchronous networking runtime for Rattle. Apache-2.0 licensed.</p>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Documentation</div>
+      <a href="tutorial/index.html">Mini-Redis Tutorial</a>
+      <a href="topics/bridging.html">Topic Guides</a>
+      <a href="api.html">API Reference</a>
+      <a href="from-tokio.html">Coming from Tokio</a>
+      <a href="architecture.html">Architecture</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Verification</div>
+      <a href="proofs.html">Formal Proofs &amp; Claims</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/SECURITY.md">Security Policy</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/ROADMAP.md">Roadmap</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Ecosystem</div>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls (TLS 1.3)</a>
+      <a href="https://maraca.dev">maraca.dev registry</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub repository</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/releases">Releases</a>
+    </div>
+  </div>
+</footer>
+  <div class="search-backdrop" id="search-backdrop" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search rattle-async docs">
+      <div class="search-input-row">
+        <input class="search-input" id="search-input" type="search" placeholder="Search guides, proofs, and public API symbols..." autocomplete="off">
+        <button type="button" class="copy-btn" id="search-close">Esc</button>
+      </div>
+      <div class="search-results" id="search-results"></div>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,97 +1,12 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tutorial — rattle-async</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css">
+  <meta http-equiv="refresh" content="0; url=tutorial/index.html">
+  <link rel="canonical" href="tutorial/index.html">
+  <title>Redirecting to Mini-Redis Tutorial | rattle-async</title>
 </head>
 <body>
-  <header class="site-header">
-    <div class="header-inner">
-      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">0.7.0</span></a>
-      <nav class="nav-links" aria-label="Primary">
-        <a href="index.html">Overview</a>
-        <a href="tutorial.html" class="current">Tutorial</a>
-        <a href="from-tokio.html">From Tokio</a>
-        <a href="architecture.html">Architecture</a>
-        <a href="benchmarks.html">Benchmarks</a>
-        <span class="nav-sep" aria-hidden="true"></span>
-        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
-      </nav>
-    </div>
-  </header>
-
-  <main class="container doc-page">
-    <h1>Getting started</h1>
-    <p>This guide walks through installing <code>rattle-async</code>, running async tasks with explicit handles, setting up non-blocking TCP and DNS, and testing protocols deterministically in <code>SimCluster</code>.</p>
-
-    <h2>1. Install</h2>
-<pre>maraca add rattle_async       # Full runtime (13 verified crates)
-maraca add rattle_async_core  # Zero-OS-dep traits, combinators, and proved laws only</pre>
-
-    <h2>2. Run a local or multi-threaded runtime</h2>
-    <p><code>RuntimeBuilder</code> passes a handle (<code>LocalRuntimeHandle</code> or <code>Handle</code>) into the root future. Passing the handle explicitly keeps user code free of thread-local state so AnTT verification works cleanly across async boundaries.</p>
-<pre>use rattle_async::sync::mpsc;
-use rattle_async::RuntimeBuilder;
-
-#[partial]
-#[unconfined]
-fn main() -&gt; u8 {
-    let Ok(rt) = RuntimeBuilder::new_multi_thread().worker_threads(4).build() else {
-        return 1;
-    };
-    rt.block_on_with(|h| async move {
-        let (tx, mut rx) = mpsc::channel::&lt;u64&gt;(32);
-        let _ = h.spawn(async move {
-            let _ = tx.send(42).await;
-        });
-        match rx.recv().await {
-            Some(v) =&gt; { println!("received {}", v); 0 }
-            None =&gt; 1,
-        }
-    })
-}</pre>
-
-    <h2>3. Async DNS and TCP</h2>
-    <p>Use <code>h.lookup_ipv4(host)</code> or <code>h.tcp_connect_host(host, port)</code> to resolve hostnames through <code>/etc/hosts</code>, <code>/etc/resolv.conf</code>, UDP DNS with CNAME chaining (bounded to 8 hops), and automatic RFC 1035 TCP fallback on truncated responses (<code>TC=1</code>).</p>
-<pre>let mut stream = h.tcp_connect_host("example.com", 80).await?;
-write_all(&amp;pin mut stream, b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n").await?;
-let mut buf = [0u8; 4096];
-let n = read(&amp;pin mut stream, &amp;mut buf).await?;</pre>
-
-    <h2>4. Native pinning with <code>&amp;pin mut</code></h2>
-    <p>Rattle supports <code>pin</code> bindings natively. Async I/O free helpers (<code>read</code>, <code>read_exact</code>, <code>write_all</code>) take <code>&amp;pin mut S</code> without <code>Pin::new_unchecked</code> or any <code>unsafe</code> blocks.</p>
-
-    <h2>5. Deterministic fault testing with <code>SimCluster</code></h2>
-    <p><code>SimCluster</code> replaces wall-clock sleeps and OS sockets with a seeded virtual network. Re-running with the same seed replays the exact same scheduling and packet-drop order.</p>
-<pre>let cluster = RuntimeBuilder::new_sim_cluster(0x5eed_0001).build_sim_cluster();
-cluster.block_on_with(|c| async move {
-    c.add_host("server");
-    c.add_host("client");
-    c.set_latency_ms(2, 10);
-    c.set_drop_rate_pct(20);
-    c.partition("client", "server");
-    // ... verify timeouts, retries, and post-heal recovery in milliseconds ...
-});</pre>
-  </main>
-
-  <footer class="site-footer">
-    <div class="footer-inner">
-      <div>rattle-async 0.7.0 · Apache-2.0</div>
-      <div class="footer-links">
-        <a href="index.html">Overview</a>
-        <a href="from-tokio.html">From Tokio</a>
-        <a href="architecture.html">Architecture</a>
-        <a href="benchmarks.html">Benchmarks</a>
-        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
-      </div>
-    </div>
-  </footer>
-  <script src="app.js"></script>
+  <p>Redirecting to <a href="tutorial/index.html">tutorial/index.html</a>...</p>
 </body>
 </html>

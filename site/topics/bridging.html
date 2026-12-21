@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bridging with Sync Code | rattle-async</title>
+  <meta name="description" content="Call async libraries cleanly from synchronous Rattle programs and isolate blocking work inside async servers.">
+  <meta property="og:title" content="Bridging with Sync Code | rattle-async">
+  <meta property="og:description" content="Call async libraries cleanly from synchronous Rattle programs and isolate blocking work inside async servers.">
+  <meta property="og:image" content="https://danieljohnmorris.github.io/rattle-async/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../styles.css">
+  <script>
+    (function () {
+      try {
+        var q = window.location.search;
+        var saved = q.indexOf("theme=dark") !== -1 ? "dark" : (q.indexOf("theme=light") !== -1 ? "light" : localStorage.getItem("ra-theme"));
+        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body class="page-docs">
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="../index.html" aria-label="rattle-async home">
+      <img class="brand-logo logo-light" src="../assets/logo.svg" alt="rattle-async" height="28">
+      <img class="brand-logo logo-dark" src="../assets/logo-dark.svg" alt="rattle-async" height="28">
+    </a>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="../tutorial/index.html">Tutorial</a><a href="../topics/bridging.html" class="is-active">Topics</a><a href="../api.html">API</a><a href="../proofs.html">Proofs</a><a href="../benchmarks.html">Benchmarks</a>
+    </nav>
+    <div class="header-actions">
+      <button type="button" class="search-trigger" id="search-trigger" aria-label="Search documentation and API">
+        <span>Search</span><span class="search-kbd">&#8984;K</span>
+      </button>
+      <a class="icon-link" href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a class="icon-link" href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">Menu</button>
+    </div>
+  </div>
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="../tutorial/index.html">Tutorial</a><a href="../topics/bridging.html" class="is-active">Topics</a><a href="../api.html">API</a><a href="../proofs.html">Proofs</a><a href="../benchmarks.html">Benchmarks</a>
+      <a href="../architecture.html">Architecture</a>
+      <a href="../from-tokio.html">Coming from Tokio</a>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+    </nav>
+  </div>
+</header>
+  <div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation sections"><div class="side-group"><div class="side-title">Tutorial</div><ul><li><a href="../tutorial/index.html">Overview</a></li><li><a href="../tutorial/setup.html">Setup</a></li><li><a href="../tutorial/hello.html">Hello Mini-Redis</a></li><li><a href="../tutorial/spawning.html">Spawning</a></li><li><a href="../tutorial/shared-state.html">Shared State</a></li><li><a href="../tutorial/channels.html">Channels</a></li><li><a href="../tutorial/io.html">I/O</a></li><li><a href="../tutorial/framing.html">Framing</a></li><li><a href="../tutorial/async-in-depth.html">Async in Depth</a></li><li><a href="../tutorial/select-and-streams.html">Select and Streams</a></li></ul></div><div class="side-group"><div class="side-title">Topics</div><ul><li><a href="../topics/bridging.html" class="is-current">Bridging with Sync Code</a></li><li><a href="../topics/shutdown.html">Graceful Shutdown</a></li><li><a href="../topics/testing.html">Deterministic Testing</a></li><li><a href="../topics/observability.html">Metrics and Task Dumps</a></li><li><a href="../topics/glossary.html">Glossary</a></li></ul></div><div class="side-group"><div class="side-title">Reference</div><ul><li><a href="../api.html">API Reference</a></li><li><a href="../from-tokio.html">Coming from Tokio</a></li><li><a href="../architecture.html">Architecture</a></li><li><a href="../proofs.html">Formal Proofs</a></li><li><a href="../benchmarks.html">Benchmarks</a></li></ul></div></aside>
+  <main id="content" class="docs-article">
+    <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-expanded="false">Chapters &amp; guides</button>
+    <article class="prose">
+      <h1>Bridging with Sync Code</h1>
+      <p class="lead">Call async libraries cleanly from synchronous Rattle programs and isolate blocking work inside async servers.</p>
+      
+<h2 id="calling-async-code-from-a-synchronous-application">Calling async code from a synchronous application</h2>
+<p>Not every Rattle program should be async from top to bottom. If a synchronous CLI or library needs to invoke an async HTTP or TLS client occasionally, create one <code>SyncBridge</code> and reuse it across calls rather than starting a fresh runtime every time:</p>
+<div class="code-wrap"><div class="code-bar"><span class="code-file">sync_bridge.rt</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-rattle"><span class="tok-kw">use</span> rattle_async::<span class="tok-type">SyncBridge</span>;
+
+<span class="tok-proof-attr">#[partial]</span>
+<span class="tok-proof-attr">#[unconfined]</span>
+<span class="tok-kw">fn</span> <span class="tok-fn">fetch_status</span>() -&gt; <span class="tok-type">u8</span> {
+    <span class="tok-kw">let</span> <span class="tok-type">Ok</span>(bridge) = <span class="tok-type">SyncBridge</span>::<span class="tok-fn">new</span>(<span class="tok-number">2</span>) <span class="tok-kw">else</span> { <span class="tok-kw">return</span> <span class="tok-number">1</span>; };
+    <span class="tok-kw">let</span> ok = bridge.<span class="tok-fn">block_on_with</span>(|h| <span class="tok-kw">async</span> <span class="tok-kw">move</span> {
+        <span class="tok-kw">let</span> <span class="tok-kw">mut</span> s = h.<span class="tok-fn">tcp_connect_addr</span>(<span class="tok-string">&quot;127.0.0.1:8080&quot;</span>).<span class="tok-kw">await</span>.<span class="tok-fn">ok</span>()?;
+        s.<span class="tok-fn">write_all</span>(<span class="tok-string">b&quot;PING\r\n&quot;</span>).<span class="tok-kw">await</span>.<span class="tok-fn">ok</span>()?;
+        <span class="tok-kw">let</span> <span class="tok-kw">mut</span> buf = [<span class="tok-number">0u8</span>; <span class="tok-number">64</span>];
+        <span class="tok-kw">let</span> n = s.<span class="tok-fn">read</span>(&amp;<span class="tok-kw">mut</span> buf).<span class="tok-kw">await</span>.<span class="tok-fn">ok</span>()?;
+        <span class="tok-type">Some</span>(n &gt; <span class="tok-number">0</span>)
+    });
+    <span class="tok-kw">let</span> _ = bridge.<span class="tok-fn">shutdown_timeout</span>(<span class="tok-number">1_000</span>);
+    <span class="tok-kw">if</span> ok == <span class="tok-type">Some</span>(<span class="tok-kw">true</span>) { <span class="tok-number">0</span> } <span class="tok-kw">else</span> { <span class="tok-number">1</span> }
+}</code></pre></div>
+
+<h2 id="running-blocking-work-inside-an-async-runtime">Running blocking work inside an async runtime</h2>
+<p>Never execute slow CPU loops, blocking filesystem calls, or synchronous C libraries directly on async worker threads; doing so stalls every other task queued on that worker. Use one of two escapes:</p>
+<ul>
+  <li><code>handle.spawn_blocking(|| heavy_work())</code> dispatches the closure to a bounded, reusable blocking thread pool (configured via <code>.max_blocking_threads(n)</code>) and returns a <code>JoinHandle</code> you can <code>.await</code>.</li>
+  <li><code>rattle_async::task::block_in_place(|| ...)</code> hands off work and wakes a sibling worker before running a synchronous section on the current OS thread.</li>
+</ul>
+
+<h2 id="when-to-stay-purely-synchronous">When to stay purely synchronous</h2>
+<p>If your whole binary performs one network request at a time, skip the async runtime altogether. For TLS 1.3 specifically, <a href="https://danieljohnmorris.github.io/rattle-tls/manual/index.html"><code>rattle_tls::sync::TlsStream</code></a> works directly on blocking sockets with zero async runtime dependency.</p>
+
+      <nav class="doc-pager" aria-label="Chapter navigation"><a class="pager-link next" href="../topics/shutdown.html"><span class="pager-dir">Next</span><span class="pager-label">Graceful Shutdown</span></a></nav>
+    </article>
+  </main>
+  <aside class="docs-toc" aria-label="On this page"><div class="toc-title">On this page</div><ul><li><a href="#calling-async-code-from-a-synchronous-application">Calling async code from a synchronous application</a></li><li><a href="#running-blocking-work-inside-an-async-runtime">Running blocking work inside an async runtime</a></li><li><a href="#when-to-stay-purely-synchronous">When to stay purely synchronous</a></li></ul></aside>
+</div>
+  <footer class="site-footer">
+  <div class="footer-inner">
+    <div class="footer-col">
+      <div class="footer-title">rattle-async</div>
+      <p class="footer-note">Asynchronous networking runtime for Rattle. Apache-2.0 licensed.</p>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Documentation</div>
+      <a href="../tutorial/index.html">Mini-Redis Tutorial</a>
+      <a href="../topics/bridging.html">Topic Guides</a>
+      <a href="../api.html">API Reference</a>
+      <a href="../from-tokio.html">Coming from Tokio</a>
+      <a href="../architecture.html">Architecture</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Verification</div>
+      <a href="../proofs.html">Formal Proofs &amp; Claims</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/SECURITY.md">Security Policy</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/ROADMAP.md">Roadmap</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Ecosystem</div>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls (TLS 1.3)</a>
+      <a href="https://maraca.dev">maraca.dev registry</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub repository</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/releases">Releases</a>
+    </div>
+  </div>
+</footer>
+  <div class="search-backdrop" id="search-backdrop" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search rattle-async docs">
+      <div class="search-input-row">
+        <input class="search-input" id="search-input" type="search" placeholder="Search guides, proofs, and public API symbols..." autocomplete="off">
+        <button type="button" class="copy-btn" id="search-close">Esc</button>
+      </div>
+      <div class="search-results" id="search-results"></div>
+    </div>
+  </div>
+  <script src="../app.js"></script>
+</body>
+</html>

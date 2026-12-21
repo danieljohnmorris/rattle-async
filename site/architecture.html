@@ -1,76 +1,144 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<html lang="en" data-root="">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Architecture — rattle-async</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <title>Architecture | rattle-async</title>
+  <meta name="description" content="How rattle-async organizes its 14 crates, inline OS reactors, lock-free scheduler, and AnTT-proved core.">
+  <meta property="og:title" content="Architecture | rattle-async">
+  <meta property="og:description" content="How rattle-async organizes its 14 crates, inline OS reactors, lock-free scheduler, and AnTT-proved core.">
+  <meta property="og:image" content="https://danieljohnmorris.github.io/rattle-async/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="styles.css">
+  <script>
+    (function () {
+      try {
+        var q = window.location.search;
+        var saved = q.indexOf("theme=dark") !== -1 ? "dark" : (q.indexOf("theme=light") !== -1 ? "light" : localStorage.getItem("ra-theme"));
+        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+      } catch (e) {}
+    })();
+  </script>
 </head>
-<body>
+<body class="page-docs">
+  <a class="skip-link" href="#content">Skip to content</a>
   <header class="site-header">
-    <div class="header-inner">
-      <a class="logo" href="index.html"><span>rattle-async</span><span class="logo-ver">0.7.0</span></a>
-      <nav class="nav-links" aria-label="Primary">
-        <a href="index.html">Overview</a>
-        <a href="tutorial.html">Tutorial</a>
-        <a href="from-tokio.html">From Tokio</a>
-        <a href="architecture.html" class="current">Architecture</a>
-        <a href="benchmarks.html">Benchmarks</a>
-        <span class="nav-sep" aria-hidden="true"></span>
-        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
-      </nav>
+  <div class="header-inner">
+    <a class="brand" href="index.html" aria-label="rattle-async home">
+      <img class="brand-logo logo-light" src="assets/logo.svg" alt="rattle-async" height="28">
+      <img class="brand-logo logo-dark" src="assets/logo-dark.svg" alt="rattle-async" height="28">
+    </a>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="tutorial/index.html">Tutorial</a><a href="topics/bridging.html">Topics</a><a href="api.html">API</a><a href="proofs.html">Proofs</a><a href="benchmarks.html">Benchmarks</a>
+    </nav>
+    <div class="header-actions">
+      <button type="button" class="search-trigger" id="search-trigger" aria-label="Search documentation and API">
+        <span>Search</span><span class="search-kbd">&#8984;K</span>
+      </button>
+      <a class="icon-link" href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a class="icon-link" href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">Menu</button>
     </div>
-  </header>
+  </div>
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="tutorial/index.html">Tutorial</a><a href="topics/bridging.html">Topics</a><a href="api.html">API</a><a href="proofs.html">Proofs</a><a href="benchmarks.html">Benchmarks</a>
+      <a href="architecture.html">Architecture</a>
+      <a href="from-tokio.html">Coming from Tokio</a>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+    </nav>
+  </div>
+</header>
+  <div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation sections"><div class="side-group"><div class="side-title">Tutorial</div><ul><li><a href="tutorial/index.html">Overview</a></li><li><a href="tutorial/setup.html">Setup</a></li><li><a href="tutorial/hello.html">Hello Mini-Redis</a></li><li><a href="tutorial/spawning.html">Spawning</a></li><li><a href="tutorial/shared-state.html">Shared State</a></li><li><a href="tutorial/channels.html">Channels</a></li><li><a href="tutorial/io.html">I/O</a></li><li><a href="tutorial/framing.html">Framing</a></li><li><a href="tutorial/async-in-depth.html">Async in Depth</a></li><li><a href="tutorial/select-and-streams.html">Select and Streams</a></li></ul></div><div class="side-group"><div class="side-title">Topics</div><ul><li><a href="topics/bridging.html">Bridging with Sync Code</a></li><li><a href="topics/shutdown.html">Graceful Shutdown</a></li><li><a href="topics/testing.html">Deterministic Testing</a></li><li><a href="topics/observability.html">Metrics and Task Dumps</a></li><li><a href="topics/glossary.html">Glossary</a></li></ul></div><div class="side-group"><div class="side-title">Reference</div><ul><li><a href="api.html">API Reference</a></li><li><a href="from-tokio.html">Coming from Tokio</a></li><li><a href="architecture.html" class="is-current">Architecture</a></li><li><a href="proofs.html">Formal Proofs</a></li><li><a href="benchmarks.html">Benchmarks</a></li></ul></div></aside>
+  <main id="content" class="docs-article">
+    <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-expanded="false">Chapters &amp; guides</button>
+    <article class="prose">
+      <h1>Architecture</h1>
+      <p class="lead">How rattle-async organizes its 14 crates, inline OS reactors, lock-free scheduler, and AnTT-proved core.</p>
+      
+<h2 id="crate-layering">Crate layering</h2>
+<p><code>rattle-async</code> is organized as small, independently testable crates (each kept under 1,000 lines of code) so library authors only pull in what they need and every base crate verifies cleanly on stock Rattle 0.1.0:</p>
+<div class="table-scroll">
+  <table>
+    <thead><tr><th>Crate</th><th>Responsibility</th><th>OS dependencies</th></tr></thead>
+    <tbody>
+      <tr><td><code>rattle_async_core</code></td><td><code>AsyncRead</code>, <code>AsyncWrite</code>, <code>Stream</code>, combinators, proved lifecycle/ring/wheel/scheduler laws</td><td>None (<code>#![total]</code> kernels)</td></tr>
+      <tr><td><code>rattle_async_sync</code></td><td><code>oneshot</code>, bounded <code>mpsc</code>, <code>Semaphore</code>, <code>Notify</code>, <code>AsyncMutex</code>, <code>CancellationToken</code>, <code>TaskTracker</code></td><td>None (atomics + mutex)</td></tr>
+      <tr><td><code>rattle_async_channels</code></td><td><code>unbounded_mpsc</code>, <code>broadcast</code>, <code>watch</code>, <code>AsyncRwLock</code>, <code>Barrier</code></td><td>None</td></tr>
+      <tr><td><code>rattle_async_metrics</code></td><td>Atomic <code>RuntimeMetrics</code> counters, poll latency buckets, live <code>TaskDump</code> registry</td><td>Monotonic clock</td></tr>
+      <tr><td><code>rattle_async_executor</code></td><td><code>CurrentThread</code>, <code>LocalSet</code>, lock-free Chase-Lev <code>MultiThread</code> pool, reusable <code>BlockingPool</code></td><td>OS threads</td></tr>
+      <tr><td><code>rattle_async_sim</code> / <code>sim_net</code></td><td><code>SimRuntime</code> virtual clock and <code>SimCluster</code> multi-host TCP fault simulator</td><td>None (deterministic)</td></tr>
+      <tr><td><code>rattle_async_io</code></td><td><code>BufReader</code>, <code>BufWriter</code>, <code>lines</code>, <code>copy</code>, <code>copy_bidirectional</code></td><td>None</td></tr>
+      <tr><td><code>rattle_async_reactor</code></td><td>Inline <code>KqueueReactor</code>, <code>EpollReactor</code>, <code>PollReactor</code>, hashed timer wheel, generational slab</td><td>Platform syscalls</td></tr>
+      <tr><td><code>rattle_async_net</code></td><td>IPv4/IPv6 TCP, UDP, Unix domain sockets, <code>SocketAddrV4::parse</code>, <code>time::sleep</code>/<code>timeout</code></td><td>POSIX sockets</td></tr>
+      <tr><td><code>rattle_async_dns</code></td><td>Async RFC 1035 UDP/TCP resolver with proved compression-pointer bounds</td><td>UDP/TCP sockets</td></tr>
+      <tr><td><code>rattle_async_fs</code></td><td>Async filesystem helpers and signal handlers</td><td>Filesystem / signals</td></tr>
+      <tr><td><code>rattle_async</code></td><td>Umbrella crate: <code>run</code>, <code>run_local</code>, <code>RuntimeBuilder</code>, <code>SyncBridge</code>, <code>GracefulShutdown</code></td><td>Re-exports base stack</td></tr>
+      <tr><td><code>rattle_async_uring</code></td><td>Optional Linux <code>io_uring</code> reactor and lock-free ring-per-thread <code>LocalIoUring</code></td><td>Linux <code>io_uring</code></td></tr>
+    </tbody>
+  </table>
+</div>
 
-  <main class="container doc-page">
-    <h1>Architecture and workspace layout</h1>
-    <p>Every crate in <code>rattle-async</code> uses a plain <code>.rt</code> root, stays at or under <code>1,000 LOC</code>, and contains zero C code and zero <code>unsafe</code> pinning. All 13 base crates compile on stock Rattle <code>0.1.0</code> and publish to <code>maraca.dev</code>; Linux <code>io_uring</code> lives in a decoupled 14th crate (<code>rattle_async_uring</code>) wired through <code>CustomReactorBackend</code>.</p>
+<h2 id="direct-proof-to-code-wiring">Direct proof-to-code wiring</h2>
+<p>Rather than maintaining a separate formal model that drifts away from the implementation, live runtime crates call the proved `#![total]` functions directly:</p>
+<ul>
+  <li><code>crates/executor/src/pool.rt</code> invokes <code>lifo_step</code>, <code>steal_half</code>, and <code>coop_consume</code> from <code>rattle_async_core</code>.</li>
+  <li><code>crates/channels</code> invokes <code>broadcast_lag</code> directly for lagged subscriber math.</li>
+  <li><code>crates/reactor</code> invokes generational slab and timer wheel helpers directly.</li>
+  <li><code>crates/uring</code> invokes the proved 4-state cancellation/CQE state machine before releasing DMA buffers.</li>
+</ul>
 
-    <h2>Workspace crates</h2>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr><th>Crate</th><th>Role</th><th class="num">LOC</th></tr>
-        </thead>
-        <tbody>
-          <tr><td><code>rattle_async_core</code></td><td>Zero-OS-dep traits (<code>AsyncRead</code>, <code>AsyncWrite</code>, <code>Stream</code>, <code>OwnedRead</code>, <code>OwnedWrite</code>), combinators, and <code>#![total]</code> AnTT-proved laws</td><td class="num">915</td></tr>
-          <tr><td><code>rattle_async_sync</code></td><td><code>oneshot</code>, bounded <code>mpsc</code>, <code>unbounded</code>, <code>Notify</code>, <code>Semaphore</code></td><td class="num">968</td></tr>
-          <tr><td><code>rattle_async_channels</code></td><td><code>broadcast</code>, <code>watch</code>, <code>AsyncMutex</code>, <code>AsyncRwLock</code>, <code>Barrier</code></td><td class="num">627</td></tr>
-          <tr><td><code>rattle_async_metrics</code></td><td>Lock-free atomic <code>RuntimeMetrics</code>, poll-latency histograms, and <code>TaskDump</code></td><td class="num">677</td></tr>
-          <tr><td><code>rattle_async_executor</code></td><td><code>CurrentThread</code>, <code>LocalSet</code>, work-stealing <code>MultiThread</code> (Vyukov deque + LIFO slot), bounded <code>BlockingPool</code></td><td class="num">983</td></tr>
-          <tr><td><code>rattle_async_sim</code></td><td><code>SimRuntime</code> deterministic virtual clock and seeded task scheduler</td><td class="num">456</td></tr>
-          <tr><td><code>rattle_async_sim_net</code></td><td><code>SimCluster</code> virtual multi-host TCP with latency, packet drops, partitions, crashes, and strict FIFO chunks</td><td class="num">699</td></tr>
-          <tr><td><code>rattle_async_io</code></td><td><code>BufReader</code>, <code>BufWriter</code>, <code>copy_bidirectional</code>, <code>LengthDelimitedCodec</code></td><td class="num">449</td></tr>
-          <tr><td><code>rattle_async_reactor</code></td><td>Inline <code>KqueueReactor</code>, <code>EpollReactor</code>, <code>PollReactor</code>, generational <code>Slab</code>, 64-slot hashed timer wheel</td><td class="num">992</td></tr>
-          <tr><td><code>rattle_async_net</code></td><td><code>AsyncTcpListener</code>, <code>AsyncTcpStream</code> (split halves), <code>AsyncUdpSocket</code>, <code>sleep</code>, <code>timeout</code></td><td class="num">980</td></tr>
-          <tr><td><code>rattle_async_dns</code></td><td>Pure-Rattle RFC 1035 async DNS (UDP + CNAME chaining + <code>TC=1</code> TCP fallback + AnTT-proved wire bounds)</td><td class="num">609</td></tr>
-          <tr><td><code>rattle_async_fs</code></td><td>Async file helpers, Unix domain sockets, IPv6 helpers, signal hooks</td><td class="num">563</td></tr>
-          <tr><td><code>rattle_async</code></td><td>Umbrella crate exposing unified <code>RuntimeBuilder</code> and re-exports</td><td class="num">541</td></tr>
-          <tr><td><code>rattle_async_uring</code></td><td>Optional Linux <code>io_uring</code> reactor and lock-free ring-per-thread <code>LocalIoUring</code> (owned <code>OwnedBuf</code> DMA transfers)</td><td class="num">982</td></tr>
-        </tbody>
-      </table>
-    </div>
+<h2 id="inline-reactor-vs-dedicated-reactor-thread">Inline reactor vs dedicated reactor thread</h2>
+<p>Every single-thread mode (<code>CurrentThread</code>, <code>LocalSet</code>, <code>ThreadPerCore</code>) parks directly inside <code>kevent</code>, <code>epoll_wait</code>, or <code>poll</code> when no local tasks are runnable. In <code>MultiThread</code> mode, workers contend for an atomic <code>driver_lock</code> and poll OS readiness inline every <code>event_interval</code> ticks (default <code>61</code>) or when parking idle, eliminating the extra OS thread and cross-thread wake latency.</p>
 
-    <h2>Inline reactor parking</h2>
-    <p><code>LocalRuntime</code> and <code>ThreadPerCore</code> park directly inside <code>kevent</code>, <code>epoll_wait</code>, <code>poll</code>, or <code>io_uring_enter</code> on the worker thread itself (1 OS thread per core total). In <code>MultiThreadRuntime</code>, idle workers acquire an atomic <code>driver_lock</code> and poll the reactor inline on <code>event_interval</code> ticks, eliminating the dedicated background reactor thread.</p>
+      <nav class="doc-pager" aria-label="Chapter navigation"><a class="pager-link prev" href="from-tokio.html"><span class="pager-dir">Previous</span><span class="pager-label">Coming from Tokio</span></a><a class="pager-link next" href="proofs.html"><span class="pager-dir">Next</span><span class="pager-label">Formal Proofs</span></a></nav>
+    </article>
   </main>
-
+  <aside class="docs-toc" aria-label="On this page"><div class="toc-title">On this page</div><ul><li><a href="#crate-layering">Crate layering</a></li><li><a href="#direct-proof-to-code-wiring">Direct proof-to-code wiring</a></li><li><a href="#inline-reactor-vs-dedicated-reactor-thread">Inline reactor vs dedicated reactor thread</a></li></ul></aside>
+</div>
   <footer class="site-footer">
-    <div class="footer-inner">
-      <div>rattle-async 0.7.0 · Apache-2.0</div>
-      <div class="footer-links">
-        <a href="index.html">Overview</a>
-        <a href="tutorial.html">Tutorial</a>
-        <a href="from-tokio.html">From Tokio</a>
-        <a href="benchmarks.html">Benchmarks</a>
-        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
-      </div>
+  <div class="footer-inner">
+    <div class="footer-col">
+      <div class="footer-title">rattle-async</div>
+      <p class="footer-note">Asynchronous networking runtime for Rattle. Apache-2.0 licensed.</p>
     </div>
-  </footer>
+    <div class="footer-col">
+      <div class="footer-heading">Documentation</div>
+      <a href="tutorial/index.html">Mini-Redis Tutorial</a>
+      <a href="topics/bridging.html">Topic Guides</a>
+      <a href="api.html">API Reference</a>
+      <a href="from-tokio.html">Coming from Tokio</a>
+      <a href="architecture.html">Architecture</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Verification</div>
+      <a href="proofs.html">Formal Proofs &amp; Claims</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/SECURITY.md">Security Policy</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/ROADMAP.md">Roadmap</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Ecosystem</div>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls (TLS 1.3)</a>
+      <a href="https://maraca.dev">maraca.dev registry</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub repository</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/releases">Releases</a>
+    </div>
+  </div>
+</footer>
+  <div class="search-backdrop" id="search-backdrop" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search rattle-async docs">
+      <div class="search-input-row">
+        <input class="search-input" id="search-input" type="search" placeholder="Search guides, proofs, and public API symbols..." autocomplete="off">
+        <button type="button" class="copy-btn" id="search-close">Esc</button>
+      </div>
+      <div class="search-results" id="search-results"></div>
+    </div>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>

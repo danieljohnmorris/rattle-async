@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Graceful Shutdown | rattle-async</title>
+  <meta name="description" content="Tell running tasks to stop, wait for in-flight connections to finish, and enforce a hard drain timeout.">
+  <meta property="og:title" content="Graceful Shutdown | rattle-async">
+  <meta property="og:description" content="Tell running tasks to stop, wait for in-flight connections to finish, and enforce a hard drain timeout.">
+  <meta property="og:image" content="https://danieljohnmorris.github.io/rattle-async/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../styles.css">
+  <script>
+    (function () {
+      try {
+        var q = window.location.search;
+        var saved = q.indexOf("theme=dark") !== -1 ? "dark" : (q.indexOf("theme=light") !== -1 ? "light" : localStorage.getItem("ra-theme"));
+        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body class="page-docs">
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="../index.html" aria-label="rattle-async home">
+      <img class="brand-logo logo-light" src="../assets/logo.svg" alt="rattle-async" height="28">
+      <img class="brand-logo logo-dark" src="../assets/logo-dark.svg" alt="rattle-async" height="28">
+    </a>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="../tutorial/index.html">Tutorial</a><a href="../topics/bridging.html" class="is-active">Topics</a><a href="../api.html">API</a><a href="../proofs.html">Proofs</a><a href="../benchmarks.html">Benchmarks</a>
+    </nav>
+    <div class="header-actions">
+      <button type="button" class="search-trigger" id="search-trigger" aria-label="Search documentation and API">
+        <span>Search</span><span class="search-kbd">&#8984;K</span>
+      </button>
+      <a class="icon-link" href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a class="icon-link" href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">Menu</button>
+    </div>
+  </div>
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="../tutorial/index.html">Tutorial</a><a href="../topics/bridging.html" class="is-active">Topics</a><a href="../api.html">API</a><a href="../proofs.html">Proofs</a><a href="../benchmarks.html">Benchmarks</a>
+      <a href="../architecture.html">Architecture</a>
+      <a href="../from-tokio.html">Coming from Tokio</a>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+    </nav>
+  </div>
+</header>
+  <div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation sections"><div class="side-group"><div class="side-title">Tutorial</div><ul><li><a href="../tutorial/index.html">Overview</a></li><li><a href="../tutorial/setup.html">Setup</a></li><li><a href="../tutorial/hello.html">Hello Mini-Redis</a></li><li><a href="../tutorial/spawning.html">Spawning</a></li><li><a href="../tutorial/shared-state.html">Shared State</a></li><li><a href="../tutorial/channels.html">Channels</a></li><li><a href="../tutorial/io.html">I/O</a></li><li><a href="../tutorial/framing.html">Framing</a></li><li><a href="../tutorial/async-in-depth.html">Async in Depth</a></li><li><a href="../tutorial/select-and-streams.html">Select and Streams</a></li></ul></div><div class="side-group"><div class="side-title">Topics</div><ul><li><a href="../topics/bridging.html">Bridging with Sync Code</a></li><li><a href="../topics/shutdown.html" class="is-current">Graceful Shutdown</a></li><li><a href="../topics/testing.html">Deterministic Testing</a></li><li><a href="../topics/observability.html">Metrics and Task Dumps</a></li><li><a href="../topics/glossary.html">Glossary</a></li></ul></div><div class="side-group"><div class="side-title">Reference</div><ul><li><a href="../api.html">API Reference</a></li><li><a href="../from-tokio.html">Coming from Tokio</a></li><li><a href="../architecture.html">Architecture</a></li><li><a href="../proofs.html">Formal Proofs</a></li><li><a href="../benchmarks.html">Benchmarks</a></li></ul></div></aside>
+  <main id="content" class="docs-article">
+    <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-expanded="false">Chapters &amp; guides</button>
+    <article class="prose">
+      <h1>Graceful Shutdown</h1>
+      <p class="lead">Tell running tasks to stop, wait for in-flight connections to finish, and enforce a hard drain timeout.</p>
+      
+<h2 id="three-parts-of-clean-shutdown">Three parts of clean shutdown</h2>
+<p>Shutting down a server abruptly drops in-flight replies and can corrupt stateful protocols. Clean shutdown separates three steps:</p>
+<ol>
+  <li><strong>Signal</strong> every task to stop accepting new work via a <code>CancellationToken</code>.</li>
+  <li><strong>Track</strong> every active task using a <code>TaskTracker</code>.</li>
+  <li><strong>Drain</strong> until all tracked tasks exit or a bounded timeout elapses.</li>
+</ol>
+
+<h2 id="using-gracefulshutdown">Using GracefulShutdown</h2>
+<p><code>rattle_async::GracefulShutdown</code> combines <code>CancellationToken</code> and <code>TaskTracker</code> into one small helper:</p>
+<div class="code-wrap"><div class="code-bar"><span class="code-file">shutdown.rt</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-rattle"><span class="tok-kw">use</span> rattle_async::{<span class="tok-type">GracefulShutdown</span>, <span class="tok-type">Handle</span>};
+<span class="tok-kw">use</span> rattle_async::task::{<span class="tok-type">EitherOut</span>, race};
+
+<span class="tok-proof-attr">#[partial]</span>
+<span class="tok-proof-attr">#[unconfined]</span>
+<span class="tok-kw">async</span> <span class="tok-kw">fn</span> <span class="tok-fn">run_server</span>(h: <span class="tok-type">Handle</span>) {
+    <span class="tok-kw">let</span> listener = h.<span class="tok-fn">tcp_bind_addr</span>(<span class="tok-string">&quot;127.0.0.1:8080&quot;</span>).<span class="tok-fn">unwrap</span>();
+    <span class="tok-kw">let</span> shutdown = <span class="tok-type">GracefulShutdown</span>::<span class="tok-fn">new</span>();
+    <span class="tok-kw">let</span> accept_stop = shutdown.<span class="tok-fn">token</span>();
+
+    <span class="tok-kw">loop</span> {
+        <span class="tok-kw">match</span> <span class="tok-fn">race</span>(listener.<span class="tok-fn">accept</span>(), accept_stop.<span class="tok-fn">cancelled</span>()).<span class="tok-kw">await</span> {
+            <span class="tok-type">EitherOut</span>::<span class="tok-type">Second</span>(()) =&gt; <span class="tok-kw">break</span>,
+            <span class="tok-type">EitherOut</span>::<span class="tok-type">First</span>(<span class="tok-type">Ok</span>((stream, _))) =&gt; {
+                <span class="tok-kw">let</span> _ = shutdown.<span class="tok-fn">spawn</span>(&amp;h, |tok| <span class="tok-kw">async</span> <span class="tok-kw">move</span> {
+                    <span class="tok-fn">handle_connection</span>(stream, tok).<span class="tok-kw">await</span>;
+                });
+            }
+            <span class="tok-type">EitherOut</span>::<span class="tok-type">First</span>(<span class="tok-type">Err</span>(_)) =&gt; <span class="tok-kw">break</span>,
+        }
+    }
+
+    <span class="tok-comment">// Trigger cancellation (if not already triggered) and wait up to 5 seconds.</span>
+    <span class="tok-kw">let</span> all_drained = shutdown.<span class="tok-fn">drain_with_timeout</span>(&amp;h, <span class="tok-number">5_000</span>).<span class="tok-kw">await</span>;
+    <span class="tok-macro">println!</span>(<span class="tok-string">&quot;graceful drain complete: {all_drained}&quot;</span>);
+}</code></pre></div>
+
+<h2 id="handling-os-signals">Handling OS signals</h2>
+<p>Wire <code>rattle_async::signal::ctrl_c(&amp;h).await</code> (or <code>shutdown.trigger()</code> from an admin command or test harness) to start the drain sequence cleanly.</p>
+
+      <nav class="doc-pager" aria-label="Chapter navigation"><a class="pager-link prev" href="../topics/bridging.html"><span class="pager-dir">Previous</span><span class="pager-label">Bridging with Sync Code</span></a><a class="pager-link next" href="../topics/testing.html"><span class="pager-dir">Next</span><span class="pager-label">Deterministic Testing</span></a></nav>
+    </article>
+  </main>
+  <aside class="docs-toc" aria-label="On this page"><div class="toc-title">On this page</div><ul><li><a href="#three-parts-of-clean-shutdown">Three parts of clean shutdown</a></li><li><a href="#using-gracefulshutdown">Using GracefulShutdown</a></li><li><a href="#handling-os-signals">Handling OS signals</a></li></ul></aside>
+</div>
+  <footer class="site-footer">
+  <div class="footer-inner">
+    <div class="footer-col">
+      <div class="footer-title">rattle-async</div>
+      <p class="footer-note">Asynchronous networking runtime for Rattle. Apache-2.0 licensed.</p>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Documentation</div>
+      <a href="../tutorial/index.html">Mini-Redis Tutorial</a>
+      <a href="../topics/bridging.html">Topic Guides</a>
+      <a href="../api.html">API Reference</a>
+      <a href="../from-tokio.html">Coming from Tokio</a>
+      <a href="../architecture.html">Architecture</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Verification</div>
+      <a href="../proofs.html">Formal Proofs &amp; Claims</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/SECURITY.md">Security Policy</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/ROADMAP.md">Roadmap</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Ecosystem</div>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls (TLS 1.3)</a>
+      <a href="https://maraca.dev">maraca.dev registry</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub repository</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/releases">Releases</a>
+    </div>
+  </div>
+</footer>
+  <div class="search-backdrop" id="search-backdrop" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search rattle-async docs">
+      <div class="search-input-row">
+        <input class="search-input" id="search-input" type="search" placeholder="Search guides, proofs, and public API symbols..." autocomplete="off">
+        <button type="button" class="copy-btn" id="search-close">Esc</button>
+      </div>
+      <div class="search-results" id="search-results"></div>
+    </div>
+  </div>
+  <script src="../app.js"></script>
+</body>
+</html>

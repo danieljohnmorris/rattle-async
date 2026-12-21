@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hello Mini-Redis | rattle-async</title>
+  <meta name="description" content="Start the runtime, bind a TCP socket with string address parsing, and exchange your first PING/PONG frame.">
+  <meta property="og:title" content="Hello Mini-Redis | rattle-async">
+  <meta property="og:description" content="Start the runtime, bind a TCP socket with string address parsing, and exchange your first PING/PONG frame.">
+  <meta property="og:image" content="https://danieljohnmorris.github.io/rattle-async/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../styles.css">
+  <script>
+    (function () {
+      try {
+        var q = window.location.search;
+        var saved = q.indexOf("theme=dark") !== -1 ? "dark" : (q.indexOf("theme=light") !== -1 ? "light" : localStorage.getItem("ra-theme"));
+        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body class="page-docs">
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="../index.html" aria-label="rattle-async home">
+      <img class="brand-logo logo-light" src="../assets/logo.svg" alt="rattle-async" height="28">
+      <img class="brand-logo logo-dark" src="../assets/logo-dark.svg" alt="rattle-async" height="28">
+    </a>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="../tutorial/index.html" class="is-active">Tutorial</a><a href="../topics/bridging.html">Topics</a><a href="../api.html">API</a><a href="../proofs.html">Proofs</a><a href="../benchmarks.html">Benchmarks</a>
+    </nav>
+    <div class="header-actions">
+      <button type="button" class="search-trigger" id="search-trigger" aria-label="Search documentation and API">
+        <span>Search</span><span class="search-kbd">&#8984;K</span>
+      </button>
+      <a class="icon-link" href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a class="icon-link" href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">Menu</button>
+    </div>
+  </div>
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="../tutorial/index.html" class="is-active">Tutorial</a><a href="../topics/bridging.html">Topics</a><a href="../api.html">API</a><a href="../proofs.html">Proofs</a><a href="../benchmarks.html">Benchmarks</a>
+      <a href="../architecture.html">Architecture</a>
+      <a href="../from-tokio.html">Coming from Tokio</a>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+    </nav>
+  </div>
+</header>
+  <div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation sections"><div class="side-group"><div class="side-title">Tutorial</div><ul><li><a href="../tutorial/index.html">Overview</a></li><li><a href="../tutorial/setup.html">Setup</a></li><li><a href="../tutorial/hello.html" class="is-current">Hello Mini-Redis</a></li><li><a href="../tutorial/spawning.html">Spawning</a></li><li><a href="../tutorial/shared-state.html">Shared State</a></li><li><a href="../tutorial/channels.html">Channels</a></li><li><a href="../tutorial/io.html">I/O</a></li><li><a href="../tutorial/framing.html">Framing</a></li><li><a href="../tutorial/async-in-depth.html">Async in Depth</a></li><li><a href="../tutorial/select-and-streams.html">Select and Streams</a></li></ul></div><div class="side-group"><div class="side-title">Topics</div><ul><li><a href="../topics/bridging.html">Bridging with Sync Code</a></li><li><a href="../topics/shutdown.html">Graceful Shutdown</a></li><li><a href="../topics/testing.html">Deterministic Testing</a></li><li><a href="../topics/observability.html">Metrics and Task Dumps</a></li><li><a href="../topics/glossary.html">Glossary</a></li></ul></div><div class="side-group"><div class="side-title">Reference</div><ul><li><a href="../api.html">API Reference</a></li><li><a href="../from-tokio.html">Coming from Tokio</a></li><li><a href="../architecture.html">Architecture</a></li><li><a href="../proofs.html">Formal Proofs</a></li><li><a href="../benchmarks.html">Benchmarks</a></li></ul></div></aside>
+  <main id="content" class="docs-article">
+    <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-expanded="false">Chapters &amp; guides</button>
+    <article class="prose">
+      <h1>Hello Mini-Redis</h1>
+      <p class="lead">Start the runtime, bind a TCP socket with string address parsing, and exchange your first PING/PONG frame.</p>
+      
+<h2 id="starting-a-runtime">Starting a runtime</h2>
+<p>In Rust's Tokio, a <code>#[tokio::main]</code> macro hides runtime startup and stores a runtime pointer in thread-local storage. Rattle avoids implicit thread-local state so code stays explicit and prover-friendly. Instead, pass a closure to <code>rattle_async::run</code> and receive a cheap-to-clone <code>Handle</code>:</p>
+<div class="code-wrap"><div class="code-bar"><span class="code-file">src/main.rt</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-rattle"><span class="tok-kw">use</span> rattle_async::run;
+
+<span class="tok-proof-attr">#[partial]</span>
+<span class="tok-proof-attr">#[unconfined]</span>
+<span class="tok-kw">fn</span> <span class="tok-fn">main</span>() -&gt; <span class="tok-type">u8</span> {
+    <span class="tok-kw">let</span> res = <span class="tok-fn">run</span>(|h| <span class="tok-kw">async</span> <span class="tok-kw">move</span> {
+        <span class="tok-kw">let</span> listener = h.<span class="tok-fn">tcp_bind_addr</span>(<span class="tok-string">&quot;127.0.0.1:6379&quot;</span>)?;
+        <span class="tok-macro">println!</span>(<span class="tok-string">&quot;listening on 127.0.0.1:6379&quot;</span>);
+
+        <span class="tok-kw">let</span> (<span class="tok-kw">mut</span> socket, peer) = listener.<span class="tok-fn">accept</span>().<span class="tok-kw">await</span>?;
+        <span class="tok-macro">println!</span>(<span class="tok-string">&quot;accepted client from {:?}&quot;</span>, peer);
+
+        <span class="tok-kw">let</span> <span class="tok-kw">mut</span> buf = [<span class="tok-number">0u8</span>; <span class="tok-number">512</span>];
+        <span class="tok-kw">let</span> n = socket.<span class="tok-fn">read</span>(&amp;<span class="tok-kw">mut</span> buf).<span class="tok-kw">await</span>?;
+        <span class="tok-kw">if</span> n &gt; <span class="tok-number">0</span> {
+            socket.<span class="tok-fn">write_all</span>(<span class="tok-string">b&quot;+PONG\r\n&quot;</span>).<span class="tok-kw">await</span>?;
+        }
+        <span class="tok-type">Ok</span>::&lt;(), std::io::<span class="tok-type">Error</span>&gt;(())
+    });
+    <span class="tok-kw">if</span> res.<span class="tok-fn">is_ok</span>() { <span class="tok-number">0</span> } <span class="tok-kw">else</span> { <span class="tok-number">1</span> }
+}</code></pre></div>
+
+<h2 id="breaking-down-each-line">Breaking down each line</h2>
+<ul>
+  <li><code>run(|h| async move { ... })</code> creates a multi-threaded work-stealing runtime with inline OS polling, drives the outer future to completion, and returns its result. Use <code>run_local(|h| ...)</code> when you want a single-threaded inline runtime.</li>
+  <li><code>h.tcp_bind_addr("127.0.0.1:6379")</code> parses the IPv4 address using the <code>#[never_panics]</code> parser <code>SocketAddrV4::parse</code> (which also accepts Go-style <code>":6379"</code>) and binds a non-blocking TCP listener registered with the reactor.</li>
+  <li><code>listener.accept().await</code> suspends only the current task until the OS notifies readiness via <code>kqueue</code> or <code>epoll</code>.</li>
+  <li><code>socket.read(&amp;mut buf).await</code> and <code>socket.write_all(...).await</code> read and write directly without requiring manual <code>&amp;pin mut</code> projections.</li>
+</ul>
+
+<h2 id="connecting-a-client">Connecting a client</h2>
+<p>On the client side, use <code>h.tcp_connect_addr</code> for numeric IPv4 addresses or <code>h.tcp_connect_str("example.com:443")</code> when you want automatic non-blocking RFC 1035 DNS lookup:</p>
+<div class="code-wrap"><div class="code-bar"><span class="code-file">client_ping.rt</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-rattle"><span class="tok-kw">let</span> <span class="tok-kw">mut</span> client = h.<span class="tok-fn">tcp_connect_addr</span>(<span class="tok-string">&quot;127.0.0.1:6379&quot;</span>).<span class="tok-kw">await</span>?;
+client.<span class="tok-fn">write_all</span>(<span class="tok-string">b&quot;*1\r\n$4\r\nPING\r\n&quot;</span>).<span class="tok-kw">await</span>?;
+<span class="tok-kw">let</span> <span class="tok-kw">mut</span> reply = [<span class="tok-number">0u8</span>; <span class="tok-number">64</span>];
+<span class="tok-kw">let</span> n = client.<span class="tok-fn">read</span>(&amp;<span class="tok-kw">mut</span> reply).<span class="tok-kw">await</span>?;
+<span class="tok-macro">println!</span>(<span class="tok-string">&quot;reply: {}&quot;</span>, core::<span class="tok-type">str</span>::<span class="tok-fn">from_utf8</span>(&amp;reply[..n]).<span class="tok-fn">unwrap_or</span>(<span class="tok-string">&quot;&quot;</span>));</code></pre></div>
+
+<p>Right now our server handles one client and exits. Next we will loop over incoming connections and spawn an independent task per client.</p>
+
+      <nav class="doc-pager" aria-label="Chapter navigation"><a class="pager-link prev" href="../tutorial/setup.html"><span class="pager-dir">Previous</span><span class="pager-label">Setup</span></a><a class="pager-link next" href="../tutorial/spawning.html"><span class="pager-dir">Next</span><span class="pager-label">Spawning</span></a></nav>
+    </article>
+  </main>
+  <aside class="docs-toc" aria-label="On this page"><div class="toc-title">On this page</div><ul><li><a href="#starting-a-runtime">Starting a runtime</a></li><li><a href="#breaking-down-each-line">Breaking down each line</a></li><li><a href="#connecting-a-client">Connecting a client</a></li></ul></aside>
+</div>
+  <footer class="site-footer">
+  <div class="footer-inner">
+    <div class="footer-col">
+      <div class="footer-title">rattle-async</div>
+      <p class="footer-note">Asynchronous networking runtime for Rattle. Apache-2.0 licensed.</p>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Documentation</div>
+      <a href="../tutorial/index.html">Mini-Redis Tutorial</a>
+      <a href="../topics/bridging.html">Topic Guides</a>
+      <a href="../api.html">API Reference</a>
+      <a href="../from-tokio.html">Coming from Tokio</a>
+      <a href="../architecture.html">Architecture</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Verification</div>
+      <a href="../proofs.html">Formal Proofs &amp; Claims</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/SECURITY.md">Security Policy</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/ROADMAP.md">Roadmap</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Ecosystem</div>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls (TLS 1.3)</a>
+      <a href="https://maraca.dev">maraca.dev registry</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub repository</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/releases">Releases</a>
+    </div>
+  </div>
+</footer>
+  <div class="search-backdrop" id="search-backdrop" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search rattle-async docs">
+      <div class="search-input-row">
+        <input class="search-input" id="search-input" type="search" placeholder="Search guides, proofs, and public API symbols..." autocomplete="off">
+        <button type="button" class="copy-btn" id="search-close">Esc</button>
+      </div>
+      <div class="search-results" id="search-results"></div>
+    </div>
+  </div>
+  <script src="../app.js"></script>
+</body>
+</html>

@@ -1,214 +1,369 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<html lang="en" data-root="">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>rattle-async — Async Runtime for Rattle</title>
-  <meta name="description" content="Pure-Rattle async runtime with inline OS reactors, deterministic network simulation, and seven AnTT-verified kernels.">
+  <title>rattle-async</title>
+  <meta name="description" content="An event-driven, non-blocking I/O runtime for Rattle with inline OS reactors, AnTT-proved concurrency kernels, and deterministic simulation.">
   <meta property="og:title" content="rattle-async">
-  <meta property="og:description" content="Pure-Rattle async runtime with inline OS reactors, SimCluster, and AnTT-verified concurrency kernels.">
+  <meta property="og:description" content="An event-driven, non-blocking I/O runtime for Rattle with inline OS reactors, AnTT-proved concurrency kernels, and deterministic simulation.">
   <meta property="og:image" content="https://danieljohnmorris.github.io/rattle-async/assets/social-preview.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="styles.css">
+  <script>
+    (function () {
+      try {
+        var q = window.location.search;
+        var saved = q.indexOf("theme=dark") !== -1 ? "dark" : (q.indexOf("theme=light") !== -1 ? "light" : localStorage.getItem("ra-theme"));
+        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
+  <a class="skip-link" href="#content">Skip to content</a>
   <header class="site-header">
-    <div class="header-inner">
-      <a class="logo" href="index.html">
-        <span>rattle-async</span>
-        <span class="logo-ver">0.7.0</span>
-      </a>
-      <nav class="nav-links" aria-label="Primary">
-        <a href="index.html" class="current">Overview</a>
-        <a href="tutorial.html">Tutorial</a>
-        <a href="from-tokio.html">From Tokio</a>
-        <a href="architecture.html">Architecture</a>
-        <a href="benchmarks.html">Benchmarks</a>
-        <span class="nav-sep" aria-hidden="true"></span>
-        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
-      </nav>
+  <div class="header-inner">
+    <a class="brand" href="index.html" aria-label="rattle-async home">
+      <img class="brand-logo logo-light" src="assets/logo.svg" alt="rattle-async" height="28">
+      <img class="brand-logo logo-dark" src="assets/logo-dark.svg" alt="rattle-async" height="28">
+    </a>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="tutorial/index.html">Tutorial</a><a href="topics/bridging.html">Topics</a><a href="api.html">API</a><a href="proofs.html">Proofs</a><a href="benchmarks.html">Benchmarks</a>
+    </nav>
+    <div class="header-actions">
+      <button type="button" class="search-trigger" id="search-trigger" aria-label="Search documentation and API">
+        <span>Search</span><span class="search-kbd">&#8984;K</span>
+      </button>
+      <a class="icon-link" href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a class="icon-link" href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">Menu</button>
     </div>
-  </header>
+  </div>
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="tutorial/index.html">Tutorial</a><a href="topics/bridging.html">Topics</a><a href="api.html">API</a><a href="proofs.html">Proofs</a><a href="benchmarks.html">Benchmarks</a>
+      <a href="architecture.html">Architecture</a>
+      <a href="from-tokio.html">Coming from Tokio</a>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+    </nav>
+  </div>
+</header>
+  <main id="content" class="home-main">
+  <section class="hero">
+    <h1>Build reliable network applications in Rattle.</h1>
+    <p class="hero-sub">
+      <code>rattle-async</code> is an event-driven, non-blocking I/O runtime for Rattle with inline OS reactors,
+      machine-checked concurrency kernels, and deterministic cluster simulation.
+    </p>
+    <div class="install-pill">
+      <span class="prompt">$</span>
+      <code>maraca add rattle_async</code>
+      <button type="button" class="copy-btn" data-copy-text="maraca add rattle_async">Copy</button>
+    </div>
+    <div class="hero-cta">
+      <a class="btn btn-primary" href="tutorial/index.html">Start the Tutorial</a>
+      <a class="btn btn-secondary" href="api.html">Browse API</a>
+    </div>
+  </section>
 
-  <main>
-    <section class="hero">
-      <div class="container hero-grid">
-        <div>
-          <h1>Async networking in Rattle, verified in AnTT.</h1>
-          <p class="hero-sub">
-            Native OS reactors, six execution modes, deterministic fault simulation, and seven proved concurrency kernels with zero C dependencies.
-          </p>
-          <div class="hero-actions">
-            <div class="install-cmd">
-              <span>$ maraca add rattle_async</span>
-              <button type="button" data-copy="maraca add rattle_async">Copy</button>
-            </div>
-            <div class="hero-btns">
-              <a class="btn-primary" href="tutorial.html">Get started</a>
-              <a class="btn-secondary" href="benchmarks.html">Benchmarks</a>
-            </div>
-          </div>
-        </div>
+  <section class="section" aria-label="Core design properties">
+    <div class="pillars">
+      <div class="pillar">
+        <h3>Fast</h3>
+        <p>Inline <code>kqueue</code>, <code>epoll</code>, <code>io_uring</code>, and <code>poll</code> drivers park directly on worker threads, paired with lock-free Chase-Lev work-stealing deques and LIFO task slots.</p>
+      </div>
+      <div class="pillar">
+        <h3>Reliable</h3>
+        <p>Uses Rattle native <code>pin</code> fields, one-word <code>core::task::Task</code> wakers, explicit <code>Handle</code> passing, zero C code, and AnTT-proved protocol kernels.</p>
+      </div>
+      <div class="pillar">
+        <h3>Deterministic</h3>
+        <p>Run the same application tasks inside <code>SimRuntime</code> or <code>SimCluster</code> to inject latency, packet drops, partitions, and host crashes with bit-for-bit replay.</p>
+      </div>
+      <div class="pillar">
+        <h3>Composable</h3>
+        <p>Choose from six execution modes under one <code>RuntimeBuilder</code>, or depend solely on the zero-OS <code>rattle_async_core</code> crate in reusable libraries.</p>
+      </div>
+    </div>
+  </section>
 
-        <div class="code-box">
-          <div class="code-box-head">
-            <span>examples/tcp_echo/src/main.rt</span>
-            <span>multi-thread inline driver</span>
-          </div>
-<pre>use rattle_async::io::{read, write_all};
-use rattle_async::net::SocketAddrV4;
-use rattle_async::RuntimeBuilder;
+  <section class="section">
+    <div class="section-header">
+      <h2>Compile-time concurrency contracts</h2>
+      <p>Waking a task while another thread is polling it must record <code>STATE_NOTIFIED</code> so the wakeup is never dropped. AnTT proves this transition total with zero axioms, and aborts compilation if a regression breaks it.</p>
+    </div>
+    <div class="proof-tabs" role="tablist" aria-label="Verified contract versus injected bug">
+      <button type="button" class="proof-tab is-active" role="tab" aria-selected="true" data-proof-tab="verified">Verified contract</button>
+      <button type="button" class="proof-tab" role="tab" aria-selected="false" data-proof-tab="bug">Inject a 1-line bug</button>
+    </div>
+    <div class="proof-panel is-active" data-proof-panel="verified">
+      <p class="proof-meta">Checked by <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/crates/core/tests/proofs.antt"><code>crates/core/tests/proofs.antt</code></a> (<code>0 axioms</code>, <code>0 holes</code> across all three targets). <a href="proofs.html">See all 7 proved kernels &rarr;</a></p>
+      <div class="code-wrap"><div class="code-bar"><span class="code-file">crates/core/tests/verify_core.rt</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-rattle"><span class="tok-proof-attr">#![total]</span>
 
-#[partial]
-#[unconfined]
-fn main() -&gt; u8 {
-    let Ok(rt) = RuntimeBuilder::new_multi_thread()
-        .worker_threads(4)
-        .max_blocking_threads(16)
-        .build() else { return 1; };
+<span class="tok-kw">fn</span> <span class="tok-fn">on_wake</span>(state: <span class="tok-type">u8</span>) -&gt; <span class="tok-type">Transition</span>
+    <span class="tok-proof">requires</span> valid { state <span class="tok-proof">≤</span> <span class="tok-number">5</span> }
+    <span class="tok-proof">ensures</span> closed { (result.next <span class="tok-proof">≤</span> <span class="tok-number">5</span>) <span class="tok-proof">×</span> (result.flag <span class="tok-proof">≤</span> <span class="tok-number">1</span>) }
+    <span class="tok-proof">ensures</span> from_idle { state <span class="tok-proof">≡</span> <span class="tok-number">0</span> <span class="tok-proof">→</span> (result.next <span class="tok-proof">≡</span> <span class="tok-number">1</span>) <span class="tok-proof">×</span> (result.flag <span class="tok-proof">≡</span> <span class="tok-number">1</span>) }
+    <span class="tok-proof">ensures</span> from_polling { state <span class="tok-proof">≡</span> <span class="tok-number">2</span> <span class="tok-proof">→</span> (result.next <span class="tok-proof">≡</span> <span class="tok-number">3</span>) <span class="tok-proof">×</span> (result.flag <span class="tok-proof">≡</span> <span class="tok-number">0</span>) }
+    <span class="tok-proof">ensures</span> terminal_done { state <span class="tok-proof">≡</span> <span class="tok-number">4</span> <span class="tok-proof">→</span> (result.next <span class="tok-proof">≡</span> <span class="tok-number">4</span>) <span class="tok-proof">×</span> (result.flag <span class="tok-proof">≡</span> <span class="tok-number">0</span>) }
+{
+    <span class="tok-kw">if</span> state == <span class="tok-const">STATE_IDLE</span> {
+        <span class="tok-type">Transition</span> { next: <span class="tok-const">STATE_SCHEDULED</span>, flag: <span class="tok-number">1</span> }
+    } <span class="tok-kw">else</span> <span class="tok-kw">if</span> state == <span class="tok-const">STATE_POLLING</span> {
+        <span class="tok-type">Transition</span> { next: <span class="tok-const">STATE_NOTIFIED</span>, flag: <span class="tok-number">0</span> }
+    } <span class="tok-kw">else</span> {
+        <span class="tok-type">Transition</span> { next: state, flag: <span class="tok-number">0</span> }
+    }
+}</code></pre></div>
+    </div>
+    <div class="proof-panel" data-proof-panel="bug">
+      <p class="proof-meta">Mutation <code>lost-wakeup-during-poll</code> drops a wakeup arriving during <code>STATE_POLLING</code>. Verbatim AnTT compiler rejection:</p>
+      <div class="code-wrap"><div class="code-bar"><span class="code-file">rattle theorem (mutated)</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-diff"><span class="tok-del">- Transition { next: STATE_NOTIFIED, flag: 0 }</span>
+<span class="tok-add">+ Transition { next: STATE_POLLING, flag: 0 }</span>
 
-    rt.block_on_with(|h| async move {
-        let addr = SocketAddrV4::localhost(8080);
-        let Ok(l) = h.tcp_bind(addr) else { return 1; };
-        while let Ok((mut s, _)) = l.accept().await {
-            let _ = h.spawn_named("echo", async move {
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = read(&amp;pin mut s, &amp;mut buf).await {
-                    if n == 0 { break; }
-                    let r = write_all(&amp;pin mut s, &amp;buf[..n]).await;
-                    if r.is_err() { break; }
+<span class="tok-comment">[prove] proving theorem for `negcap_rattle_async` (mut.rt) ...</span>
+
+<span class="tok-err">error: `on_wake` has goals that its tactic doesn&#x27;t prove</span>
+<span class="tok-comment">  --&gt; verify_mutated.rt:46:1</span>
+   |
+46 | fn on_wake(state: u8) -&gt; Transition
+   | ^
+      this-call : ThisCall
+      args : { state : ℕ; }
+      requires : ⟦valid : state ≤ 5⟧ where state = args.state
+      ranges : { state : args.state &lt; (2 ^ 8); }
+      if-state-eq0 : { value : Transition-Value; branch :
+      | inl way
+        if-state-eq0 : { is : args.state ≡ 0; }
+        value-is : if-state-eq0.value ≡ { next = 1; flag = 1; }
+      | inr way
+        if-state-eq0 : { is : ¬ (args.state ≡ 0); }
+        if-state-eq2 : { value : Transition-Value; branch :
+        | inl way
+          if-state-eq2 : { is : args.state ≡ 2; }
+          value-is : if-state-eq2.value ≡ { next = 2; flag = 0; }
+        | inr way
+          if-state-eq2 : { is : ¬ (args.state ≡ 2); }
+          value-is : if-state-eq2.value ≡ { next = args.state; flag = 0; }
+        }
+        ranges-if-state-eq2 : { value-next : if-state-eq2.value.next &lt; (2 ^ 8); value-flag : if-state-eq2.value.flag &lt; (2 ^ 8); }
+        value-is : if-state-eq0.value ≡ if-state-eq2.value
+      }
+      ranges-if-state-eq0 : { value-next; value-flag; }
+<span class="tok-err">    goal returns-clause-from_polling, line 62 : ⟦state ≡ 2 → (result.next ≡ 3) × (result.flag ≡ 0)⟧ where state = args.state, result = if-state-eq0.value</span>
+<span class="tok-err">    if a goal is false, fix the code, its contract or an invariant</span>
+<span class="tok-err">    otherwise answer each goal in proofs/, like this:</span>
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.negcap_rattle_async.crate.needs use on_wake-returns-clause-from_polling-goal
+<span class="tok-err">      pub on_wake-returns-clause-from_polling {𝓁} : on_wake-returns-clause-from_polling-goal {𝓁}</span>
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      on_wake-returns-clause-from_polling known = grind_qf
+
+found 1 error
+<span class="tok-del">-&gt; rattle theorem exited with code 1 (0 binary bytes emitted)</span></code></pre></div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-header">
+      <h2>The stack</h2>
+      <p>Start with a single multi-threaded entry point, split protocol crates onto the zero-OS core, test distributed failure modes deterministically, and layer TLS 1.3 directly on top.</p>
+    </div>
+    <div class="stack-tabs" role="tablist" aria-label="Stack examples">
+      <button type="button" class="stack-tab is-active" role="tab" aria-selected="true" data-stack-tab="runtime">rattle_async</button>
+      <button type="button" class="stack-tab" role="tab" aria-selected="false" data-stack-tab="core">rattle_async_core</button>
+      <button type="button" class="stack-tab" role="tab" aria-selected="false" data-stack-tab="sim">SimCluster</button>
+      <button type="button" class="stack-tab" role="tab" aria-selected="false" data-stack-tab="tls">rattle-tls</button>
+    </div>
+
+    <div class="stack-panel is-active" data-stack-panel="runtime">
+      <div class="stack-copy">
+        <h3>Batteries-included networking</h3>
+        <p><code>rattle_async::run</code> boots a multi-threaded work-stealing runtime with inline OS polling, string address parsing, and async DNS resolution.</p>
+        <p><a href="tutorial/hello.html">Read the Hello Mini-Redis chapter &rarr;</a></p>
+      </div>
+      <div><div class="code-wrap"><div class="code-bar"><span class="code-file">src/main.rt</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-rattle"><span class="tok-kw">use</span> rattle_async::run;
+
+<span class="tok-proof-attr">#[partial]</span>
+<span class="tok-proof-attr">#[unconfined]</span>
+<span class="tok-kw">fn</span> <span class="tok-fn">main</span>() -&gt; <span class="tok-type">u8</span> {
+    <span class="tok-kw">let</span> res = <span class="tok-fn">run</span>(|h| <span class="tok-kw">async</span> <span class="tok-kw">move</span> {
+        <span class="tok-kw">let</span> listener = h.<span class="tok-fn">tcp_bind_addr</span>(<span class="tok-string">&quot;127.0.0.1:8080&quot;</span>)?;
+        <span class="tok-kw">while</span> <span class="tok-kw">let</span> <span class="tok-type">Ok</span>((<span class="tok-kw">mut</span> socket, _peer)) = listener.<span class="tok-fn">accept</span>().<span class="tok-kw">await</span> {
+            <span class="tok-kw">let</span> _ = h.<span class="tok-fn">spawn</span>(<span class="tok-kw">async</span> <span class="tok-kw">move</span> {
+                <span class="tok-kw">let</span> <span class="tok-kw">mut</span> buf = [<span class="tok-number">0u8</span>; <span class="tok-number">4096</span>];
+                <span class="tok-kw">while</span> <span class="tok-kw">let</span> <span class="tok-type">Ok</span>(n) = socket.<span class="tok-fn">read</span>(&amp;<span class="tok-kw">mut</span> buf).<span class="tok-kw">await</span> {
+                    <span class="tok-kw">if</span> n == <span class="tok-number">0</span> || socket.<span class="tok-fn">write_all</span>(&amp;buf[..n]).<span class="tok-kw">await</span>.<span class="tok-fn">is_err</span>() {
+                        <span class="tok-kw">break</span>;
+                    }
                 }
             });
         }
-        0
-    })
-}</pre>
-        </div>
+        <span class="tok-type">Ok</span>::&lt;(), std::io::<span class="tok-type">Error</span>&gt;(())
+    });
+    <span class="tok-kw">if</span> res.<span class="tok-fn">is_ok</span>() { <span class="tok-number">0</span> } <span class="tok-kw">else</span> { <span class="tok-number">1</span> }
+}</code></pre></div></div>
+    </div>
+
+    <div class="stack-panel" data-stack-panel="core">
+      <div class="stack-copy">
+        <h3>Zero-OS async core</h3>
+        <p><code>rattle_async_core</code> holds <code>AsyncRead</code>, <code>AsyncWrite</code>, <code>Stream</code>, combinators, and proved state transitions so protocol libraries never lock users into one executor.</p>
+        <p><a href="proofs.html">Inspect the AnTT proof boundary &rarr;</a></p>
       </div>
-    </section>
+      <div><div class="code-wrap"><div class="code-bar"><span class="code-file">crates/core</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-rattle"><span class="tok-kw">use</span> rattle_async_core::{<span class="tok-type">AsyncRead</span>, <span class="tok-type">AsyncWrite</span>, <span class="tok-type">TaskState</span>, task_wake};
 
-    <div class="container">
-      <div class="feature-grid">
-        <div>
-          <h3>Inline OS reactors</h3>
-          <p><code>kqueue</code> on macOS and <code>epoll</code> or <code>io_uring</code> on Linux park directly on worker threads with zero dedicated reactor thread.</p>
-        </div>
-        <div>
-          <h3>Deterministic fault testing</h3>
-          <p><code>SimRuntime</code> and <code>SimCluster</code> run multi-host TCP topologies with seeded latency, packet drops, partitions, and crashes in milliseconds.</p>
-        </div>
-        <div>
-          <h3>Direct proof-to-code laws</h3>
-          <p>Seven <code>#![total]</code> AnTT kernels prove lifecycle, sync, channel, slab, scheduler, DMA, and DNS invariants with zero axioms and zero holes.</p>
-        </div>
-      </div>
-
-      <h2>Six execution modes under one builder</h2>
-      <p>Switch between single-thread inline parking, work-stealing, share-nothing thread-per-core, Linux <code>io_uring</code>, and deterministic simulation without changing task code.</p>
-
-      <div class="code-tabs">
-        <div class="tab-bar" role="tablist">
-          <button class="tab-btn" role="tab" aria-selected="true" data-tab="tpc">ThreadPerCore</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="uring">LocalIoUring</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="sim">SimCluster</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="dns">Async DNS</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="metrics">Metrics &amp; TaskDump</button>
-        </div>
-        <div class="tab-panel active" data-panel="tpc">
-<pre>use rattle_async::io::{read, write_all};
-use rattle_async::net::SocketAddrV4;
-use rattle_async::RuntimeBuilder;
-
-RuntimeBuilder::new_thread_per_core(4).run(|_core_id, h| async move {
-    let Ok(listener) = h.tcp_bind_reuseport(SocketAddrV4::localhost(8080)) else { return; };
-    while let Ok((mut sock, _)) = listener.accept().await {
-        let _ = h.spawn(async move {
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = read(&amp;pin mut sock, &amp;mut buf).await {
-                if n == 0 || write_all(&amp;pin mut sock, &amp;buf[..n]).await.is_err() { break; }
-            }
-        });
+<span class="tok-comment">// Library code depends only on rattle_async_core (zero OS deps).</span>
+<span class="tok-comment">// Traits use native Rattle `&amp;pin mut self` with zero `unsafe`.</span>
+<span class="tok-proof-attr">#[partial]</span>
+<span class="tok-kw">async</span> <span class="tok-kw">fn</span> copy_chunk&lt;R: <span class="tok-type">AsyncRead</span>, W: <span class="tok-type">AsyncWrite</span>&gt;(
+    <span class="tok-kw">mut</span> r: <span class="tok-proof">pin</span> R,
+    <span class="tok-kw">mut</span> w: <span class="tok-proof">pin</span> W,
+    buf: &amp;<span class="tok-kw">mut</span> [<span class="tok-type">u8</span>],
+) -&gt; std::io::<span class="tok-type">Result</span>&lt;<span class="tok-type">usize</span>&gt; {
+    <span class="tok-kw">let</span> n = rattle_async_core::<span class="tok-fn">read_once</span>(&amp;<span class="tok-proof">pin</span> <span class="tok-kw">mut</span> r, buf).<span class="tok-kw">await</span>?;
+    <span class="tok-kw">if</span> n &gt; <span class="tok-number">0</span> {
+        rattle_async_core::<span class="tok-fn">write_once</span>(&amp;<span class="tok-proof">pin</span> <span class="tok-kw">mut</span> w, &amp;buf[..n]).<span class="tok-kw">await</span>?;
     }
-});</pre>
-        </div>
-        <div class="tab-panel" data-panel="uring">
-<pre>use rattle_async_uring::run_thread_per_core_uring;
+    <span class="tok-type">Ok</span>(n)
+}</code></pre></div></div>
+    </div>
 
-// Single-thread !Send LocalIoUring per core: zero Mutex, zero eventfd, owned DMA buffers.
-run_thread_per_core_uring(4, 256, |_core_id, res| {
-    let Ok(mut ring) = res else { return; };
-    let mut cqes = Vec::with_capacity(64);
-    let mut i: u64 = 0;
-    while i &lt; 64 { ring.queue_nop(i); i += 1; }
-    let _ = ring.submit_and_wait(64, &amp;mut cqes);
-});</pre>
-        </div>
-        <div class="tab-panel" data-panel="sim">
-<pre>use rattle_async::RuntimeBuilder;
-
-let cluster = RuntimeBuilder::new_sim_cluster(0xdead_beef_42).build_sim_cluster();
-cluster.block_on_with(|c| async move {
-    c.add_host("client");
-    c.add_host("server");
-    c.set_latency_ms(3, 12);
-    c.set_drop_rate_pct(25);
-    c.partition("client", "server");
-    // Same seed produces bit-for-bit identical trace_hash on every run.
-});</pre>
-        </div>
-        <div class="tab-panel" data-panel="dns">
-<pre>// Pure-Rattle RFC 1035 async DNS with CNAME chaining (&lt;= 8 hops) and TC=1 TCP fallback.
-let ip = h.lookup_ipv4("api.github.com").await?;
-let stream = h.tcp_connect_host("example.com", 443).await?;</pre>
-        </div>
-        <div class="tab-panel" data-panel="metrics">
-<pre>let snap = h.metrics().snapshot();
-println!(
-    "workers={} polls={} lt_100us={} steals={} lifo_hits={} wakeups={}",
-    snap.num_workers, snap.polls_total, snap.bucket_lt_100us,
-    snap.steals_total, snap.lifo_hits_total, snap.reactor_wakeups
-);
-println!("{}", h.format_task_dump());</pre>
-        </div>
+    <div class="stack-panel" data-stack-panel="sim">
+      <div class="stack-copy">
+        <h3>Seeded failure simulation</h3>
+        <p><code>SimCluster</code> simulates multi-host TCP topologies in virtual time. Reproduce race conditions and partition recoveries deterministically in milliseconds.</p>
+        <p><a href="topics/testing.html">Read the Deterministic Testing guide &rarr;</a></p>
       </div>
+      <div><div class="code-wrap"><div class="code-bar"><span class="code-file">tests/sim_partition.rt</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-rattle"><span class="tok-kw">use</span> rattle_async::<span class="tok-type">RuntimeBuilder</span>;
 
-      <h2>Formal proof summary</h2>
-      <p>All seven <code>#![total]</code> AnTT kernels pass <code>rattle theorem</code> and <code>rattle verdict</code> across <code>arm64-macos</code>, <code>aarch64-linux</code> (<code>FROM scratch</code>, zero LSE opcodes), and <code>x86_64-linux</code>, with 22/22 negative invariant mutations rejected.</p>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>Kernel</th><th>Proved properties</th><th class="num">Verdicts</th><th class="num">Neg tests</th></tr>
-          </thead>
-          <tbody>
-            <tr><td><code>verify_core.rt</code></td><td>6-state task lifecycle, ring buffer wraparound, timer wheel math</td><td class="num">3/3</td><td class="num">3/3</td></tr>
-            <tr><td><code>verify_sync.rt</code></td><td><code>oneshot</code> single delivery, bounded <code>mpsc</code> FIFO/close, <code>Semaphore</code> permits, <code>Notify</code> epoch</td><td class="num">3/3</td><td class="num">3/3</td></tr>
-            <tr><td><code>verify_uring.rt</code></td><td>4-state <code>io_uring</code> in-flight DMA buffer ownership on cancel/CQE</td><td class="num">3/3</td><td class="num">3/3</td></tr>
-            <tr><td><code>verify_scale.rt</code></td><td>Generational <code>Slab</code> ABA epoch safety, 64-slot wheel placement, deque bounds</td><td class="num">3/3</td><td class="num">3/3</td></tr>
-            <tr><td><code>verify_channels.rt</code></td><td><code>broadcast</code> lag/wraparound, <code>watch</code> monotonicity, <code>AsyncRwLock</code> exclusivity</td><td class="num">3/3</td><td class="num">3/3</td></tr>
-            <tr><td><code>verify_runtime_laws.rt</code></td><td>LIFO starvation cap (&lt;= 3), half-steal conservation, blocking pool cap, coop budget (128)</td><td class="num">3/3</td><td class="num">3/3</td></tr>
-            <tr><td><code>verify_dns.rt</code></td><td>RFC 1035 compression pointer termination, label/QNAME/RDLENGTH bounds, TXID match, CNAME hops (&lt;= 8)</td><td class="num">3/3</td><td class="num">4/4</td></tr>
-          </tbody>
-        </table>
+<span class="tok-kw">let</span> <span class="tok-kw">mut</span> cluster = <span class="tok-type">RuntimeBuilder</span>::<span class="tok-fn">new_sim_cluster</span>(<span class="tok-number">0xC0FFEE</span>).<span class="tok-fn">build_sim_cluster</span>();
+cluster.<span class="tok-fn">add_host</span>(<span class="tok-string">&quot;client&quot;</span>);
+cluster.<span class="tok-fn">add_host</span>(<span class="tok-string">&quot;server&quot;</span>);
+cluster.<span class="tok-fn">set_latency_ms</span>(<span class="tok-number">4</span>, <span class="tok-number">12</span>);
+cluster.<span class="tok-fn">set_drop_rate_pct</span>(<span class="tok-number">10</span>);
+
+<span class="tok-comment">// Inject a network partition, advance virtual time, then heal.</span>
+cluster.<span class="tok-fn">partition</span>(<span class="tok-string">&quot;client&quot;</span>, <span class="tok-string">&quot;server&quot;</span>);
+cluster.<span class="tok-fn">run_until_idle</span>();
+cluster.<span class="tok-fn">heal</span>(<span class="tok-string">&quot;client&quot;</span>, <span class="tok-string">&quot;server&quot;</span>);
+<span class="tok-kw">let</span> stats = cluster.<span class="tok-fn">run_until_idle</span>();
+<span class="tok-comment">// Same seed always produces the exact same trace_hash.</span>
+<span class="tok-macro">assert_eq!</span>(stats.trace_hash, expected_hash);</code></pre></div></div>
+    </div>
+
+    <div class="stack-panel" data-stack-panel="tls">
+      <div class="stack-copy">
+        <h3>Pure-Rattle TLS 1.3</h3>
+        <p>Pair <code>rattle_async</code> streams with <code>rattle-tls</code> for fail-closed RFC 8446 TLS 1.3, WebPKI verification, and hybrid post-quantum <code>X25519MLKEM768</code>.</p>
+        <p><a href="https://danieljohnmorris.github.io/rattle-tls/">Visit the rattle-tls manual &rarr;</a></p>
+      </div>
+      <div><div class="code-wrap"><div class="code-bar"><span class="code-file">examples/https_get.rt</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-rattle"><span class="tok-kw">use</span> rattle_async::run_local;
+<span class="tok-kw">use</span> rattle_tls::connect_stream;
+
+<span class="tok-kw">let</span> _ = <span class="tok-fn">run_local</span>(|h| <span class="tok-kw">async</span> <span class="tok-kw">move</span> {
+    <span class="tok-kw">let</span> tcp = h.<span class="tok-fn">tcp_connect_str</span>(<span class="tok-string">&quot;example.com:443&quot;</span>).<span class="tok-kw">await</span>?;
+    <span class="tok-kw">let</span> <span class="tok-kw">mut</span> tls = <span class="tok-fn">connect_stream</span>(tcp, <span class="tok-string">&quot;example.com&quot;</span>).<span class="tok-kw">await</span>?;
+    tls.<span class="tok-fn">write_all</span>(<span class="tok-string">b&quot;GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n&quot;</span>).<span class="tok-kw">await</span>?;
+    <span class="tok-kw">let</span> <span class="tok-kw">mut</span> buf = [<span class="tok-number">0u8</span>; <span class="tok-number">4096</span>];
+    <span class="tok-kw">let</span> n = tls.<span class="tok-fn">read</span>(&amp;<span class="tok-kw">mut</span> buf).<span class="tok-kw">await</span>?;
+    <span class="tok-macro">println!</span>(<span class="tok-string">&quot;negotiated {}&quot;</span>, tls.<span class="tok-fn">negotiated_group_name</span>());
+    <span class="tok-type">Ok</span>::&lt;<span class="tok-type">usize</span>, rattle_tls::<span class="tok-type">TlsError</span>&gt;(n)
+});</code></pre></div></div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-header">
+      <h2>Six execution modes under one builder</h2>
+      <p>Keep the same task logic and switch schedulers when workload requirements change.</p>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Mode</th><th>Entry point</th><th>When to pick it</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>CurrentThread</code></td><td><code>run_local(|h| ...)</code></td><td>Single-threaded services, CLIs, and unit tests with inline reactor parking</td></tr>
+          <tr><td><code>LocalSet</code></td><td><code>LocalSet::new()</code></td><td><code>!Send</code> tasks running standalone or alongside a worker pool</td></tr>
+          <tr><td><code>MultiThread</code></td><td><code>run(|h| ...)</code></td><td>General-purpose servers with lock-free work-stealing and LIFO scheduling</td></tr>
+          <tr><td><code>ThreadPerCore</code></td><td><code>RuntimeBuilder::new_thread_per_core(n)</code></td><td>Share-nothing per-core servers balanced by <code>SO_REUSEPORT</code></td></tr>
+          <tr><td><code>IoUring</code></td><td><code>rattle_async_uring::run_thread_per_core_uring</code></td><td>Linux completion-based I/O with per-thread rings and owned buffers</td></tr>
+          <tr><td><code>SimCluster</code></td><td><code>RuntimeBuilder::new_sim_cluster(seed)</code></td><td>Seeded virtual-clock testing for multi-node protocols and timeouts</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-header">
+      <h2>When not to use rattle-async</h2>
+      <p>Async I/O pays off when you multiplex many concurrent sockets or timers. In other situations a simpler design is better.</p>
+    </div>
+    <div class="caution-grid">
+      <div class="caution-item">
+        <h3>CPU-bound computation</h3>
+        <p>Use <code>std::thread</code> directly for compute pipelines, or isolate heavy work from async workers via <code>handle.spawn_blocking</code>.</p>
+      </div>
+      <div class="caution-item">
+        <h3>Short sequential scripts</h3>
+        <p>Blocking <code>std::net</code> and <code>std::fs</code> stay easier to read when you only make one request at a time. Wrap a single runtime in <code>SyncBridge</code> if you only call one async library.</p>
+      </div>
+      <div class="caution-item">
+        <h3>Large local file I/O</h3>
+        <p>POSIX filesystems lack portable readiness notification for regular files. Plain threads or Linux <code>io_uring</code> fit heavy disk workloads better than epoll or kqueue.</p>
+      </div>
+      <div class="caution-item">
+        <h3>Runtime-agnostic libraries</h3>
+        <p>Depend only on <code>rattle_async_core</code> so downstream callers can plug in any executor or test harness.</p>
       </div>
     </div>
-  </main>
-
+  </section>
+</main>
   <footer class="site-footer">
-    <div class="footer-inner">
-      <div>rattle-async 0.7.0 · Apache-2.0</div>
-      <div class="footer-links">
-        <a href="tutorial.html">Tutorial</a>
-        <a href="from-tokio.html">From Tokio</a>
-        <a href="architecture.html">Architecture</a>
-        <a href="benchmarks.html">Benchmarks</a>
-        <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
-        <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
-      </div>
+  <div class="footer-inner">
+    <div class="footer-col">
+      <div class="footer-title">rattle-async</div>
+      <p class="footer-note">Asynchronous networking runtime for Rattle. Apache-2.0 licensed.</p>
     </div>
-  </footer>
+    <div class="footer-col">
+      <div class="footer-heading">Documentation</div>
+      <a href="tutorial/index.html">Mini-Redis Tutorial</a>
+      <a href="topics/bridging.html">Topic Guides</a>
+      <a href="api.html">API Reference</a>
+      <a href="from-tokio.html">Coming from Tokio</a>
+      <a href="architecture.html">Architecture</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Verification</div>
+      <a href="proofs.html">Formal Proofs &amp; Claims</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/SECURITY.md">Security Policy</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/ROADMAP.md">Roadmap</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Ecosystem</div>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls (TLS 1.3)</a>
+      <a href="https://maraca.dev">maraca.dev registry</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub repository</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/releases">Releases</a>
+    </div>
+  </div>
+</footer>
+  <div class="search-backdrop" id="search-backdrop" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search rattle-async docs">
+      <div class="search-input-row">
+        <input class="search-input" id="search-input" type="search" placeholder="Search guides, proofs, and public API symbols..." autocomplete="off">
+        <button type="button" class="copy-btn" id="search-close">Esc</button>
+      </div>
+      <div class="search-results" id="search-results"></div>
+    </div>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>

@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Async in Depth | rattle-async</title>
+  <meta name="description" content="How Futures, native pin fields, one-word Task wakers, inline reactors, and cooperative budgeting work under the hood.">
+  <meta property="og:title" content="Async in Depth | rattle-async">
+  <meta property="og:description" content="How Futures, native pin fields, one-word Task wakers, inline reactors, and cooperative budgeting work under the hood.">
+  <meta property="og:image" content="https://danieljohnmorris.github.io/rattle-async/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../styles.css">
+  <script>
+    (function () {
+      try {
+        var q = window.location.search;
+        var saved = q.indexOf("theme=dark") !== -1 ? "dark" : (q.indexOf("theme=light") !== -1 ? "light" : localStorage.getItem("ra-theme"));
+        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body class="page-docs">
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="../index.html" aria-label="rattle-async home">
+      <img class="brand-logo logo-light" src="../assets/logo.svg" alt="rattle-async" height="28">
+      <img class="brand-logo logo-dark" src="../assets/logo-dark.svg" alt="rattle-async" height="28">
+    </a>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="../tutorial/index.html" class="is-active">Tutorial</a><a href="../topics/bridging.html">Topics</a><a href="../api.html">API</a><a href="../proofs.html">Proofs</a><a href="../benchmarks.html">Benchmarks</a>
+    </nav>
+    <div class="header-actions">
+      <button type="button" class="search-trigger" id="search-trigger" aria-label="Search documentation and API">
+        <span>Search</span><span class="search-kbd">&#8984;K</span>
+      </button>
+      <a class="icon-link" href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a class="icon-link" href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">Menu</button>
+    </div>
+  </div>
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="../tutorial/index.html" class="is-active">Tutorial</a><a href="../topics/bridging.html">Topics</a><a href="../api.html">API</a><a href="../proofs.html">Proofs</a><a href="../benchmarks.html">Benchmarks</a>
+      <a href="../architecture.html">Architecture</a>
+      <a href="../from-tokio.html">Coming from Tokio</a>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+    </nav>
+  </div>
+</header>
+  <div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation sections"><div class="side-group"><div class="side-title">Tutorial</div><ul><li><a href="../tutorial/index.html">Overview</a></li><li><a href="../tutorial/setup.html">Setup</a></li><li><a href="../tutorial/hello.html">Hello Mini-Redis</a></li><li><a href="../tutorial/spawning.html">Spawning</a></li><li><a href="../tutorial/shared-state.html">Shared State</a></li><li><a href="../tutorial/channels.html">Channels</a></li><li><a href="../tutorial/io.html">I/O</a></li><li><a href="../tutorial/framing.html">Framing</a></li><li><a href="../tutorial/async-in-depth.html" class="is-current">Async in Depth</a></li><li><a href="../tutorial/select-and-streams.html">Select and Streams</a></li></ul></div><div class="side-group"><div class="side-title">Topics</div><ul><li><a href="../topics/bridging.html">Bridging with Sync Code</a></li><li><a href="../topics/shutdown.html">Graceful Shutdown</a></li><li><a href="../topics/testing.html">Deterministic Testing</a></li><li><a href="../topics/observability.html">Metrics and Task Dumps</a></li><li><a href="../topics/glossary.html">Glossary</a></li></ul></div><div class="side-group"><div class="side-title">Reference</div><ul><li><a href="../api.html">API Reference</a></li><li><a href="../from-tokio.html">Coming from Tokio</a></li><li><a href="../architecture.html">Architecture</a></li><li><a href="../proofs.html">Formal Proofs</a></li><li><a href="../benchmarks.html">Benchmarks</a></li></ul></div></aside>
+  <main id="content" class="docs-article">
+    <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-expanded="false">Chapters &amp; guides</button>
+    <article class="prose">
+      <h1>Async in Depth</h1>
+      <p class="lead">How Futures, native pin fields, one-word Task wakers, inline reactors, and cooperative budgeting work under the hood.</p>
+      
+<h2 id="futures-are-lazy-state-machines">Futures are lazy state machines</h2>
+<p>Calling an <code>async fn</code> does not start executing it; it returns a value implementing <code>Future</code>. Progress happens only when an executor drives <code>poll(&amp;pin mut self, cx: &amp;mut Context&lt;'_&gt;)</code>. If the operation is not ready, the future registers the context's <code>Waker</code> with a reactor or channel and returns <code>Poll::Pending</code>.</p>
+
+<h2 id="native-pin-fields-replace-unsafe-pin-projection">Native pin fields replace unsafe pin projection</h2>
+<p>In Rust, combinators such as <code>Join</code> and <code>Race</code> must either use <code>unsafe</code> <code>Pin::new_unchecked</code> or procedural macros like <code>pin-project-lite</code>. Rattle supports structural pinning directly in the type system:</p>
+<div class="code-wrap"><div class="code-bar"><span class="code-file">crates/core/src/combinators.rt</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-rattle"><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> <span class="tok-type">Stage</span>&lt;F, T&gt; {
+    <span class="tok-type">Waiting</span>(<span class="tok-proof">pin</span> F),
+    <span class="tok-type">Done</span>(T),
+}</code></pre></div>
+<p>Because the compiler tracks <code>pin</code> fields natively, <code>rattle-async</code> implements every combinator, stream wrapper, and future adapter with zero <code>unsafe</code> pinning anywhere in the codebase.</p>
+
+<h2 id="one-word-core-task-task-wakers">One-word core::task::Task wakers</h2>
+<p>Instead of constructing manual <code>RawWakerVTable</code> pointers with <code>Waker::from_raw</code>, every task handle in <code>rattle-async</code> implements Rattle's <code>core::task::Task</code> trait directly on a single-word <code>Arc&lt;TaskWake&gt;</code> with an exact task ID for <code>will_wake()</code> coalescing.</p>
+
+<h2 id="inline-reactor-parking">Inline reactor parking</h2>
+<p>Early prototypes often spawn a dedicated OS thread for <code>epoll</code> or <code>kqueue</code>, paying cross-thread mutex and self-pipe overhead on every I/O event. In <code>rattle-async</code>:</p>
+<ul>
+  <li><code>CurrentThread</code>, <code>LocalSet</code>, and <code>ThreadPerCore</code> park directly inside <code>kevent</code>, <code>epoll_wait</code>, or <code>poll</code> on the worker thread itself with timeout equal to the next timer deadline (zero extra OS threads).</li>
+  <li><code>MultiThread</code> coordinates reactor ownership through an atomic <code>driver_lock</code> and <code>event_interval</code> (default <code>61</code> ticks) so whichever worker becomes idle drives OS readiness inline.</li>
+</ul>
+
+<h2 id="cooperative-poll-budget">Cooperative poll budget</h2>
+<p>A tight loop reading from a continuously ready channel could monopolize a worker thread and starve timers or peer sockets. Hot channel and TCP paths consume from a <code>COOP_BUDGET = 128</code> budget proved in AnTT to force a yield once exhausted. Opt out deliberately with <code>rattle_async::task::unconstrained(fut)</code> when you want greedy draining.</p>
+
+      <nav class="doc-pager" aria-label="Chapter navigation"><a class="pager-link prev" href="../tutorial/framing.html"><span class="pager-dir">Previous</span><span class="pager-label">Framing</span></a><a class="pager-link next" href="../tutorial/select-and-streams.html"><span class="pager-dir">Next</span><span class="pager-label">Select and Streams</span></a></nav>
+    </article>
+  </main>
+  <aside class="docs-toc" aria-label="On this page"><div class="toc-title">On this page</div><ul><li><a href="#futures-are-lazy-state-machines">Futures are lazy state machines</a></li><li><a href="#native-pin-fields-replace-unsafe-pin-projection">Native pin fields replace unsafe pin projection</a></li><li><a href="#one-word-core-task-task-wakers">One-word core::task::Task wakers</a></li><li><a href="#inline-reactor-parking">Inline reactor parking</a></li><li><a href="#cooperative-poll-budget">Cooperative poll budget</a></li></ul></aside>
+</div>
+  <footer class="site-footer">
+  <div class="footer-inner">
+    <div class="footer-col">
+      <div class="footer-title">rattle-async</div>
+      <p class="footer-note">Asynchronous networking runtime for Rattle. Apache-2.0 licensed.</p>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Documentation</div>
+      <a href="../tutorial/index.html">Mini-Redis Tutorial</a>
+      <a href="../topics/bridging.html">Topic Guides</a>
+      <a href="../api.html">API Reference</a>
+      <a href="../from-tokio.html">Coming from Tokio</a>
+      <a href="../architecture.html">Architecture</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Verification</div>
+      <a href="../proofs.html">Formal Proofs &amp; Claims</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/SECURITY.md">Security Policy</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/ROADMAP.md">Roadmap</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Ecosystem</div>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls (TLS 1.3)</a>
+      <a href="https://maraca.dev">maraca.dev registry</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub repository</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/releases">Releases</a>
+    </div>
+  </div>
+</footer>
+  <div class="search-backdrop" id="search-backdrop" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search rattle-async docs">
+      <div class="search-input-row">
+        <input class="search-input" id="search-input" type="search" placeholder="Search guides, proofs, and public API symbols..." autocomplete="off">
+        <button type="button" class="copy-btn" id="search-close">Esc</button>
+      </div>
+      <div class="search-results" id="search-results"></div>
+    </div>
+  </div>
+  <script src="../app.js"></script>
+</body>
+</html>

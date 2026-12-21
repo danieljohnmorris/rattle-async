@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>I/O | rattle-async</title>
+  <meta name="description" content="Read and write streams cleanly, split TCP sockets into owned halves, and understand rattle_async_core I/O traits.">
+  <meta property="og:title" content="I/O | rattle-async">
+  <meta property="og:description" content="Read and write streams cleanly, split TCP sockets into owned halves, and understand rattle_async_core I/O traits.">
+  <meta property="og:image" content="https://danieljohnmorris.github.io/rattle-async/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../styles.css">
+  <script>
+    (function () {
+      try {
+        var q = window.location.search;
+        var saved = q.indexOf("theme=dark") !== -1 ? "dark" : (q.indexOf("theme=light") !== -1 ? "light" : localStorage.getItem("ra-theme"));
+        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body class="page-docs">
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="../index.html" aria-label="rattle-async home">
+      <img class="brand-logo logo-light" src="../assets/logo.svg" alt="rattle-async" height="28">
+      <img class="brand-logo logo-dark" src="../assets/logo-dark.svg" alt="rattle-async" height="28">
+    </a>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="../tutorial/index.html" class="is-active">Tutorial</a><a href="../topics/bridging.html">Topics</a><a href="../api.html">API</a><a href="../proofs.html">Proofs</a><a href="../benchmarks.html">Benchmarks</a>
+    </nav>
+    <div class="header-actions">
+      <button type="button" class="search-trigger" id="search-trigger" aria-label="Search documentation and API">
+        <span>Search</span><span class="search-kbd">&#8984;K</span>
+      </button>
+      <a class="icon-link" href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a class="icon-link" href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">Menu</button>
+    </div>
+  </div>
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="../tutorial/index.html" class="is-active">Tutorial</a><a href="../topics/bridging.html">Topics</a><a href="../api.html">API</a><a href="../proofs.html">Proofs</a><a href="../benchmarks.html">Benchmarks</a>
+      <a href="../architecture.html">Architecture</a>
+      <a href="../from-tokio.html">Coming from Tokio</a>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+    </nav>
+  </div>
+</header>
+  <div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation sections"><div class="side-group"><div class="side-title">Tutorial</div><ul><li><a href="../tutorial/index.html">Overview</a></li><li><a href="../tutorial/setup.html">Setup</a></li><li><a href="../tutorial/hello.html">Hello Mini-Redis</a></li><li><a href="../tutorial/spawning.html">Spawning</a></li><li><a href="../tutorial/shared-state.html">Shared State</a></li><li><a href="../tutorial/channels.html">Channels</a></li><li><a href="../tutorial/io.html" class="is-current">I/O</a></li><li><a href="../tutorial/framing.html">Framing</a></li><li><a href="../tutorial/async-in-depth.html">Async in Depth</a></li><li><a href="../tutorial/select-and-streams.html">Select and Streams</a></li></ul></div><div class="side-group"><div class="side-title">Topics</div><ul><li><a href="../topics/bridging.html">Bridging with Sync Code</a></li><li><a href="../topics/shutdown.html">Graceful Shutdown</a></li><li><a href="../topics/testing.html">Deterministic Testing</a></li><li><a href="../topics/observability.html">Metrics and Task Dumps</a></li><li><a href="../topics/glossary.html">Glossary</a></li></ul></div><div class="side-group"><div class="side-title">Reference</div><ul><li><a href="../api.html">API Reference</a></li><li><a href="../from-tokio.html">Coming from Tokio</a></li><li><a href="../architecture.html">Architecture</a></li><li><a href="../proofs.html">Formal Proofs</a></li><li><a href="../benchmarks.html">Benchmarks</a></li></ul></div></aside>
+  <main id="content" class="docs-article">
+    <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-expanded="false">Chapters &amp; guides</button>
+    <article class="prose">
+      <h1>I/O</h1>
+      <p class="lead">Read and write streams cleanly, split TCP sockets into owned halves, and understand rattle_async_core I/O traits.</p>
+      
+<h2 id="ergonomic-stream-methods">Ergonomic stream methods</h2>
+<p><code>AsyncTcpStream</code> provides direct <code>async</code> methods for everyday I/O without exposing manual pinning syntax:</p>
+<ul>
+  <li><code>stream.read(&amp;mut buf).await</code> reads up to <code>buf.len()</code> bytes. Returning <code>Ok(0)</code> signals clean peer EOF.</li>
+  <li><code>stream.read_exact(&amp;mut buf).await</code> loops until the entire slice is filled or returns <code>UnexpectedEof</code>.</li>
+  <li><code>stream.write(&amp;data).await</code> writes one non-blocking chunk and returns the byte count accepted by the kernel.</li>
+  <li><code>stream.write_all(&amp;data).await</code> loops until every byte has been written to the socket.</li>
+</ul>
+
+<h2 id="splitting-a-tcp-stream-across-two-tasks">Splitting a TCP stream across two tasks</h2>
+<p>When a protocol needs one task continuously reading frames while another task writes responses or heartbeats, split the socket into independent owned halves:</p>
+<div class="code-wrap"><div class="code-bar"><span class="code-file">split_stream.rt</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-rattle"><span class="tok-kw">let</span> (<span class="tok-kw">mut</span> reader, <span class="tok-kw">mut</span> writer) = stream.<span class="tok-fn">into_split</span>();
+
+<span class="tok-kw">let</span> write_task = h.<span class="tok-fn">spawn</span>(<span class="tok-kw">async</span> <span class="tok-kw">move</span> {
+    <span class="tok-kw">let</span> _ = writer.<span class="tok-fn">write_all</span>(<span class="tok-string">b&quot;+HELLO\r\n&quot;</span>).<span class="tok-kw">await</span>;
+});
+
+<span class="tok-kw">let</span> <span class="tok-kw">mut</span> buf = [<span class="tok-number">0u8</span>; <span class="tok-number">1024</span>];
+<span class="tok-kw">let</span> n = reader.<span class="tok-fn">read</span>(&amp;<span class="tok-kw">mut</span> buf).<span class="tok-kw">await</span>?;
+<span class="tok-kw">let</span> _ = write_task.<span class="tok-kw">await</span>;</code></pre></div>
+
+<h2 id="how-asyncread-and-asyncwrite-work-in-rattle-async-core">How AsyncRead and AsyncWrite work in rattle_async_core</h2>
+<p>Generic protocol crates such as <code>rattle-tls</code> accept any transport implementing <code>rattle_async_core::AsyncRead</code> and <code>AsyncWrite</code>. Those traits intentionally use poll methods rather than <code>async fn</code> in traits:</p>
+<div class="code-wrap"><div class="code-bar"><span class="code-file">crates/core/src/traits.rt</span><button type="button" class="copy-btn" data-copy-code aria-label="Copy code">Copy</button></div><pre><code class="language-rattle"><span class="tok-kw">pub</span> <span class="tok-kw">trait</span> <span class="tok-type">AsyncRead</span> {
+    <span class="tok-kw">fn</span> <span class="tok-fn">poll_read</span>(
+        &amp;<span class="tok-proof">pin</span> <span class="tok-kw">mut</span> <span class="tok-kw">self</span>,
+        cx: &amp;<span class="tok-kw">mut</span> <span class="tok-type">Context</span>&lt;<span class="tok-life">&#x27;_</span>&gt;,
+        buf: &amp;<span class="tok-kw">mut</span> [<span class="tok-type">u8</span>],
+    ) -&gt; <span class="tok-type">Poll</span>&lt;std::io::<span class="tok-type">Result</span>&lt;<span class="tok-type">usize</span>&gt;&gt;;
+}
+
+<span class="tok-kw">pub</span> <span class="tok-kw">trait</span> <span class="tok-type">AsyncWrite</span> {
+    <span class="tok-kw">fn</span> <span class="tok-fn">poll_write</span>(
+        &amp;<span class="tok-proof">pin</span> <span class="tok-kw">mut</span> <span class="tok-kw">self</span>,
+        cx: &amp;<span class="tok-kw">mut</span> <span class="tok-type">Context</span>&lt;<span class="tok-life">&#x27;_</span>&gt;,
+        buf: &amp;[<span class="tok-type">u8</span>],
+    ) -&gt; <span class="tok-type">Poll</span>&lt;std::io::<span class="tok-type">Result</span>&lt;<span class="tok-type">usize</span>&gt;&gt;;
+
+    <span class="tok-kw">fn</span> <span class="tok-fn">poll_flush</span>(&amp;<span class="tok-proof">pin</span> <span class="tok-kw">mut</span> <span class="tok-kw">self</span>, cx: &amp;<span class="tok-kw">mut</span> <span class="tok-type">Context</span>&lt;<span class="tok-life">&#x27;_</span>&gt;) -&gt; <span class="tok-type">Poll</span>&lt;std::io::<span class="tok-type">Result</span>&lt;()&gt;&gt;;
+    <span class="tok-kw">fn</span> <span class="tok-fn">poll_shutdown</span>(&amp;<span class="tok-proof">pin</span> <span class="tok-kw">mut</span> <span class="tok-kw">self</span>, cx: &amp;<span class="tok-kw">mut</span> <span class="tok-type">Context</span>&lt;<span class="tok-life">&#x27;_</span>&gt;) -&gt; <span class="tok-type">Poll</span>&lt;std::io::<span class="tok-type">Result</span>&lt;()&gt;&gt;;
+}</code></pre></div>
+<p>Using <code>&amp;pin mut self</code> leverages Rattle's native language-level pinning with zero <code>unsafe</code> blocks, and keeps traits compatible with AnTT verification contracts (which do not permit clauses on trait <code>async fn</code>).</p>
+
+      <nav class="doc-pager" aria-label="Chapter navigation"><a class="pager-link prev" href="../tutorial/channels.html"><span class="pager-dir">Previous</span><span class="pager-label">Channels</span></a><a class="pager-link next" href="../tutorial/framing.html"><span class="pager-dir">Next</span><span class="pager-label">Framing</span></a></nav>
+    </article>
+  </main>
+  <aside class="docs-toc" aria-label="On this page"><div class="toc-title">On this page</div><ul><li><a href="#ergonomic-stream-methods">Ergonomic stream methods</a></li><li><a href="#splitting-a-tcp-stream-across-two-tasks">Splitting a TCP stream across two tasks</a></li><li><a href="#how-asyncread-and-asyncwrite-work-in-rattle-async-core">How AsyncRead and AsyncWrite work in rattle_async_core</a></li></ul></aside>
+</div>
+  <footer class="site-footer">
+  <div class="footer-inner">
+    <div class="footer-col">
+      <div class="footer-title">rattle-async</div>
+      <p class="footer-note">Asynchronous networking runtime for Rattle. Apache-2.0 licensed.</p>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Documentation</div>
+      <a href="../tutorial/index.html">Mini-Redis Tutorial</a>
+      <a href="../topics/bridging.html">Topic Guides</a>
+      <a href="../api.html">API Reference</a>
+      <a href="../from-tokio.html">Coming from Tokio</a>
+      <a href="../architecture.html">Architecture</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Verification</div>
+      <a href="../proofs.html">Formal Proofs &amp; Claims</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/SECURITY.md">Security Policy</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/ROADMAP.md">Roadmap</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Ecosystem</div>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls (TLS 1.3)</a>
+      <a href="https://maraca.dev">maraca.dev registry</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub repository</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/releases">Releases</a>
+    </div>
+  </div>
+</footer>
+  <div class="search-backdrop" id="search-backdrop" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search rattle-async docs">
+      <div class="search-input-row">
+        <input class="search-input" id="search-input" type="search" placeholder="Search guides, proofs, and public API symbols..." autocomplete="off">
+        <button type="button" class="copy-btn" id="search-close">Esc</button>
+      </div>
+      <div class="search-results" id="search-results"></div>
+    </div>
+  </div>
+  <script src="../app.js"></script>
+</body>
+</html>

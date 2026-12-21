@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Glossary | rattle-async</title>
+  <meta name="description" content="Short definitions of Rattle and async runtime terms used across the rattle-async documentation.">
+  <meta property="og:title" content="Glossary | rattle-async">
+  <meta property="og:description" content="Short definitions of Rattle and async runtime terms used across the rattle-async documentation.">
+  <meta property="og:image" content="https://danieljohnmorris.github.io/rattle-async/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../styles.css">
+  <script>
+    (function () {
+      try {
+        var q = window.location.search;
+        var saved = q.indexOf("theme=dark") !== -1 ? "dark" : (q.indexOf("theme=light") !== -1 ? "light" : localStorage.getItem("ra-theme"));
+        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body class="page-docs">
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="../index.html" aria-label="rattle-async home">
+      <img class="brand-logo logo-light" src="../assets/logo.svg" alt="rattle-async" height="28">
+      <img class="brand-logo logo-dark" src="../assets/logo-dark.svg" alt="rattle-async" height="28">
+    </a>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="../tutorial/index.html">Tutorial</a><a href="../topics/bridging.html" class="is-active">Topics</a><a href="../api.html">API</a><a href="../proofs.html">Proofs</a><a href="../benchmarks.html">Benchmarks</a>
+    </nav>
+    <div class="header-actions">
+      <button type="button" class="search-trigger" id="search-trigger" aria-label="Search documentation and API">
+        <span>Search</span><span class="search-kbd">&#8984;K</span>
+      </button>
+      <a class="icon-link" href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a class="icon-link" href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">Menu</button>
+    </div>
+  </div>
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="../tutorial/index.html">Tutorial</a><a href="../topics/bridging.html" class="is-active">Topics</a><a href="../api.html">API</a><a href="../proofs.html">Proofs</a><a href="../benchmarks.html">Benchmarks</a>
+      <a href="../architecture.html">Architecture</a>
+      <a href="../from-tokio.html">Coming from Tokio</a>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub</a>
+    </nav>
+  </div>
+</header>
+  <div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation sections"><div class="side-group"><div class="side-title">Tutorial</div><ul><li><a href="../tutorial/index.html">Overview</a></li><li><a href="../tutorial/setup.html">Setup</a></li><li><a href="../tutorial/hello.html">Hello Mini-Redis</a></li><li><a href="../tutorial/spawning.html">Spawning</a></li><li><a href="../tutorial/shared-state.html">Shared State</a></li><li><a href="../tutorial/channels.html">Channels</a></li><li><a href="../tutorial/io.html">I/O</a></li><li><a href="../tutorial/framing.html">Framing</a></li><li><a href="../tutorial/async-in-depth.html">Async in Depth</a></li><li><a href="../tutorial/select-and-streams.html">Select and Streams</a></li></ul></div><div class="side-group"><div class="side-title">Topics</div><ul><li><a href="../topics/bridging.html">Bridging with Sync Code</a></li><li><a href="../topics/shutdown.html">Graceful Shutdown</a></li><li><a href="../topics/testing.html">Deterministic Testing</a></li><li><a href="../topics/observability.html">Metrics and Task Dumps</a></li><li><a href="../topics/glossary.html" class="is-current">Glossary</a></li></ul></div><div class="side-group"><div class="side-title">Reference</div><ul><li><a href="../api.html">API Reference</a></li><li><a href="../from-tokio.html">Coming from Tokio</a></li><li><a href="../architecture.html">Architecture</a></li><li><a href="../proofs.html">Formal Proofs</a></li><li><a href="../benchmarks.html">Benchmarks</a></li></ul></div></aside>
+  <main id="content" class="docs-article">
+    <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-expanded="false">Chapters &amp; guides</button>
+    <article class="prose">
+      <h1>Glossary</h1>
+      <p class="lead">Short definitions of Rattle and async runtime terms used across the rattle-async documentation.</p>
+      
+<h2 id="antt">AnTT</h2>
+<p>Rattle's built-in theorem prover and verification language. Pure <code>#![total]</code> functions with <code>requires</code> and <code>ensures</code> clauses are checked by <code>rattle theorem</code> and <code>rattle verdict</code> with zero axioms and zero holes.</p>
+
+<h2 id="armv8-1-lse">ARMv8.1 LSE</h2>
+<p>Large System Extensions atomic instructions (such as <code>ldaddal</code> and <code>casal</code>) introduced in ARMv8.1. Older ARMv8.0 Cortex-A53 cores such as Raspberry Pi Zero 2 W trap with <code>SIGILL</code> on LSE opcodes. <code>rattle-async</code> verifies that its <code>aarch64-linux</code> static-PIE builds emit zero LSE instructions.</p>
+
+<h2 id="inline-reactor">Inline reactor</h2>
+<p>A reactor architecture where worker threads call <code>kevent</code>, <code>epoll_wait</code>, or <code>poll</code> directly when idle rather than dedicating a separate OS background thread to I/O readiness.</p>
+
+<h2 id="native-pin-fields">Native pin fields</h2>
+<p>Rattle's structural pinning keyword (<code>Waiting(pin F)</code>, <code>&amp;pin mut self</code>). Eliminates the need for <code>unsafe</code> <code>Pin::new_unchecked</code> projections in async combinators.</p>
+
+<h2 id="partial-and-unconfined">#[partial] and #[unconfined]</h2>
+<p>Rattle function attributes. <code>#[partial]</code> marks functions that may loop indefinitely (for example, an accept loop). <code>#[unconfined]</code> marks functions that perform external OS effects such as network I/O or reading the system clock.</p>
+
+<h2 id="task-core-task-task">Task (core::task::Task)</h2>
+<p>Rattle's safe 1-word trait for constructing a <code>Waker</code> without unsafe <code>RawWaker</code> vtables.</p>
+
+<h2 id="total">#![total]</h2>
+<p>Crate or module mode requiring every function to terminate and contain no unconfined OS side effects. All seven formally proved kernels in <code>rattle-async</code> are <code>#![total]</code>.</p>
+
+      <nav class="doc-pager" aria-label="Chapter navigation"><a class="pager-link prev" href="../topics/observability.html"><span class="pager-dir">Previous</span><span class="pager-label">Metrics and Task Dumps</span></a></nav>
+    </article>
+  </main>
+  <aside class="docs-toc" aria-label="On this page"><div class="toc-title">On this page</div><ul><li><a href="#antt">AnTT</a></li><li><a href="#armv8-1-lse">ARMv8.1 LSE</a></li><li><a href="#inline-reactor">Inline reactor</a></li><li><a href="#native-pin-fields">Native pin fields</a></li><li><a href="#partial-and-unconfined">#[partial] and #[unconfined]</a></li><li><a href="#task-core-task-task">Task (core::task::Task)</a></li><li><a href="#total">#![total]</a></li></ul></aside>
+</div>
+  <footer class="site-footer">
+  <div class="footer-inner">
+    <div class="footer-col">
+      <div class="footer-title">rattle-async</div>
+      <p class="footer-note">Asynchronous networking runtime for Rattle. Apache-2.0 licensed.</p>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Documentation</div>
+      <a href="../tutorial/index.html">Mini-Redis Tutorial</a>
+      <a href="../topics/bridging.html">Topic Guides</a>
+      <a href="../api.html">API Reference</a>
+      <a href="../from-tokio.html">Coming from Tokio</a>
+      <a href="../architecture.html">Architecture</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Verification</div>
+      <a href="../proofs.html">Formal Proofs &amp; Claims</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/SECURITY.md">Security Policy</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/blob/main/ROADMAP.md">Roadmap</a>
+    </div>
+    <div class="footer-col">
+      <div class="footer-heading">Ecosystem</div>
+      <a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls (TLS 1.3)</a>
+      <a href="https://maraca.dev">maraca.dev registry</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async">GitHub repository</a>
+      <a href="https://github.com/danieljohnmorris/rattle-async/releases">Releases</a>
+    </div>
+  </div>
+</footer>
+  <div class="search-backdrop" id="search-backdrop" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search rattle-async docs">
+      <div class="search-input-row">
+        <input class="search-input" id="search-input" type="search" placeholder="Search guides, proofs, and public API symbols..." autocomplete="off">
+        <button type="button" class="copy-btn" id="search-close">Esc</button>
+      </div>
+      <div class="search-results" id="search-results"></div>
+    </div>
+  </div>
+  <script src="../app.js"></script>
+</body>
+</html>

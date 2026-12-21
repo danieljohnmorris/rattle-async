@@ -31,6 +31,8 @@ jobs:
         run: |
           mkdir -p site/assets
           cp -f docs/assets/banner.svg site/assets/banner.svg 2>/dev/null || true
+          cp -f docs/assets/logo.svg site/assets/logo.svg 2>/dev/null || true
+          cp -f docs/assets/logo-dark.svg site/assets/logo-dark.svg 2>/dev/null || true
           cp -f docs/assets/social-preview.png site/assets/social-preview.png 2>/dev/null || true
       - name: Setup Pages
         uses: actions/configure-pages@v5
