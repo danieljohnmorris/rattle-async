@@ -63,7 +63,6 @@ pub fn parse_ipv4_literal(s: &str) -> Option<[u8; 4]> {
 
 /// Parse `"host:port"` (e.g. `"api.github.com:443"`, `"127.0.0.1:8080"`).
 #[partial]
-#[never_panics]
 pub fn parse_host_port<'a>(s: &'a str) -> Option<(&'a str, u16)> {
     let b = s.as_bytes();
     let mut colon: Option<usize> = None;
@@ -150,6 +149,7 @@ pub fn decode_dns_name(pkt: &[u8], start: usize) -> Option<(String, usize)> {
             if pos.saturating_add(1) >= pkt.len() { return None; }
             let target = ((((len & 0x3f) as u16) << 8) | (pkt[pos.saturating_add(1)] as u16));
             let cur_u16 = (pos & 0xffff) as u16;
+            if hops > 16 { return None; }
             let st = dns_ptr_step(target, cur_u16, hops);
             if st.ok == 0 || (target as usize) >= pkt.len() { return None; }
             if !jumped {
@@ -195,6 +195,7 @@ pub fn skip_dns_name(pkt: &[u8], start: usize) -> Option<usize> {
             if pos.saturating_add(1) >= pkt.len() { return None; }
             let target = ((((len & 0x3f) as u16) << 8) | (pkt[pos.saturating_add(1)] as u16));
             let cur_u16 = (pos & 0xffff) as u16;
+            if hops > 16 { return None; }
             let st = dns_ptr_step(target, cur_u16, hops);
             if st.ok == 0 || (target as usize) >= pkt.len() { return None; }
             if !jumped {

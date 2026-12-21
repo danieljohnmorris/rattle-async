@@ -11,6 +11,7 @@ pub const DNS_MAX_PTR_HOPS: u8 = 16;
 pub const DNS_MAX_CNAME_HOPS: u8 = 8;
 
 /// Proved RFC 1035 CNAME chain depth bound (`hops < 8` allows next CNAME hop, `>= 8` aborts).
+#[never_panics]
 pub fn dns_cname_hop_ok(hops: u8) -> u8
     ensures is_bool { result ≤ 1 }
     ensures exact_bound { (result ≡ 1) ↔ (hops < 8) }
@@ -19,6 +20,7 @@ pub fn dns_cname_hop_ok(hops: u8) -> u8
 }
 
 /// Proved RFC 1035 §2.3.4 label length (`1 <= len <= 63`).
+#[never_panics]
 pub fn dns_label_len_ok(len: u8) -> u8
     ensures is_bool { result ≤ 1 }
     ensures exact_bounds { (result ≡ 1) ↔ ((len ≥ 1) × (len ≤ 63)) }
@@ -27,6 +29,7 @@ pub fn dns_label_len_ok(len: u8) -> u8
 }
 
 /// Proved RFC 1035 max wire QNAME length (`1 <= total_len <= 255`).
+#[never_panics]
 pub fn dns_qname_len_ok(total_len: u32) -> u8
     ensures is_bool { result ≤ 1 }
     ensures exact_bounds { (result ≡ 1) ↔ ((total_len ≥ 1) × (total_len ≤ 255)) }
@@ -43,6 +46,7 @@ pub struct DnsPtrStep {
 /// Proved RFC 1035 DNS compression-pointer loop impossibility:
 /// every pointer jump MUST strictly decrease packet offset (`target_off < cur_off`) AND stay
 /// under `DNS_MAX_PTR_HOPS` (`16`) -> pointer cycles / infinite loops are mathematically impossible!
+#[never_panics]
 pub fn dns_ptr_step(target_off: u16, cur_off: u16, hops: u8) -> DnsPtrStep
     requires valid_hops { hops ≤ 16 }
     ensures is_bool { result.ok ≤ 1 }
@@ -59,6 +63,7 @@ pub fn dns_ptr_step(target_off: u16, cur_off: u16, hops: u8) -> DnsPtrStep
 }
 
 /// Proved RR RDATA slice bounds: zero out-of-packet reads.
+#[never_panics]
 pub fn dns_rdlen_bounds_ok(off: u32, rdlen: u32, pkt_len: u32) -> u8
     requires bounded { (off ≤ 65536) × (rdlen ≤ 65536) × (pkt_len ≤ 65536) }
     ensures is_bool { result ≤ 1 }
@@ -68,6 +73,7 @@ pub fn dns_rdlen_bounds_ok(off: u32, rdlen: u32, pkt_len: u32) -> u8
 }
 
 /// Proved DNS response transaction-ID and QR response-flag verification.
+#[never_panics]
 pub fn dns_txid_match(req_id: u16, resp_id: u16, qr_bit: u8) -> u8
     requires is_bit { qr_bit ≤ 1 }
     ensures is_bool { result ≤ 1 }

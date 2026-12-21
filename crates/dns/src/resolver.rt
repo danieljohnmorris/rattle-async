@@ -24,9 +24,8 @@ fn random_txid() -> u16 {
         let v = ((b[0] as u16) << 8) | (b[1] as u16);
         if v == 0 { 0x4242 } else { v }
     } else {
-        // Fallback if OS getrandom is unavailable: mix monotonic clock + stack address via splitmix64
-        let salt = ((&b as *const [u8; 2]) as usize) as u64;
-        let mut x = monotonic_now_ms().wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ salt;
+        // Fallback if OS getrandom is unavailable: mix monotonic clock via splitmix64
+        let mut x = monotonic_now_ms().wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x5241_544c_4544_4e53;
         x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         let v = ((x ^ (x >> 31)) & 0xffff) as u16;
