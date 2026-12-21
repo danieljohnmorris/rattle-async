@@ -40,6 +40,46 @@ pub struct SocketAddrV4 { pub ip: [u8; 4], pub port: u16 }
 impl SocketAddrV4 {
     pub fn new(ip: [u8; 4], port: u16) -> SocketAddrV4 { SocketAddrV4 { ip, port } }
     pub fn localhost(port: u16) -> SocketAddrV4 { SocketAddrV4 { ip: [127, 0, 0, 1], port } }
+    pub fn any(port: u16) -> SocketAddrV4 { SocketAddrV4 { ip: [0, 0, 0, 0], port } }
+
+    /// Parse `"a.b.c.d:port"` or `":port"` (wildcard `0.0.0.0:port`).
+    #[partial]
+    #[never_panics]
+    pub fn parse(s: &str) -> Option<SocketAddrV4> {
+        let b = s.as_bytes();
+        let mut colon = b.len();
+        let mut i: usize = 0;
+        while i < b.len() { if b[i] == b':' { colon = i; } i = i.saturating_add(1); }
+        let p_start = colon.saturating_add(1);
+        if colon >= b.len() || p_start >= b.len() || b.len().saturating_sub(p_start) > 5 { return None; }
+        let mut port: u32 = 0;
+        let mut k = p_start;
+        while k < b.len() {
+            if b[k] < b'0' || b[k] > b'9' { return None; }
+            port = port.saturating_mul(10).saturating_add((b[k] - b'0') as u32);
+            k = k.saturating_add(1);
+        }
+        if port > 65_535 { return None; }
+        let p16 = (port & 0xffff) as u16;
+        if colon == 0 { return Some(SocketAddrV4::any(p16)); }
+        let mut ip = [0u8; 4];
+        let mut part: usize = 0;
+        let mut cur: u32 = 0;
+        let mut digits: usize = 0;
+        let mut j: usize = 0;
+        while j <= colon {
+            if j == colon || b[j] == b'.' {
+                if part >= 4 || digits == 0 || digits > 3 || cur > 255 { return None; }
+                ip[part] = (cur & 0xff) as u8;
+                part = part.saturating_add(1); cur = 0; digits = 0;
+            } else if b[j] >= b'0' && b[j] <= b'9' {
+                cur = cur.saturating_mul(10).saturating_add((b[j] - b'0') as u32);
+                digits = digits.saturating_add(1);
+            } else { return None; }
+            j = j.saturating_add(1);
+        }
+        if part == 4 { Some(SocketAddrV4 { ip, port: p16 }) } else { None }
+    }
 }
 
 pub fn encode_sockaddr_in(addr: SocketAddrV4, is_linux: bool) -> [u8; 16] {

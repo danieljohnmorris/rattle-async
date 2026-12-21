@@ -1,0 +1,155 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! High-level ergonomics: one-line runtime entry points (`run`, `run_local`),
+//! sync-to-async bridging (`SyncBridge`), and structured graceful shutdown (`GracefulShutdown`).
+
+use core::future::Future;
+use rattle_async_core::combinators::{EitherOut, race};
+use rattle_async_executor::{PoolJoinHandle, RuntimeFlavor};
+use rattle_async_sync::{CancellationToken, TaskTracker};
+use std::io;
+
+use crate::{Handle, LocalRuntime, LocalRuntimeHandle, Runtime};
+
+/// Run an async program on a multi-threaded runtime with sensible defaults (4 workers, inline OS reactor).
+#[partial]
+#[unconfined]
+pub fn run<F, Fut>(make: F) -> io::Result<Fut::Output>
+where
+    F: FnOnce(Handle) -> Fut + Drop,
+    Fut: Future + Drop,
+    requires { (h : _) → F-FnOnce.pre make h }
+{
+    let rt = Runtime::new_multi_thread(4)?;
+    Ok(rt.block_on_with(make))
+}
+
+/// Run an async program on a single-threaded runtime with inline OS reactor parking.
+#[partial]
+#[unconfined]
+pub fn run_local<F, Fut>(make: F) -> io::Result<Fut::Output>
+where
+    F: FnOnce(LocalRuntimeHandle) -> Fut + Drop,
+    Fut: Future + Drop,
+    requires { (h : _) → F-FnOnce.pre make h }
+{
+    let rt = LocalRuntime::with_flavor(RuntimeFlavor::CurrentThread)?;
+    Ok(rt.block_on_with(make))
+}
+
+/// Bridge synchronous Rattle code onto an owned multi-threaded `rattle_async` runtime.
+///
+/// Create once at process startup and call `block_on` / `block_on_with` / `spawn` from synchronous
+/// functions without constructing a fresh runtime per request.
+#[derive(Drop)]
+pub struct SyncBridge {
+    rt: Runtime,
+}
+
+impl SyncBridge {
+    #[partial]
+    #[unconfined]
+    pub fn new(workers: usize) -> io::Result<SyncBridge> {
+        let n = if workers == 0 { 1 } else { workers };
+        Ok(SyncBridge { rt: Runtime::new_multi_thread(n)? })
+    }
+
+    pub fn handle(&self) -> Handle {
+        self.rt.handle()
+    }
+
+    #[partial]
+    pub fn block_on<F: Future + Drop>(&self, future: F) -> F::Output {
+        self.rt.block_on(future)
+    }
+
+    #[partial]
+    pub fn block_on_with<F, Fut>(&self, make: F) -> Fut::Output
+    where
+        F: FnOnce(Handle) -> Fut,
+        Fut: Future + Drop,
+        requires { (h : _) → F-FnOnce.pre make h }
+    {
+        self.rt.block_on_with(make)
+    }
+
+    #[partial]
+    pub fn spawn<F>(&self, future: F) -> PoolJoinHandle<F::Output>
+    where
+        F: Future + Send + Drop + 'static,
+        F::Output: Send + Drop + 'static,
+    {
+        self.rt.handle().spawn(future)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn shutdown_timeout(self, timeout_ms: u64) -> bool {
+        self.rt.shutdown_timeout(timeout_ms)
+    }
+}
+
+/// Structured graceful shutdown combining a `CancellationToken` and a `TaskTracker`.
+///
+/// Spawn worker tasks with `spawn`, call `trigger()` (or `drain_with_timeout`) on shutdown,
+/// and wait for all in-flight tasks to exit cleanly.
+#[derive(Clone, Drop)]
+pub struct GracefulShutdown {
+    token: CancellationToken,
+    tracker: TaskTracker,
+}
+
+impl GracefulShutdown {
+    pub fn new() -> GracefulShutdown {
+        GracefulShutdown { token: CancellationToken::new(), tracker: TaskTracker::new() }
+    }
+
+    pub fn token(&self) -> CancellationToken { self.token.clone() }
+    pub fn tracker(&self) -> TaskTracker { self.tracker.clone() }
+    pub fn is_triggered(&self) -> bool { self.token.is_cancelled() }
+    pub fn active_tasks(&self) -> usize { self.tracker.len() }
+
+    /// Spawn a tracked task receiving a cloned shutdown `CancellationToken`.
+    #[partial]
+    pub fn spawn<F, Fut>(&self, handle: &Handle, make: F) -> PoolJoinHandle<Fut::Output>
+    where
+        F: FnOnce(CancellationToken) -> Fut,
+        Fut: Future + Send + Drop + 'static,
+        Fut::Output: Send + Drop + 'static,
+        requires { (tok : _) → F-FnOnce.pre make tok }
+    {
+        let guard = self.tracker.token();
+        let fut = make(self.token.clone());
+        handle.spawn(async move {
+            let out = fut.await;
+            drop(guard);
+            out
+        })
+    }
+
+    /// Signal all tasks to stop and close the tracker so `wait()` resolves once active tasks exit.
+    #[partial]
+    pub fn trigger(&self) {
+        self.token.cancel();
+        self.tracker.close();
+    }
+
+    /// Wait until all tracked tasks finish after `trigger()`.
+    #[partial]
+    pub async fn wait(&self) {
+        self.tracker.wait().await;
+    }
+
+    /// Trigger shutdown and wait up to `timeout_ms` for all tracked tasks to exit.
+    /// Returns `true` if every task finished before the deadline, `false` if the deadline elapsed.
+    #[partial]
+    #[unconfined]
+    pub async fn drain_with_timeout(&self, handle: &Handle, timeout_ms: u64) -> bool {
+        self.trigger();
+        match race(self.tracker.wait(), handle.sleep_ms(timeout_ms)).await {
+            EitherOut::First(()) => true,
+            EitherOut::Second(()) => false,
+        }
+    }
+}

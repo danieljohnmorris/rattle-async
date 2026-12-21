@@ -1,0 +1,187 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Integration test for v0.8.0 ergonomics:
+//!   1. `rattle_async::run` + `rattle_async::run_local` one-line entry points
+//!   2. `SocketAddrV4::parse` (`"127.0.0.1:8080"`, `":8080"`, invalid inputs) & `parse_host_port`
+//!   3. `h.tcp_bind_addr` / `h.tcp_connect_addr` / `h.tcp_connect_str` + `stream.read` / `stream.write_all`
+//!   4. `SyncBridge` calling async TCP work from synchronous Rattle code ("Bridging the Two Rattles")
+//!   5. `GracefulShutdown` (`CancellationToken` + `TaskTracker` + `drain_with_timeout`)
+//!   6. Deterministic `SimCluster` partition + heal trace replay
+
+use rattle_async::dns::parse_host_port;
+use rattle_async::net::SocketAddrV4;
+use rattle_async::task::{EitherOut, race};
+use rattle_async::{GracefulShutdown, RuntimeBuilder, SyncBridge, run, run_local};
+
+#[partial]
+fn test_addr_parsing() -> bool {
+    let a = SocketAddrV4::parse("127.0.0.1:8080");
+    let b = SocketAddrV4::parse(":9000");
+    let bad1 = SocketAddrV4::parse("127.0.0.1");
+    let bad2 = SocketAddrV4::parse("999.0.0.1:80");
+    let bad3 = SocketAddrV4::parse("127.0.0.1:70000");
+    let hp = parse_host_port("api.github.com:443");
+    let hp_bad = parse_host_port(":443");
+
+    let ok = a == Some(SocketAddrV4::localhost(8080))
+        && b == Some(SocketAddrV4::any(9000))
+        && bad1.is_none()
+        && bad2.is_none()
+        && bad3.is_none()
+        && matches!(hp, Some(("api.github.com", 443)))
+        && hp_bad.is_none();
+    println!("[test_v08] 1/5 addr_parsing: ok={ok}");
+    ok
+}
+
+#[partial]
+#[unconfined]
+fn test_one_line_run_and_stream_methods() -> bool {
+    let local_ok = matches!(
+        run_local(|h| async move {
+            let Ok(l) = h.tcp_bind_addr("127.0.0.1:0") else { return false; };
+            let Ok(addr) = l.local_addr() else { return false; };
+            let srv = h.spawn(async move {
+                let Ok((mut s, _)) = l.accept().await else { return false; };
+                let mut buf = [0u8; 64];
+                let Ok(n) = s.read(&mut buf).await else { return false; };
+                s.write_all(&buf[..n]).await.is_ok()
+            });
+            let Ok(mut c) = h.tcp_connect(addr).await else { return false; };
+            if c.write_all(b"ping-local").await.is_err() { return false; }
+            let mut reply = [0u8; 10];
+            if c.read_exact(&mut reply).await.is_err() { return false; }
+            let _ = srv.await;
+            reply.as_slice() == b"ping-local"
+        }),
+        Ok(true)
+    );
+
+    let mt_ok = matches!(
+        run(|h| async move {
+            let Ok(l) = h.tcp_bind_addr("127.0.0.1:0") else { return false; };
+            let Ok(addr) = l.local_addr() else { return false; };
+            let addr_str = format!("127.0.0.1:{}", addr.port);
+            let srv = h.spawn(async move {
+                let Ok((mut s, _)) = l.accept().await else { return false; };
+                let (mut rd, mut wr) = s.into_split();
+                let mut buf = [0u8; 64];
+                let Ok(n) = rd.read(&mut buf).await else { return false; };
+                wr.write_all(&buf[..n]).await.is_ok()
+            });
+            let Ok(mut c) = h.tcp_connect_str(addr_str.as_str()).await else { return false; };
+            if c.write_all(b"ping-mt").await.is_err() { return false; }
+            let mut reply = [0u8; 7];
+            if c.read_exact(&mut reply).await.is_err() { return false; }
+            let _ = srv.await;
+            reply.as_slice() == b"ping-mt"
+        }),
+        Ok(true)
+    );
+    println!("[test_v08] 2/5 one_line_run_and_stream: local={local_ok} mt={mt_ok}");
+    local_ok && mt_ok
+}
+
+#[partial]
+#[unconfined]
+fn test_sync_bridge() -> bool {
+    let Ok(bridge) = SyncBridge::new(2) else { return false; };
+    let val = bridge.block_on_with(|h| async move {
+        let Ok(l) = h.tcp_bind_addr("127.0.0.1:0") else { return 0u32; };
+        let Ok(addr) = l.local_addr() else { return 0u32; };
+        let _ = h.spawn(async move {
+            if let Ok((mut s, _)) = l.accept().await {
+                let _ = s.write_all(b"bridge-ok").await;
+            }
+        });
+        let Ok(mut c) = h.tcp_connect(addr).await else { return 0u32; };
+        let mut buf = [0u8; 9];
+        if c.read_exact(&mut buf).await.is_ok() && buf.as_slice() == b"bridge-ok" { 42u32 } else { 0u32 }
+    });
+    let closed = bridge.shutdown_timeout(500);
+    let ok = val == 42 && closed;
+    println!("[test_v08] 3/5 sync_bridge: val={val} closed={closed}");
+    ok
+}
+
+#[partial]
+#[unconfined]
+fn test_graceful_shutdown() -> bool {
+    let ok = matches!(
+        run(|h| async move {
+            let shutdown = GracefulShutdown::new();
+            let mut i: usize = 0;
+            while i < 8 {
+                let th = h.clone();
+                let _ = shutdown.spawn(&h, |tok| async move {
+                    let _ = race(tok.cancelled(), th.sleep_ms(5_000)).await;
+                    th.sleep_ms(5).await;
+                });
+                i += 1;
+            }
+            let active_before = shutdown.active_tasks();
+            let drained = shutdown.drain_with_timeout(&h, 1_000).await;
+            let active_after = shutdown.active_tasks();
+            active_before == 8 && drained && active_after == 0
+        }),
+        Ok(true)
+    );
+    println!("[test_v08] 4/5 graceful_shutdown: ok={ok}");
+    ok
+}
+
+#[partial]
+fn run_sim_scenario(seed: u64) -> u64 {
+    let cluster = RuntimeBuilder::new_sim_cluster(seed).build_sim_cluster();
+    cluster.block_on_with(|c| async move {
+        c.add_host("client");
+        c.add_host("redis");
+        c.set_latency_ms(2, 8);
+        let Ok(l) = c.bind("redis", 6379) else { return 0; };
+        let ch = c.clone();
+        let _ = c.sim().spawn(async move {
+            if let Ok((mut s, _)) = l.accept().await {
+                let mut buf = [0u8; 64];
+                if let Ok(n) = rattle_async::io::read(&pin mut s, &mut buf).await {
+                    let _ = rattle_async::io::write_all(&pin mut s, &buf[..n]).await;
+                }
+            }
+        });
+        c.partition("client", "redis");
+        c.sim().sleep_ms(20).await;
+        c.heal("client", "redis");
+        if let Ok(mut conn) = c.connect("client", "redis", 6379).await {
+            let _ = rattle_async::io::write_all(&pin mut conn, b"+PONG\r\n").await;
+            let mut reply = [0u8; 7];
+            let _ = rattle_async::io::read_exact(&pin mut conn, &mut reply).await;
+        }
+        ch.stats().trace_hash
+    })
+}
+
+#[partial]
+fn test_sim_replay() -> bool {
+    let h1 = run_sim_scenario(0x51a0_0008);
+    let h2 = run_sim_scenario(0x51a0_0008);
+    let ok = h1 != 0 && h1 == h2;
+    println!("[test_v08] 5/5 sim_cluster_replay: hash={h1:#x} ok={ok}");
+    ok
+}
+
+#[partial]
+#[unconfined]
+fn main() -> u8 {
+    let p1 = test_addr_parsing();
+    let p2 = test_one_line_run_and_stream_methods();
+    let p3 = test_sync_bridge();
+    let p4 = test_graceful_shutdown();
+    let p5 = test_sim_replay();
+    if p1 && p2 && p3 && p4 && p5 {
+        println!("PASS: tests/test_mini_redis (5/5)");
+        0
+    } else {
+        println!("FAIL: tests/test_mini_redis");
+        1
+    }
+}

@@ -29,14 +29,11 @@ pub struct Sleep { reactor: ReactorHandle, deadline: Deadline, token: u64 }
 
 impl Drop for Sleep {
     #[partial] #[unconfined]
-    fn drop(&mut self) {
-        if self.token != 0 { self.reactor.cancel_deadline(self.token); self.token = 0; }
-    }
+    fn drop(&mut self) { if self.token != 0 { self.reactor.cancel_deadline(self.token); self.token = 0; } }
 }
 
 impl Future for Sleep {
     type Output = ();
-
     #[partial] #[unconfined]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<()> {
         if self.deadline.is_expired() {
@@ -47,7 +44,6 @@ impl Future for Sleep {
         self.token = self.reactor.register_deadline(self.deadline.at_ms, context.waker().clone());
         Poll::Pending
     }
-
     #[unconfined] fn finish(pin self) {}
 }
 
@@ -55,7 +51,6 @@ impl Future for Sleep {
 pub fn sleep_ms(reactor: ReactorHandle, duration_ms: u64) -> Sleep {
     Sleep { reactor, deadline: Deadline::after_ms(duration_ms), token: 0 }
 }
-
 pub fn sleep_until(reactor: ReactorHandle, deadline: Deadline) -> Sleep {
     Sleep { reactor, deadline, token: 0 }
 }
@@ -65,7 +60,6 @@ pub struct Timeout<F> { pin future: F, pin sleep: Sleep, done: bool }
 
 impl<F: Future + Drop> Future for Timeout<F> {
     type Output = Result<F::Output, Elapsed>;
-
     #[partial] #[unconfined]
     fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Result<F::Output, Elapsed>> {
         if self.done { return Poll::Pending; }
@@ -77,7 +71,6 @@ impl<F: Future + Drop> Future for Timeout<F> {
             },
         }
     }
-
     #[unconfined] fn finish(pin self) {}
 }
 
@@ -86,50 +79,33 @@ pub fn timeout_ms<F: Future + Drop>(reactor: ReactorHandle, duration_ms: u64, fu
     Timeout { future, sleep: sleep_ms(reactor, duration_ms), done: false }
 }
 
-/// Strategy when an `Interval` tick is delayed past its scheduled deadline (matches Tokio).
+/// Strategy when an `Interval` tick is delayed past its scheduled deadline.
 #[derive(Clone, Copy, Drop, PartialEq, Eq)]
 pub enum MissedTickBehavior { Burst, Delay, Skip }
 
-/// Periodic real-time async timer (`tokio::time::Interval`).
 #[derive(Drop)]
-pub struct Interval {
-    reactor: ReactorHandle,
-    period_ms: u64,
-    next_ms: u64,
-    behavior: MissedTickBehavior,
-}
+pub struct Interval { reactor: ReactorHandle, period_ms: u64, next_ms: u64, behavior: MissedTickBehavior }
 
 impl Interval {
     #[partial] #[unconfined]
     pub fn new(reactor: ReactorHandle, period_ms: u64) -> Interval {
         let p = if period_ms == 0 { 1 } else { period_ms };
-        let now = monotonic_now_ms();
-        Interval { reactor, period_ms: p, next_ms: now.saturating_add(p), behavior: MissedTickBehavior::Burst }
+        Interval { reactor, period_ms: p, next_ms: monotonic_now_ms().saturating_add(p), behavior: MissedTickBehavior::Burst }
     }
-
     pub fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) { self.behavior = behavior; }
     pub fn period_ms(&self) -> u64 { self.period_ms }
-
     #[partial] #[unconfined]
     pub async fn tick(&mut self) -> u64 {
         let target = self.next_ms;
         sleep_until(self.reactor.clone(), Deadline { at_ms: target }).await;
         let now = monotonic_now_ms();
         match self.behavior {
-            MissedTickBehavior::Burst => {
-                self.next_ms = target.saturating_add(self.period_ms);
-            }
-            MissedTickBehavior::Delay => {
-                self.next_ms = now.saturating_add(self.period_ms);
-            }
+            MissedTickBehavior::Burst => { self.next_ms = target.saturating_add(self.period_ms); }
+            MissedTickBehavior::Delay => { self.next_ms = now.saturating_add(self.period_ms); }
             MissedTickBehavior::Skip => {
-                let period = if self.period_ms == 0 { 1 } else { self.period_ms };
-                let mut next = target.saturating_add(period);
-                if next <= now {
-                    let behind = now - next;
-                    let skips = (behind / period).saturating_add(1);
-                    next = next.saturating_add(skips.saturating_mul(period));
-                }
+                let p = if self.period_ms == 0 { 1 } else { self.period_ms };
+                let mut next = target.saturating_add(p);
+                if next <= now { next = next.saturating_add(((now - next) / p).saturating_add(1).saturating_mul(p)); }
                 self.next_ms = next;
             }
         }
@@ -138,6 +114,4 @@ impl Interval {
 }
 
 #[partial] #[unconfined]
-pub fn interval_ms(reactor: ReactorHandle, period_ms: u64) -> Interval {
-    Interval::new(reactor, period_ms)
-}
+pub fn interval_ms(reactor: ReactorHandle, period_ms: u64) -> Interval { Interval::new(reactor, period_ms) }

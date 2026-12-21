@@ -11,6 +11,9 @@ pub mod udp;
 
 pub use owned::OwnedMemIo;
 pub use sys::SocketAddrV4;
-pub use tcp::{AcceptFuture, AsyncTcpListener, AsyncTcpStream, ConnectFuture, OwnedReadHalf, OwnedWriteHalf};
+pub use tcp::{
+    AcceptFuture, AsyncTcpListener, AsyncTcpStream, ConnectFuture, HalfReadFuture, HalfWriteFuture,
+    OwnedReadHalf, OwnedWriteHalf, TcpReadFuture, TcpWriteFuture,
+};
 pub use time::{Deadline, Elapsed, Interval, MissedTickBehavior, Sleep, Timeout, interval_ms, sleep_ms, sleep_until, timeout_ms};
 pub use udp::{AsyncUdpSocket, UdpRecvFrom, UdpSendTo};

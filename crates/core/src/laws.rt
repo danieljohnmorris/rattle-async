@@ -70,7 +70,10 @@ pub fn coop_consume(remaining: u32) -> CoopStep
 pub struct BroadcastDecision { pub next_cursor: u64, pub lagged: u64, pub status: u8 }
 
 /// Proved broadcast ring lag & cursor advancement.
-pub fn broadcast_lag(cursor: u64, tail: u64, cap: u64) -> BroadcastDecision {
+pub fn broadcast_lag(cursor: u64, tail: u64, cap: u64) -> BroadcastDecision
+    ensures status_bounded { result.status ≤ 2 }
+    ensures empty_stays { cursor ≡ tail → (result.status ≡ 0) × (result.next_cursor ≡ cursor) × (result.lagged ≡ 0) }
+{
     if cursor == tail { return BroadcastDecision { next_cursor: cursor, lagged: 0, status: 0 }; }
     let diff = tail.wrapping_sub(cursor);
     if diff > cap {
@@ -83,7 +86,9 @@ pub fn broadcast_lag(cursor: u64, tail: u64, cap: u64) -> BroadcastDecision {
 }
 
 /// Proved generational slab ABA check.
-pub fn slab_slot_valid(occupied: bool, slot_epoch: u32, key_epoch: u32) -> bool {
+pub fn slab_slot_valid(occupied: bool, slot_epoch: u32, key_epoch: u32) -> bool
+    ensures exact { (result ≡ true) ↔ ((occupied ≡ true) × (slot_epoch ≡ key_epoch)) }
+{
     occupied && slot_epoch == key_epoch
 }
 

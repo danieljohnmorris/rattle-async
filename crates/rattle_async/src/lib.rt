@@ -1,9 +1,10 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
 
-//! `rattle_async` — 6-mode, inline-reactor, lock-free, AnTT-verified pure-Rattle async runtime (`v0.6.0`).
+//! `rattle_async` — Asynchronous networking runtime for Rattle.
 
 pub mod builder;
+pub mod ergo;
 
 use std::marker::Unconditional;
 use rattle_async_core::traits::{IoDriver, ParkWaker};
@@ -11,6 +12,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 pub use builder::RuntimeBuilder;
+pub use ergo::{GracefulShutdown, SyncBridge, run, run_local};
 pub use rattle_async_core::{join, select};
 pub use rattle_async_executor::{
     AbortHandle, COOP_BUDGET_DEFAULT, CoopBudget, CurrentThreadRuntime, Handle as PoolHandle,
@@ -87,7 +89,8 @@ pub mod net {
     };
     pub use rattle_async_net::{
         AcceptFuture, AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, ConnectFuture,
-        OwnedReadHalf, OwnedWriteHalf, SocketAddrV4, UdpRecvFrom, UdpSendTo,
+        HalfReadFuture, HalfWriteFuture, OwnedReadHalf, OwnedWriteHalf, SocketAddrV4,
+        TcpReadFuture, TcpWriteFuture, UdpRecvFrom, UdpSendTo,
     };
 }
 
@@ -134,8 +137,29 @@ impl LocalRuntimeHandle {
     #[partial] #[unconfined] pub fn interval_ms(&self, ms: u64) -> time::Interval { time::interval_ms(self.reactor.clone(), ms) }
     #[partial] #[unconfined] pub fn timeout_ms<F: Future + Drop>(&self, ms: u64, fut: F) -> time::Timeout<F> { time::timeout_ms(self.reactor.clone(), ms, fut) }
     #[partial] #[unconfined] pub fn tcp_bind(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> { net::AsyncTcpListener::bind(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn tcp_bind_addr(&self, addr: &str) -> std::io::Result<net::AsyncTcpListener> {
+        let Some(a) = net::SocketAddrV4::parse(addr) else { return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)); };
+        net::AsyncTcpListener::bind(self.reactor.clone(), a)
+    }
     #[partial] #[unconfined] pub fn tcp_bind_reuseport(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> { net::AsyncTcpListener::bind_reuseport(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn tcp_bind_reuseport_addr(&self, addr: &str) -> std::io::Result<net::AsyncTcpListener> {
+        let Some(a) = net::SocketAddrV4::parse(addr) else { return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)); };
+        net::AsyncTcpListener::bind_reuseport(self.reactor.clone(), a)
+    }
     #[partial] #[unconfined] pub fn tcp_connect(&self, a: net::SocketAddrV4) -> net::ConnectFuture { net::AsyncTcpStream::connect(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub async fn tcp_connect_addr(&self, addr: &str) -> std::io::Result<net::AsyncTcpStream> {
+        let Some(a) = net::SocketAddrV4::parse(addr) else { return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)); };
+        net::AsyncTcpStream::connect(self.reactor.clone(), a).await
+    }
+    #[partial] #[unconfined] pub async fn tcp_connect_str(&self, target: &str) -> std::io::Result<net::AsyncTcpStream> {
+        if let Some(a) = net::SocketAddrV4::parse(target) {
+            return net::AsyncTcpStream::connect(self.reactor.clone(), a).await;
+        }
+        let Some((host, port)) = rattle_async_dns::parse_host_port(target) else {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        };
+        self.tcp_connect_host(host, port).await
+    }
     #[partial] #[unconfined] pub fn udp_bind(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncUdpSocket> { net::AsyncUdpSocket::bind(self.reactor.clone(), a) }
     #[partial] #[unconfined] pub fn unix_bind(&self, p: &str) -> std::io::Result<net::AsyncUnixListener> { net::AsyncUnixListener::bind(self.reactor.clone(), p) }
     #[partial] #[unconfined] pub fn unix_connect(&self, p: &str) -> std::io::Result<net::AsyncUnixStream> { net::AsyncUnixStream::connect(self.reactor.clone(), p) }
@@ -215,8 +239,29 @@ impl Handle {
     #[partial] #[unconfined] pub fn interval_ms(&self, ms: u64) -> time::Interval { time::interval_ms(self.reactor.clone(), ms) }
     #[partial] #[unconfined] pub fn timeout_ms<F: Future + Drop>(&self, ms: u64, fut: F) -> time::Timeout<F> { time::timeout_ms(self.reactor.clone(), ms, fut) }
     #[partial] #[unconfined] pub fn tcp_bind(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> { net::AsyncTcpListener::bind(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn tcp_bind_addr(&self, addr: &str) -> std::io::Result<net::AsyncTcpListener> {
+        let Some(a) = net::SocketAddrV4::parse(addr) else { return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)); };
+        net::AsyncTcpListener::bind(self.reactor.clone(), a)
+    }
     #[partial] #[unconfined] pub fn tcp_bind_reuseport(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncTcpListener> { net::AsyncTcpListener::bind_reuseport(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub fn tcp_bind_reuseport_addr(&self, addr: &str) -> std::io::Result<net::AsyncTcpListener> {
+        let Some(a) = net::SocketAddrV4::parse(addr) else { return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)); };
+        net::AsyncTcpListener::bind_reuseport(self.reactor.clone(), a)
+    }
     #[partial] #[unconfined] pub fn tcp_connect(&self, a: net::SocketAddrV4) -> net::ConnectFuture { net::AsyncTcpStream::connect(self.reactor.clone(), a) }
+    #[partial] #[unconfined] pub async fn tcp_connect_addr(&self, addr: &str) -> std::io::Result<net::AsyncTcpStream> {
+        let Some(a) = net::SocketAddrV4::parse(addr) else { return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)); };
+        net::AsyncTcpStream::connect(self.reactor.clone(), a).await
+    }
+    #[partial] #[unconfined] pub async fn tcp_connect_str(&self, target: &str) -> std::io::Result<net::AsyncTcpStream> {
+        if let Some(a) = net::SocketAddrV4::parse(target) {
+            return net::AsyncTcpStream::connect(self.reactor.clone(), a).await;
+        }
+        let Some((host, port)) = rattle_async_dns::parse_host_port(target) else {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        };
+        self.tcp_connect_host(host, port).await
+    }
     #[partial] #[unconfined] pub fn tcp6_bind(&self, a: net::SocketAddrV6) -> std::io::Result<net::AsyncTcpListenerV6> { net::AsyncTcpListenerV6::bind(self.reactor.clone(), a) }
     #[partial] #[unconfined] pub fn tcp6_connect(&self, a: net::SocketAddrV6) -> std::io::Result<net::AsyncTcpStreamV6> { net::AsyncTcpStreamV6::connect(self.reactor.clone(), a) }
     #[partial] #[unconfined] pub fn udp_bind(&self, a: net::SocketAddrV4) -> std::io::Result<net::AsyncUdpSocket> { net::AsyncUdpSocket::bind(self.reactor.clone(), a) }

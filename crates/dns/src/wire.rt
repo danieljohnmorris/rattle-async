@@ -41,6 +41,7 @@ fn parse_u8_dec(b: &[u8]) -> Option<u8> {
 
 /// Parse a dotted-decimal IPv4 literal (e.g. `"1.1.1.1"`, `"127.0.0.1"`).
 #[partial]
+#[never_panics]
 pub fn parse_ipv4_literal(s: &str) -> Option<[u8; 4]> {
     let b = s.as_bytes();
     let mut out = [0u8; 4];
@@ -59,9 +60,36 @@ pub fn parse_ipv4_literal(s: &str) -> Option<[u8; 4]> {
     if part == 4 { Some(out) } else { None }
 }
 
+/// Parse `"host:port"` (e.g. `"api.github.com:443"`, `"127.0.0.1:8080"`).
+#[partial]
+#[never_panics]
+pub fn parse_host_port<'a>(s: &'a str) -> Option<(&'a str, u16)> {
+    let b = s.as_bytes();
+    let mut colon: Option<usize> = None;
+    let mut i: usize = 0;
+    while i < b.len() {
+        if b[i] == b':' { colon = Some(i); }
+        i = i.saturating_add(1);
+    }
+    let c = colon?;
+    let p_start = c.saturating_add(1);
+    if c == 0 || p_start >= b.len() || b.len().saturating_sub(p_start) > 5 { return None; }
+    let mut port: u32 = 0;
+    let mut k = p_start;
+    while k < b.len() {
+        if b[k] < b'0' || b[k] > b'9' { return None; }
+        port = port.saturating_mul(10).saturating_add((b[k] - b'0') as u32);
+        k = k.saturating_add(1);
+    }
+    if port > 65_535 { return None; }
+    let host = core::str::from_utf8(&b[..c]).ok()?;
+    Some((host, (port & 0xffff) as u16))
+}
+
 /// Encode an RFC 1035 recursive IPv4 `A` query (`RD=1`, `QTYPE=1`, `QCLASS=1`),
 /// enforcing AnTT-proved `dns_label_len_ok` and `dns_qname_len_ok`.
 #[partial]
+#[never_panics]
 pub fn encode_a_query(txid: u16, host: &str) -> Option<Vec<u8>> {
     let b = host.as_bytes();
     if b.is_empty() { return None; }
@@ -101,6 +129,7 @@ pub fn encode_a_query(txid: u16, host: &str) -> Option<Vec<u8>> {
 /// hostname string and next packet offset, guarded by AnTT-proved `dns_ptr_step`, `dns_label_len_ok`,
 /// and `dns_qname_len_ok`.
 #[partial]
+#[never_panics]
 pub fn decode_dns_name(pkt: &[u8], start: usize) -> Option<(String, usize)> {
     if pkt.len() > 65_535 { return None; }
     let mut pos = start;
@@ -147,6 +176,7 @@ pub fn decode_dns_name(pkt: &[u8], start: usize) -> Option<(String, usize)> {
 /// Skip an RFC 1035 wire domain name (with compression pointers `0xC0xx`), guarded by
 /// AnTT-proved `dns_ptr_step` so malicious pointer cycles can NEVER loop infinitely.
 #[partial]
+#[never_panics]
 pub fn skip_dns_name(pkt: &[u8], start: usize) -> Option<usize> {
     if pkt.len() > 65_535 { return None; }
     let mut pos = start;
@@ -187,6 +217,7 @@ pub fn skip_dns_name(pkt: &[u8], start: usize) -> Option<usize> {
 /// Decode full RFC 1035 DNS response: `A` records, `CNAME` target, `TC=1` truncation flag,
 /// safely skipping `AAAA` and unknown RRs while enforcing AnTT-proved pointer & bounds laws.
 #[partial]
+#[never_panics]
 pub fn decode_response_full(pkt: &[u8], expected_txid: u16) -> Option<DnsAnswer> {
     if pkt.len() < 12 || pkt.len() > 65_535 { return None; }
     let resp_id = rd_u16_be(pkt, 0)?;
@@ -241,6 +272,7 @@ pub fn decode_response_full(pkt: &[u8], expected_txid: u16) -> Option<DnsAnswer>
 
 /// Decode all IPv4 `A` records from an RFC 1035 DNS response packet.
 #[partial]
+#[never_panics]
 pub fn decode_a_response(pkt: &[u8], expected_txid: u16) -> Option<Vec<[u8; 4]>> {
     Some(decode_response_full(pkt, expected_txid)?.addrs)
 }

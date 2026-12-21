@@ -97,6 +97,7 @@ impl OwnedReadHalf {
     pub fn local_addr(&self) -> io::Result<SocketAddrV4> { match self.shared.fd { Some(fd) => getsockname_v4(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
     #[partial] #[unconfined]
     pub fn peer_addr(&self) -> io::Result<SocketAddrV4> { match self.shared.fd { Some(fd) => getpeername_v4(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
+    pub fn read<'a, 'b>(&'a mut self, buf: &'b mut [u8]) -> HalfReadFuture<'a, 'b> { HalfReadFuture { half: self, buf } }
 }
 
 impl Drop for OwnedReadHalf {
@@ -121,6 +122,17 @@ impl OwnedWriteHalf {
     pub fn peer_addr(&self) -> io::Result<SocketAddrV4> { match self.shared.fd { Some(fd) => getpeername_v4(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
     #[partial] #[unconfined]
     pub fn shutdown(&self) -> io::Result<()> { match self.shared.fd { Some(fd) => shutdown_write(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
+    pub fn write<'a, 'b>(&'a mut self, bytes: &'b [u8]) -> HalfWriteFuture<'a, 'b> { HalfWriteFuture { half: self, bytes } }
+    #[partial] #[unconfined]
+    pub async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut off: usize = 0;
+        while off < bytes.len() {
+            let n = self.write(&bytes[off..]).await?;
+            if n == 0 { return Err(io::Error::from(io::ErrorKind::WriteZero)); }
+            off = off.saturating_add(n);
+        }
+        Ok(())
+    }
 }
 
 impl Drop for OwnedWriteHalf {
@@ -190,25 +202,15 @@ impl AsyncTcpStream {
     #[partial] #[unconfined]
     pub fn connect(reactor: ReactorHandle, addr: SocketAddrV4) -> ConnectFuture { ConnectFuture { reactor, addr, fd: None } }
     #[partial] #[unconfined]
-    pub fn local_addr(&self) -> io::Result<SocketAddrV4> {
-        match self.fd { Some(fd) => getsockname_v4(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) }
-    }
+    pub fn local_addr(&self) -> io::Result<SocketAddrV4> { match self.fd { Some(fd) => getsockname_v4(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
     #[partial] #[unconfined]
-    pub fn peer_addr(&self) -> io::Result<SocketAddrV4> {
-        match self.fd { Some(fd) => getpeername_v4(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) }
-    }
+    pub fn peer_addr(&self) -> io::Result<SocketAddrV4> { match self.fd { Some(fd) => getpeername_v4(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
     #[partial] #[unconfined]
-    pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
-        match self.fd { Some(fd) => set_tcp_nodelay(fd, nodelay), None => Err(io::Error::from(io::ErrorKind::NotConnected)) }
-    }
+    pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> { match self.fd { Some(fd) => set_tcp_nodelay(fd, nodelay), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
     #[partial] #[unconfined]
-    pub fn set_keepalive(&self, keepalive: bool) -> io::Result<()> {
-        match self.fd { Some(fd) => set_tcp_keepalive(fd, keepalive), None => Err(io::Error::from(io::ErrorKind::NotConnected)) }
-    }
+    pub fn set_keepalive(&self, keepalive: bool) -> io::Result<()> { match self.fd { Some(fd) => set_tcp_keepalive(fd, keepalive), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
     #[partial] #[unconfined]
-    pub fn shutdown(&self) -> io::Result<()> {
-        match self.fd { Some(fd) => shutdown_write(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) }
-    }
+    pub fn shutdown(&self) -> io::Result<()> { match self.fd { Some(fd) => shutdown_write(fd), None => Err(io::Error::from(io::ErrorKind::NotConnected)) } }
 
     /// Split into independent `Send` read and write halves (full-duplex concurrent tasks).
     #[partial] #[unconfined]
@@ -219,6 +221,88 @@ impl AsyncTcpStream {
         let shared = Arc::new(SharedTcpFd { fd, reactor: self.reactor.clone() });
         (OwnedReadHalf { shared: shared.clone(), read_op: rop }, OwnedWriteHalf { shared, write_op: wop })
     }
+
+    pub fn read<'a, 'b>(&'a mut self, buf: &'b mut [u8]) -> TcpReadFuture<'a, 'b> { TcpReadFuture { stream: self, buf } }
+    pub fn write<'a, 'b>(&'a mut self, bytes: &'b [u8]) -> TcpWriteFuture<'a, 'b> { TcpWriteFuture { stream: self, bytes } }
+
+    #[partial] #[unconfined]
+    pub async fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
+        let mut off: usize = 0;
+        while off < buf.len() {
+            let n = self.read(&mut buf[off..]).await?;
+            if n == 0 { return Err(io::Error::from(io::ErrorKind::UnexpectedEof)); }
+            off = off.saturating_add(n);
+        }
+        Ok(())
+    }
+
+    #[partial] #[unconfined]
+    pub async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut off: usize = 0;
+        while off < bytes.len() {
+            let n = self.write(&bytes[off..]).await?;
+            if n == 0 { return Err(io::Error::from(io::ErrorKind::WriteZero)); }
+            off = off.saturating_add(n);
+        }
+        Ok(())
+    }
+}
+
+pub struct TcpReadFuture<'a, 'b> { stream: &'a mut AsyncTcpStream, buf: &'b mut [u8] }
+impl<'a, 'b> Drop for TcpReadFuture<'a, 'b> { fn drop(&mut self) {} }
+impl<'a, 'b> Future for TcpReadFuture<'a, 'b> {
+    type Output = io::Result<usize>;
+    #[partial] #[unconfined]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        if !self.stream.unconstrained {
+            let rem = if self.stream.coop_rem > COOP_BUDGET_LIMIT { COOP_BUDGET_LIMIT } else { self.stream.coop_rem };
+            let step = coop_consume(rem);
+            if step.must_yield == 1 { self.stream.coop_rem = COOP_BUDGET_LIMIT; cx.waker().wake_by_ref(); return Poll::Pending; }
+            self.stream.coop_rem = step.remaining;
+        }
+        match self.stream.fd {
+            Some(fd) => {
+                let res = poll_read_fd(fd, &self.stream.reactor, cx, self.buf);
+                if let Poll::Pending = res { self.stream.coop_rem = COOP_BUDGET_LIMIT; }
+                res
+            }
+            None => Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected))),
+        }
+    }
+    #[unconfined] fn finish(pin self) {}
+}
+
+pub struct TcpWriteFuture<'a, 'b> { stream: &'a mut AsyncTcpStream, bytes: &'b [u8] }
+impl<'a, 'b> Drop for TcpWriteFuture<'a, 'b> { fn drop(&mut self) {} }
+impl<'a, 'b> Future for TcpWriteFuture<'a, 'b> {
+    type Output = io::Result<usize>;
+    #[partial] #[unconfined]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        match self.stream.fd { Some(fd) => poll_write_fd(fd, &self.stream.reactor, cx, self.bytes), None => Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected))) }
+    }
+    #[unconfined] fn finish(pin self) {}
+}
+
+pub struct HalfReadFuture<'a, 'b> { half: &'a mut OwnedReadHalf, buf: &'b mut [u8] }
+impl<'a, 'b> Drop for HalfReadFuture<'a, 'b> { fn drop(&mut self) {} }
+impl<'a, 'b> Future for HalfReadFuture<'a, 'b> {
+    type Output = io::Result<usize>;
+    #[partial] #[unconfined]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        match self.half.shared.fd { Some(fd) => poll_read_fd(fd, &self.half.shared.reactor, cx, self.buf), None => Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected))) }
+    }
+    #[unconfined] fn finish(pin self) {}
+}
+
+pub struct HalfWriteFuture<'a, 'b> { half: &'a mut OwnedWriteHalf, bytes: &'b [u8] }
+impl<'a, 'b> Drop for HalfWriteFuture<'a, 'b> { fn drop(&mut self) {} }
+impl<'a, 'b> Future for HalfWriteFuture<'a, 'b> {
+    type Output = io::Result<usize>;
+    #[partial] #[unconfined]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        match self.half.shared.fd { Some(fd) => poll_write_fd(fd, &self.half.shared.reactor, cx, self.bytes), None => Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected))) }
+    }
+    #[unconfined] fn finish(pin self) {}
 }
 
 impl Drop for AsyncTcpStream {
@@ -226,10 +310,7 @@ impl Drop for AsyncTcpStream {
     fn drop(&mut self) {
         if let Some(id) = self.read_op.take() { self.reactor.cancel_uring_op(id); }
         if let Some(id) = self.write_op.take() { self.reactor.cancel_uring_op(id); }
-        if let Some(fd) = self.fd.take() {
-            self.reactor.deregister_fd_u32(fd);
-            close_fd(fd);
-        }
+        if let Some(fd) = self.fd.take() { self.reactor.deregister_fd_u32(fd); close_fd(fd); }
     }
 }
 
@@ -243,11 +324,7 @@ impl AsyncRead for AsyncTcpStream {
             self.coop_rem = step.remaining;
         }
         match self.fd {
-            Some(fd) => {
-                let res = poll_read_fd(fd, &self.reactor, cx, buffer);
-                if let Poll::Pending = res { self.coop_rem = COOP_BUDGET_LIMIT; }
-                res
-            }
+            Some(fd) => { let r = poll_read_fd(fd, &self.reactor, cx, buffer); if let Poll::Pending = r { self.coop_rem = COOP_BUDGET_LIMIT; } r }
             None => Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected))),
         }
     }
@@ -256,10 +333,7 @@ impl AsyncRead for AsyncTcpStream {
 impl AsyncWrite for AsyncTcpStream {
     #[partial] #[unconfined]
     fn poll_write(&pin mut self, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
-        match self.fd {
-            Some(fd) => poll_write_fd(fd, &self.reactor, cx, bytes),
-            None => Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected))),
-        }
+        match self.fd { Some(fd) => poll_write_fd(fd, &self.reactor, cx, bytes), None => Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected))) }
     }
     fn poll_flush(&pin mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(Ok(())) }
     #[partial] #[unconfined]

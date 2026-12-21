@@ -7,47 +7,54 @@
 
 use core::task::{Context, Poll};
 use rattle_async_core::owned_io::{BufResult, OwnedBuf, OwnedRead, OwnedWrite};
-use rattle_async_core::traits::{AsyncRead, AsyncWrite, INTEREST_READ, INTEREST_WRITE};
-use rattle_async_reactor::BackendKind;
+use rattle_async_core::traits::{AsyncRead, AsyncWrite, INTEREST_READ, INTEREST_WRITE, Interest};
+use rattle_async_reactor::{BackendKind, ReactorHandle};
 use std::io;
 
 use crate::sys::map_errno;
 use crate::tcp::{AsyncTcpStream, OwnedReadHalf, OwnedWriteHalf};
 
+fn inv_err() -> BufResult<usize, OwnedBuf> { (Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)) }
+fn nconn_err() -> BufResult<usize, OwnedBuf> { (Err(io::Error::from(io::ErrorKind::NotConnected)), OwnedBuf::zeroed(0)) }
+
+#[partial] #[unconfined]
+fn poll_uring_io(
+    reactor: &ReactorHandle,
+    fd: u32,
+    op_slot: &mut Option<u64>,
+    is_read: bool,
+    cx: &mut Context<'_>,
+    buf: &mut Option<OwnedBuf>,
+) -> Poll<BufResult<usize, OwnedBuf>> {
+    if let Some(id) = *op_slot {
+        let Some((res, owned)) = reactor.poll_uring_op(id, cx.waker().clone()) else { return Poll::Pending; };
+        *op_slot = None;
+        if res == -11 || res == -4 {
+            let interest: Interest = if is_read { INTEREST_READ } else { INTEREST_WRITE };
+            if let Err(e) = reactor.register_fd(fd, interest, cx.waker().clone()) { return Poll::Ready((Err(e), owned)); }
+            *buf = Some(owned);
+            return Poll::Pending;
+        }
+        let out = if res < 0 { Err(map_errno(res as isize)) } else { Ok(res as usize) };
+        return Poll::Ready((out, owned));
+    }
+    let Some(owned) = buf.take() else { return Poll::Ready(inv_err()); };
+    if owned.data.is_empty() { return Poll::Ready((Ok(0), owned)); }
+    let sub = if is_read { reactor.submit_uring_recv(fd, owned, cx.waker().clone()) } else { reactor.submit_uring_send(fd, owned, cx.waker().clone()) };
+    match sub {
+        Ok(id) => { *op_slot = Some(id); Poll::Pending }
+        Err(e) => Poll::Ready((Err(e), OwnedBuf::zeroed(0))),
+    }
+}
+
 impl OwnedRead for AsyncTcpStream {
     #[partial] #[unconfined]
     fn poll_read_owned(&pin mut self, cx: &mut Context<'_>, buf: &mut Option<OwnedBuf>) -> Poll<BufResult<usize, OwnedBuf>> {
-        let Some(fd) = self.fd else {
-            return Poll::Ready((Err(io::Error::from(io::ErrorKind::NotConnected)), OwnedBuf::zeroed(0)));
-        };
+        let Some(fd) = self.fd else { return Poll::Ready(nconn_err()); };
         if self.reactor.backend_kind() == BackendKind::IoUring {
-            if let Some(id) = self.read_op {
-                let Some((res, owned)) = self.reactor.poll_uring_op(id, cx.waker().clone()) else {
-                    return Poll::Pending;
-                };
-                self.read_op = None;
-                if res == -11 || res == -4 {
-                    if let Err(e) = self.reactor.register_fd(fd, INTEREST_READ, cx.waker().clone()) {
-                        return Poll::Ready((Err(e), owned));
-                    }
-                    *buf = Some(owned);
-                    return Poll::Pending;
-                }
-                let out = if res < 0 { Err(map_errno(res as isize)) } else { Ok(res as usize) };
-                return Poll::Ready((out, owned));
-            }
-            let Some(owned) = buf.take() else {
-                return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
-            };
-            if owned.data.is_empty() { return Poll::Ready((Ok(0), owned)); }
-            match self.reactor.submit_uring_recv(fd, owned, cx.waker().clone()) {
-                Ok(id) => { self.read_op = Some(id); return Poll::Pending; }
-                Err(e) => return Poll::Ready((Err(e), OwnedBuf::zeroed(0))),
-            }
+            return poll_uring_io(&self.reactor, fd, &mut self.read_op, true, cx, buf);
         }
-        let Some(mut owned) = buf.take() else {
-            return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
-        };
+        let Some(mut owned) = buf.take() else { return Poll::Ready(inv_err()); };
         match AsyncTcpStream::poll_read(self, cx, owned.data.as_mut_slice()) {
             Poll::Ready(res) => Poll::Ready((res, owned)),
             Poll::Pending => { *buf = Some(owned); Poll::Pending }
@@ -58,37 +65,11 @@ impl OwnedRead for AsyncTcpStream {
 impl OwnedWrite for AsyncTcpStream {
     #[partial] #[unconfined]
     fn poll_write_owned(&pin mut self, cx: &mut Context<'_>, buf: &mut Option<OwnedBuf>) -> Poll<BufResult<usize, OwnedBuf>> {
-        let Some(fd) = self.fd else {
-            return Poll::Ready((Err(io::Error::from(io::ErrorKind::NotConnected)), OwnedBuf::zeroed(0)));
-        };
+        let Some(fd) = self.fd else { return Poll::Ready(nconn_err()); };
         if self.reactor.backend_kind() == BackendKind::IoUring {
-            if let Some(id) = self.write_op {
-                let Some((res, owned)) = self.reactor.poll_uring_op(id, cx.waker().clone()) else {
-                    return Poll::Pending;
-                };
-                self.write_op = None;
-                if res == -11 || res == -4 {
-                    if let Err(e) = self.reactor.register_fd(fd, INTEREST_WRITE, cx.waker().clone()) {
-                        return Poll::Ready((Err(e), owned));
-                    }
-                    *buf = Some(owned);
-                    return Poll::Pending;
-                }
-                let out = if res < 0 { Err(map_errno(res as isize)) } else { Ok(res as usize) };
-                return Poll::Ready((out, owned));
-            }
-            let Some(owned) = buf.take() else {
-                return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
-            };
-            if owned.data.is_empty() { return Poll::Ready((Ok(0), owned)); }
-            match self.reactor.submit_uring_send(fd, owned, cx.waker().clone()) {
-                Ok(id) => { self.write_op = Some(id); return Poll::Pending; }
-                Err(e) => return Poll::Ready((Err(e), OwnedBuf::zeroed(0))),
-            }
+            return poll_uring_io(&self.reactor, fd, &mut self.write_op, false, cx, buf);
         }
-        let Some(owned) = buf.take() else {
-            return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
-        };
+        let Some(owned) = buf.take() else { return Poll::Ready(inv_err()); };
         match AsyncTcpStream::poll_write(self, cx, owned.data.as_slice()) {
             Poll::Ready(res) => Poll::Ready((res, owned)),
             Poll::Pending => { *buf = Some(owned); Poll::Pending }
@@ -99,9 +80,7 @@ impl OwnedWrite for AsyncTcpStream {
 impl OwnedRead for OwnedReadHalf {
     #[partial] #[unconfined]
     fn poll_read_owned(&pin mut self, cx: &mut Context<'_>, buf: &mut Option<OwnedBuf>) -> Poll<BufResult<usize, OwnedBuf>> {
-        let Some(mut owned) = buf.take() else {
-            return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
-        };
+        let Some(mut owned) = buf.take() else { return Poll::Ready(inv_err()); };
         match OwnedReadHalf::poll_read(self, cx, owned.data.as_mut_slice()) {
             Poll::Ready(res) => Poll::Ready((res, owned)),
             Poll::Pending => { *buf = Some(owned); Poll::Pending }
@@ -112,9 +91,7 @@ impl OwnedRead for OwnedReadHalf {
 impl OwnedWrite for OwnedWriteHalf {
     #[partial] #[unconfined]
     fn poll_write_owned(&pin mut self, cx: &mut Context<'_>, buf: &mut Option<OwnedBuf>) -> Poll<BufResult<usize, OwnedBuf>> {
-        let Some(owned) = buf.take() else {
-            return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
-        };
+        let Some(owned) = buf.take() else { return Poll::Ready(inv_err()); };
         match OwnedWriteHalf::poll_write(self, cx, owned.data.as_slice()) {
             Poll::Ready(res) => Poll::Ready((res, owned)),
             Poll::Pending => { *buf = Some(owned); Poll::Pending }
@@ -134,9 +111,7 @@ impl OwnedMemIo {
 
 impl OwnedRead for OwnedMemIo {
     fn poll_read_owned(&pin mut self, _cx: &mut Context<'_>, buf: &mut Option<OwnedBuf>) -> Poll<BufResult<usize, OwnedBuf>> {
-        let Some(mut owned) = buf.take() else {
-            return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
-        };
+        let Some(mut owned) = buf.take() else { return Poll::Ready(inv_err()); };
         if self.read_pos >= self.read_src.len() { return Poll::Ready((Ok(0), owned)); }
         let rem = self.read_src.len() - self.read_pos;
         let n = if rem < owned.data.len() { rem } else { owned.data.len() };
@@ -148,9 +123,7 @@ impl OwnedRead for OwnedMemIo {
 
 impl OwnedWrite for OwnedMemIo {
     fn poll_write_owned(&pin mut self, _cx: &mut Context<'_>, buf: &mut Option<OwnedBuf>) -> Poll<BufResult<usize, OwnedBuf>> {
-        let Some(owned) = buf.take() else {
-            return Poll::Ready((Err(io::Error::from(io::ErrorKind::InvalidInput)), OwnedBuf::zeroed(0)));
-        };
+        let Some(owned) = buf.take() else { return Poll::Ready(inv_err()); };
         let n = owned.data.len();
         self.written.extend_from_slice(owned.data.as_slice());
         Poll::Ready((Ok(n), owned))

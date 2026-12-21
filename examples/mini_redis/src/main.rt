@@ -1,0 +1,504 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Mini-Redis: an async RESP2 key-value and pub/sub server built with `rattle_async`.
+//!
+//! Run with `--listen 127.0.0.1:6379` to serve live RESP2 traffic (compatible with `redis-cli`),
+//! or run with no arguments to execute an embedded multi-client self-test.
+
+use rattle_async::net::{AsyncTcpStream, SocketAddrV4};
+use rattle_async::sync::{CancellationToken, MpscSender, mpsc_channel};
+use rattle_async::task::{EitherOut, race};
+use rattle_async::{GracefulShutdown, Handle, run};
+use std::sync::{Arc, Mutex};
+
+// ============================================================================
+// Minimal RESP2 Frame Codec
+// ============================================================================
+
+#[derive(Clone, Drop, PartialEq, Eq)]
+enum Frame {
+    Simple(String),
+    Error(String),
+    Integer(i64),
+    Bulk(Vec<u8>),
+    Null,
+    Array(Vec<Frame>),
+}
+
+#[partial]
+fn find_crlf(buf: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i.saturating_add(1) < buf.len() {
+        if buf[i] == b'\r' && buf[i.saturating_add(1)] == b'\n' { return Some(i); }
+        i = i.saturating_add(1);
+    }
+    None
+}
+
+#[partial]
+fn parse_i64_ascii(b: &[u8]) -> Option<i64> {
+    if b.is_empty() { return None; }
+    let mut neg = false;
+    let mut i: usize = 0;
+    if b[0] == b'-' { neg = true; i = 1; }
+    if i >= b.len() { return None; }
+    let mut acc: i64 = 0;
+    while i < b.len() {
+        if b[i] < b'0' || b[i] > b'9' { return None; }
+        acc = acc.saturating_mul(10).saturating_add((b[i] - b'0') as i64);
+        i = i.saturating_add(1);
+    }
+    Some(if neg { -acc } else { acc })
+}
+
+#[partial]
+fn parse_frame(buf: &[u8], pos: usize) -> Option<(Frame, usize)> {
+    if pos >= buf.len() { return None; }
+    let tag = buf[pos];
+    let line_end = find_crlf(buf, pos.saturating_add(1))?;
+    let line = &buf[pos.saturating_add(1)..line_end];
+    let after = line_end.saturating_add(2);
+    if tag == b'+' {
+        let s = core::str::from_utf8(line).ok()?;
+        Some((Frame::Simple(String::from(s)), after))
+    } else if tag == b'-' {
+        let s = core::str::from_utf8(line).ok()?;
+        Some((Frame::Error(String::from(s)), after))
+    } else if tag == b':' {
+        Some((Frame::Integer(parse_i64_ascii(line)?), after))
+    } else if tag == b'$' {
+        let n = parse_i64_ascii(line)?;
+        if n < 0 { return Some((Frame::Null, after)); }
+        let len = n as usize;
+        let end = after.checked_add(len)?;
+        if end.saturating_add(2) > buf.len() { return None; }
+        let mut v = Vec::with_capacity(len);
+        v.extend_from_slice(&buf[after..end]);
+        Some((Frame::Bulk(v), end.saturating_add(2)))
+    } else if tag == b'*' {
+        let count = parse_i64_ascii(line)?;
+        if count < 0 { return Some((Frame::Null, after)); }
+        let mut items: Vec<Frame> = Vec::with_capacity(count as usize);
+        let mut cur = after;
+        let mut k: i64 = 0;
+        while k < count {
+            let (item, next) = parse_frame(buf, cur)?;
+            items.push(item);
+            cur = next;
+            k += 1;
+        }
+        Some((Frame::Array(items), cur))
+    } else {
+        None
+    }
+}
+
+#[partial]
+fn push_i64(out: &mut Vec<u8>, n: i64) {
+    if n < 0 {
+        out.push(b'-');
+        push_u64(out, (0i64.wrapping_sub(n)) as u64);
+    } else {
+        push_u64(out, n as u64);
+    }
+}
+
+#[partial]
+fn push_u64(out: &mut Vec<u8>, mut n: u64) {
+    if n == 0 { out.push(b'0'); return; }
+    let mut digits = [0u8; 20];
+    let mut len: usize = 0;
+    while n > 0 && len < 20 {
+        digits[len] = b'0' + ((n % 10) as u8);
+        n /= 10;
+        len += 1;
+    }
+    while len > 0 {
+        len -= 1;
+        out.push(digits[len]);
+    }
+}
+
+#[partial]
+fn encode_frame(frame: &Frame, out: &mut Vec<u8>) {
+    match frame {
+        Frame::Simple(s) => { out.push(b'+'); out.extend_from_slice(s.as_bytes()); out.extend_from_slice(b"\r\n"); }
+        Frame::Error(s) => { out.push(b'-'); out.extend_from_slice(s.as_bytes()); out.extend_from_slice(b"\r\n"); }
+        Frame::Integer(n) => { out.push(b':'); push_i64(out, *n); out.extend_from_slice(b"\r\n"); }
+        Frame::Null => { out.extend_from_slice(b"$-1\r\n"); }
+        Frame::Bulk(b) => {
+            out.push(b'$'); push_u64(out, b.len() as u64); out.extend_from_slice(b"\r\n");
+            out.extend_from_slice(b.as_slice()); out.extend_from_slice(b"\r\n");
+        }
+        Frame::Array(items) => {
+            out.push(b'*'); push_u64(out, items.len() as u64); out.extend_from_slice(b"\r\n");
+            let mut i: usize = 0;
+            while i < items.len() { encode_frame(&items[i], out); i += 1; }
+        }
+    }
+}
+
+#[partial]
+fn encode_cmd(parts: &[&[u8]]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.push(b'*'); push_u64(&mut out, parts.len() as u64); out.extend_from_slice(b"\r\n");
+    let mut i: usize = 0;
+    while i < parts.len() {
+        out.push(b'$'); push_u64(&mut out, parts[i].len() as u64); out.extend_from_slice(b"\r\n");
+        out.extend_from_slice(parts[i]); out.extend_from_slice(b"\r\n");
+        i += 1;
+    }
+    out
+}
+
+#[partial]
+fn ascii_upper_eq(a: &[u8], upper: &[u8]) -> bool {
+    if a.len() != upper.len() { return false; }
+    let mut i: usize = 0;
+    while i < a.len() {
+        let c = if a[i] >= b'a' && a[i] <= b'z' { a[i] - 32 } else { a[i] };
+        if c != upper[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+// ============================================================================
+// Shared KV Store & Pub/Sub Registry (never hold lock across `.await`)
+// ============================================================================
+
+#[derive(Drop)]
+struct DbInner {
+    entries: Vec<(Vec<u8>, Vec<u8>)>,
+    subs: Vec<(Vec<u8>, MpscSender<Vec<u8>>)>,
+}
+
+#[derive(Clone, Drop)]
+struct Db {
+    inner: Arc<Mutex<DbInner>>,
+}
+
+impl Db {
+    fn new() -> Db {
+        Db { inner: Arc::new(Mutex::new(DbInner { entries: Vec::new(), subs: Vec::new() })) }
+    }
+
+    #[partial]
+    fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
+        let guard = self.inner.lock();
+        let mut found: Option<Vec<u8>> = None;
+        let mut i: usize = 0;
+        while i < guard.entries.len() {
+            if guard.entries[i].0.as_slice() == key {
+                found = Some(guard.entries[i].1.clone());
+                break;
+            }
+            i += 1;
+        }
+        guard.unlock();
+        found
+    }
+
+    #[partial]
+    fn set(&self, key: Vec<u8>, val: Vec<u8>) {
+        let mut guard = self.inner.lock();
+        let mut i: usize = 0;
+        while i < guard.entries.len() {
+            if guard.entries[i].0.as_slice() == key.as_slice() {
+                guard.entries[i].1 = val;
+                guard.unlock();
+                return;
+            }
+            i += 1;
+        }
+        guard.entries.push((key, val));
+        guard.unlock();
+    }
+
+    #[partial]
+    fn del(&self, key: &[u8]) -> i64 {
+        let mut guard = self.inner.lock();
+        let mut i: usize = 0;
+        while i < guard.entries.len() {
+            if guard.entries[i].0.as_slice() == key {
+                let _ = guard.entries.swap_remove(i);
+                guard.unlock();
+                return 1;
+            }
+            i += 1;
+        }
+        guard.unlock();
+        0
+    }
+
+    #[partial]
+    fn subscribe(&self, channel: Vec<u8>, tx: MpscSender<Vec<u8>>) {
+        let mut guard = self.inner.lock();
+        guard.subs.push((channel, tx));
+        guard.unlock();
+    }
+
+    #[partial]
+    fn publish(&self, channel: &[u8], payload: &[u8]) -> i64 {
+        let mut targets: Vec<MpscSender<Vec<u8>>> = Vec::new();
+        let mut guard = self.inner.lock();
+        let mut i: usize = 0;
+        while i < guard.subs.len() {
+            if guard.subs[i].0.as_slice() == channel {
+                targets.push(guard.subs[i].1.clone());
+            }
+            i += 1;
+        }
+        guard.unlock();
+
+        let mut delivered: i64 = 0;
+        let mut k: usize = 0;
+        while k < targets.len() {
+            let mut msg = Vec::with_capacity(payload.len());
+            msg.extend_from_slice(payload);
+            if targets[k].try_send(msg).is_ok() { delivered += 1; }
+            k += 1;
+        }
+        delivered
+    }
+}
+
+// ============================================================================
+// Per-Connection Handler
+// ============================================================================
+
+fn frame_bytes(f: &Frame) -> Option<&[u8]> {
+    match f {
+        Frame::Bulk(b) => Some(b.as_slice()),
+        Frame::Simple(s) => Some(s.as_bytes()),
+        _ => None,
+    }
+}
+
+#[partial]
+#[unconfined]
+async fn handle_client(mut stream: AsyncTcpStream, db: Db, stop: CancellationToken) {
+    let mut read_buf: Vec<u8> = Vec::new();
+    let mut tmp = [0u8; 4096];
+
+    loop {
+        while let Some((frame, consumed)) = parse_frame(read_buf.as_slice(), 0) {
+            let mut rest = Vec::with_capacity(read_buf.len().saturating_sub(consumed));
+            rest.extend_from_slice(&read_buf[consumed..]);
+            read_buf = rest;
+
+            let Frame::Array(args) = frame else {
+                let mut out = Vec::new();
+                encode_frame(&Frame::Error(String::from("ERR expected array")), &mut out);
+                if stream.write_all(out.as_slice()).await.is_err() { return; }
+                continue;
+            };
+            if args.is_empty() { continue; }
+            let Some(cmd) = frame_bytes(&args[0]) else { continue; };
+
+            if ascii_upper_eq(cmd, b"SUBSCRIBE") && args.len() >= 2 {
+                let Some(ch) = frame_bytes(&args[1]) else { continue; };
+                let mut ch_owned = Vec::with_capacity(ch.len());
+                ch_owned.extend_from_slice(ch);
+                let (tx, mut rx) = mpsc_channel::<Vec<u8>>(32);
+                db.subscribe(ch_owned.clone(), tx);
+
+                let ack = Frame::Array(vec![
+                    Frame::Bulk(b"subscribe".to_vec()),
+                    Frame::Bulk(ch_owned.clone()),
+                    Frame::Integer(1),
+                ]);
+                let mut out = Vec::new();
+                encode_frame(&ack, &mut out);
+                if stream.write_all(out.as_slice()).await.is_err() { return; }
+
+                loop {
+                    match race(rx.recv(), stop.cancelled()).await {
+                        EitherOut::Second(()) => return,
+                        EitherOut::First(None) => return,
+                        EitherOut::First(Some(payload)) => {
+                            let msg = Frame::Array(vec![
+                                Frame::Bulk(b"message".to_vec()),
+                                Frame::Bulk(ch_owned.clone()),
+                                Frame::Bulk(payload),
+                            ]);
+                            let mut pkt = Vec::new();
+                            encode_frame(&msg, &mut pkt);
+                            if stream.write_all(pkt.as_slice()).await.is_err() { return; }
+                        }
+                    }
+                }
+            }
+
+            let reply = if ascii_upper_eq(cmd, b"PING") {
+                if args.len() >= 2 {
+                    match frame_bytes(&args[1]) {
+                        Some(b) => Frame::Bulk(b.to_vec()),
+                        None => Frame::Simple(String::from("PONG")),
+                    }
+                } else {
+                    Frame::Simple(String::from("PONG"))
+                }
+            } else if ascii_upper_eq(cmd, b"ECHO") && args.len() >= 2 {
+                match frame_bytes(&args[1]) {
+                    Some(b) => Frame::Bulk(b.to_vec()),
+                    None => Frame::Null,
+                }
+            } else if ascii_upper_eq(cmd, b"GET") && args.len() >= 2 {
+                match frame_bytes(&args[1]).and_then(|k| db.get(k)) {
+                    Some(v) => Frame::Bulk(v),
+                    None => Frame::Null,
+                }
+            } else if ascii_upper_eq(cmd, b"SET") && args.len() >= 3 {
+                match (frame_bytes(&args[1]), frame_bytes(&args[2])) {
+                    (Some(k), Some(v)) => {
+                        db.set(k.to_vec(), v.to_vec());
+                        Frame::Simple(String::from("OK"))
+                    }
+                    _ => Frame::Error(String::from("ERR invalid SET arguments")),
+                }
+            } else if ascii_upper_eq(cmd, b"DEL") && args.len() >= 2 {
+                match frame_bytes(&args[1]) {
+                    Some(k) => Frame::Integer(db.del(k)),
+                    None => Frame::Integer(0),
+                }
+            } else if ascii_upper_eq(cmd, b"PUBLISH") && args.len() >= 3 {
+                match (frame_bytes(&args[1]), frame_bytes(&args[2])) {
+                    (Some(ch), Some(msg)) => Frame::Integer(db.publish(ch, msg)),
+                    _ => Frame::Integer(0),
+                }
+            } else {
+                Frame::Error(String::from("ERR unknown command"))
+            };
+
+            let mut out = Vec::new();
+            encode_frame(&reply, &mut out);
+            if stream.write_all(out.as_slice()).await.is_err() { return; }
+        }
+
+        match race(stream.read(&mut tmp), stop.cancelled()).await {
+            EitherOut::Second(()) => return,
+            EitherOut::First(Ok(0)) => return,
+            EitherOut::First(Ok(n)) => read_buf.extend_from_slice(&tmp[..n]),
+            EitherOut::First(Err(_)) => return,
+        }
+    }
+}
+
+#[partial]
+#[unconfined]
+async fn send_and_recv(stream: &mut AsyncTcpStream, wire: &[u8]) -> Option<Frame> {
+    stream.write_all(wire).await.ok()?;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut tmp = [0u8; 2048];
+    loop {
+        if let Some((f, _)) = parse_frame(buf.as_slice(), 0) { return Some(f); }
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 { return None; }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+}
+
+#[partial]
+#[unconfined]
+async fn serve_addr(h: Handle, bind_addr: &str) -> u8 {
+    let Ok(listener) = h.tcp_bind_addr(bind_addr) else {
+        println!("mini-redis: failed to bind {bind_addr}");
+        return 1;
+    };
+    println!("mini-redis listening on {bind_addr}");
+    let db = Db::new();
+    let shutdown = GracefulShutdown::new();
+    while let Ok((stream, _peer)) = listener.accept().await {
+        let c_db = db.clone();
+        let _ = shutdown.spawn(&h, |tok| async move { handle_client(stream, c_db, tok).await });
+    }
+    let _ = shutdown.drain_with_timeout(&h, 1000).await;
+    0
+}
+
+#[partial]
+#[unconfined]
+fn main() -> u8 {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 3 && args[1].as_str() == "--listen" {
+        let addr = args[2].clone();
+        return match run(|h| async move { serve_addr(h, addr.as_str()).await }) {
+            Ok(rc) => rc,
+            Err(_) => 1,
+        };
+    }
+
+    let res = run(|h| async move {
+        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(0)) else { return false; };
+        let Ok(addr) = listener.local_addr() else { return false; };
+        let db = Db::new();
+        let shutdown = GracefulShutdown::new();
+
+        let srv_db = db.clone();
+        let srv_shutdown = shutdown.clone();
+        let srv_h = h.clone();
+        let accept_stop = shutdown.token();
+        let server_task = h.spawn(async move {
+            loop {
+                match race(listener.accept(), accept_stop.cancelled()).await {
+                    EitherOut::Second(()) => break,
+                    EitherOut::First(Ok((stream, _))) => {
+                        let c_db = srv_db.clone();
+                        let _ = srv_shutdown.spawn(&srv_h, |tok| async move {
+                            handle_client(stream, c_db, tok).await;
+                        });
+                    }
+                    EitherOut::First(Err(_)) => break,
+                }
+            }
+        });
+
+        // Client 1: PING, SET, GET, DEL
+        let Ok(mut c1) = h.tcp_connect(addr).await else { return false; };
+        let pong = send_and_recv(&mut c1, encode_cmd(&[b"PING"]).as_slice()).await;
+        let ok_set = send_and_recv(&mut c1, encode_cmd(&[b"SET", b"hello", b"rattle"]).as_slice()).await;
+        let got = send_and_recv(&mut c1, encode_cmd(&[b"GET", b"hello"]).as_slice()).await;
+        let del = send_and_recv(&mut c1, encode_cmd(&[b"DEL", b"hello"]).as_slice()).await;
+        let gone = send_and_recv(&mut c1, encode_cmd(&[b"GET", b"hello"]).as_slice()).await;
+
+        // Client 2 (subscriber) + Client 1 (publisher)
+        let Ok(mut sub) = h.tcp_connect(addr).await else { return false; };
+        let sub_ack = send_and_recv(&mut sub, encode_cmd(&[b"SUBSCRIBE", b"news"]).as_slice()).await;
+        let pub_n = send_and_recv(&mut c1, encode_cmd(&[b"PUBLISH", b"news", b"v0.8.0"]).as_slice()).await;
+
+        let mut msg_buf = [0u8; 512];
+        let mut pub_ok = false;
+        if let Ok(n) = sub.read(&mut msg_buf).await {
+            if let Some((Frame::Array(parts), _)) = parse_frame(&msg_buf[..n], 0) {
+                pub_ok = parts.len() == 3 && parts[2] == Frame::Bulk(b"v0.8.0".to_vec());
+            }
+        }
+        drop(c1);
+        drop(sub);
+
+        let drained = shutdown.drain_with_timeout(&h, 1_000).await;
+        let _ = server_task.await;
+
+        let ok = pong == Some(Frame::Simple(String::from("PONG")))
+            && ok_set == Some(Frame::Simple(String::from("OK")))
+            && got == Some(Frame::Bulk(b"rattle".to_vec()))
+            && del == Some(Frame::Integer(1))
+            && gone == Some(Frame::Null)
+            && sub_ack.is_some()
+            && pub_n == Some(Frame::Integer(1))
+            && pub_ok
+            && drained;
+        println!("mini_redis self-test: kv=ok pubsub={pub_ok} drained={drained}");
+        ok
+    });
+
+    if matches!(res, Ok(true)) {
+        println!("PASS: examples/mini_redis");
+        0
+    } else {
+        println!("FAIL: examples/mini_redis");
+        1
+    }
+}
