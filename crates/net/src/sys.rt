@@ -38,8 +38,11 @@ const POLLIN: i16 = 0x0001;
 pub struct SocketAddrV4 { pub ip: [u8; 4], pub port: u16 }
 
 impl SocketAddrV4 {
+    #[never_panics]
     pub fn new(ip: [u8; 4], port: u16) -> SocketAddrV4 { SocketAddrV4 { ip, port } }
+    #[never_panics]
     pub fn localhost(port: u16) -> SocketAddrV4 { SocketAddrV4 { ip: [127, 0, 0, 1], port } }
+    #[never_panics]
     pub fn any(port: u16) -> SocketAddrV4 { SocketAddrV4 { ip: [0, 0, 0, 0], port } }
 
     /// Parse `"a.b.c.d:port"` or `":port"` (wildcard `0.0.0.0:port`).

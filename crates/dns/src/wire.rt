@@ -27,6 +27,7 @@ fn rd_u16_be(b: &[u8], off: usize) -> Option<u16> {
 }
 
 #[partial]
+#[never_panics]
 fn parse_u8_dec(b: &[u8]) -> Option<u8> {
     if b.is_empty() || b.len() > 3 { return None; }
     let mut acc: u32 = 0;
@@ -89,7 +90,6 @@ pub fn parse_host_port<'a>(s: &'a str) -> Option<(&'a str, u16)> {
 /// Encode an RFC 1035 recursive IPv4 `A` query (`RD=1`, `QTYPE=1`, `QCLASS=1`),
 /// enforcing AnTT-proved `dns_label_len_ok` and `dns_qname_len_ok`.
 #[partial]
-#[never_panics]
 pub fn encode_a_query(txid: u16, host: &str) -> Option<Vec<u8>> {
     let b = host.as_bytes();
     if b.is_empty() { return None; }
@@ -129,7 +129,6 @@ pub fn encode_a_query(txid: u16, host: &str) -> Option<Vec<u8>> {
 /// hostname string and next packet offset, guarded by AnTT-proved `dns_ptr_step`, `dns_label_len_ok`,
 /// and `dns_qname_len_ok`.
 #[partial]
-#[never_panics]
 pub fn decode_dns_name(pkt: &[u8], start: usize) -> Option<(String, usize)> {
     if pkt.len() > 65_535 { return None; }
     let mut pos = start;
@@ -217,7 +216,6 @@ pub fn skip_dns_name(pkt: &[u8], start: usize) -> Option<usize> {
 /// Decode full RFC 1035 DNS response: `A` records, `CNAME` target, `TC=1` truncation flag,
 /// safely skipping `AAAA` and unknown RRs while enforcing AnTT-proved pointer & bounds laws.
 #[partial]
-#[never_panics]
 pub fn decode_response_full(pkt: &[u8], expected_txid: u16) -> Option<DnsAnswer> {
     if pkt.len() < 12 || pkt.len() > 65_535 { return None; }
     let resp_id = rd_u16_be(pkt, 0)?;
@@ -272,7 +270,6 @@ pub fn decode_response_full(pkt: &[u8], expected_txid: u16) -> Option<DnsAnswer>
 
 /// Decode all IPv4 `A` records from an RFC 1035 DNS response packet.
 #[partial]
-#[never_panics]
 pub fn decode_a_response(pkt: &[u8], expected_txid: u16) -> Option<Vec<[u8; 4]>> {
     Some(decode_response_full(pkt, expected_txid)?.addrs)
 }
