@@ -12,6 +12,7 @@ Verifies:
      `sorry`, `admit`) in crate sources or AnTT proofs.
 """
 
+import json
 import sys
 import tomllib
 from pathlib import Path
@@ -24,7 +25,10 @@ BANNED_RT_TOKENS = [
     "get_unchecked_mut",
     "Waker::from_raw",
     "RawWaker",
+    "static ",
 ]
+BANNED_STATIC_TOKENS = ["static AtomicU64", "static mut "]
+BANNED_HYPE = ["tokio-surpassing", "world-class", "flagship", "production-grade", "cutting-edge", "next-gen", "battle-tested"]
 BANNED_ANTT_TOKENS = ["sorry", "admit", "postulate"]
 
 
@@ -33,8 +37,10 @@ def check_manifests() -> str:
     version = root_seed["seed"]["version"]
     manifests = [
         "Seed.toml",
+        "Shed.toml",
         "Rattle.toml",
         "maraca.toml",
+        "snekpm.toml",
         "crates/core/Rattle.toml",
         "crates/core/maraca.toml",
     ] + [f"crates/{c}/Seed.toml" for c in CRATES]
@@ -42,17 +48,25 @@ def check_manifests() -> str:
         p = ROOT / rel
         if not p.exists():
             raise SystemExit(f"[ci] FAIL: missing manifest {rel}")
-        data = tomllib.loads(p.read_text(encoding="utf-8"))
+        raw = p.read_text(encoding="utf-8")
+        low = raw.lower()
+        for hw in BANNED_HYPE:
+            if hw in low:
+                raise SystemExit(f"[ci] FAIL: banned hype phrase {hw!r} in {rel}")
+        data = tomllib.loads(raw)
         if rel.endswith("Seed.toml"):
             assert data["seed"]["version"] == version, f"{rel} version mismatch"
             assert "toolchain" in data, f"{rel} missing [toolchain]"
-        elif rel.endswith("Rattle.toml"):
+        elif rel.endswith("Rattle.toml") or rel.endswith("Shed.toml") or rel.endswith("snekpm.toml"):
             assert data["package"]["version"] == version, f"{rel} version mismatch"
         elif rel.endswith("maraca.toml"):
             assert data["seed"]["version"] == version, f"{rel} version mismatch"
-    assert (ROOT / "rattlebell.json").exists(), "missing rattlebell.json"
-    assert (ROOT / "snekpm.toml").exists(), "missing snekpm.toml"
-    print(f"[ci] PASS: {len(manifests)} TOML manifests + rattlebell.json + snekpm.toml valid (version={version})")
+    rb_raw = (ROOT / "rattlebell.json").read_text(encoding="utf-8")
+    rb = json.loads(rb_raw)
+    assert rb["version"] == version, "rattlebell.json version mismatch"
+    for hw in BANNED_HYPE:
+        assert hw not in rb_raw.lower(), f"banned hype {hw!r} in rattlebell.json"
+    print(f"[ci] PASS: {len(manifests)} TOML manifests + rattlebell.json valid (version={version}, 0 hype phrases)")
     return version
 
 
@@ -77,7 +91,7 @@ def check_crates_and_budgets() -> None:
             loc += len(lines)
             for idx, line in enumerate(lines, start=1):
                 code = line.split("//", 1)[0]
-                for tok in BANNED_RT_TOKENS:
+                for tok in BANNED_RT_TOKENS[:4] + BANNED_STATIC_TOKENS:
                     if tok in code:
                         raise SystemExit(
                             f"[ci] FAIL: banned token {tok!r} in {rt.relative_to(ROOT)}:{idx}"

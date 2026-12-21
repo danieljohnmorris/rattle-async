@@ -2,6 +2,17 @@
 
 All notable changes to `rattle-async` are documented in this file.
 
+## [0.8.0] - 2026-12-21
+
+### Added
+- One-line runtime entry points `rattle_async::run` (multi-threaded) and `rattle_async::run_local` (single-threaded inline reactor).
+- String address parsing and helpers: `SocketAddrV4::parse` (`"127.0.0.1:8080"`, `":8080"`), `parse_host_port`, `tcp_bind_addr`, `tcp_bind_reuseport_addr`, `tcp_connect_addr`, and `tcp_connect_str` (auto IPv4 literal or async RFC 1035 DNS).
+- Direct stream I/O methods (`read`, `read_exact`, `write`, `write_all`) on `AsyncTcpStream`, `OwnedReadHalf`, and `OwnedWriteHalf` without `&pin mut` call-site ceremony or `unsafe`.
+- `SyncBridge` for invoking async operations from synchronous Rattle code, and `GracefulShutdown` (`CancellationToken` + `TaskTracker` + `drain_with_timeout`).
+- Direct public-API `ensures` postconditions on `broadcast_lag` and `slab_slot_valid`, plus `#[never_panics]` annotations on `SocketAddrV4::parse` and RFC 1035 DNS wire codecs.
+- Runnable `examples/mini_redis` RESP2 server/client (`PING`, `ECHO`, `GET`, `SET`, `DEL`, `SUBSCRIBE`, `PUBLISH`) and `tests/test_mini_redis.rt`.
+- Maintainer docs (`ROADMAP.md`, `BENCHMARKING.md`, `CODE_OF_CONDUCT.md`, `docs/claims.md`), bespoke SVG wordmarks (`docs/assets/logo.svg`, `logo-dark.svg`), and a multi-chapter `mini-redis` tutorial + topic-guides documentation site.
+
 ## [0.7.0] - 2026-12-20
 
 ### Security & Hardening

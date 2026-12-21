@@ -1,9 +1,9 @@
 [seed]
 name = "rattle_async_sim"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2026"
 kind = "lib"
-description = "Deterministic virtual-clock async simulator (SimRuntime) with seeded scheduling and instant timer jumps."
+description = "Deterministic virtual-clock async simulator (SimRuntime) with seeded scheduling and instant timer advancement."
 license = "Apache-2.0"
 repository = "https://github.com/danieljohnmorris/rattle-async"
 keywords = ["async", "simulation", "testing", "deterministic"]
@@ -12,6 +12,6 @@ keywords = ["async", "simulation", "testing", "deterministic"]
 rattle = "0.1.0"
 
 [dependencies]
-rattle_async_core = "^0.6.0"
-rattle_async_sync = "^0.6.0"
-rattle_async_executor = "^0.6.0"
+rattle_async_core = "^0.8.0"
+rattle_async_sync = "^0.8.0"
+rattle_async_executor = "^0.8.0"

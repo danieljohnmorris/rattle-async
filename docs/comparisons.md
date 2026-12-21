@@ -6,7 +6,7 @@ This page compares `rattle-async` against other async runtimes in the Rattle eco
 
 | Project | Targets | Reactor backends | Execution modes | AnTT proofs | `maraca.dev` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `rattle-async` `0.7.0` | `arm64-macos`, `aarch64-linux` (0 LSE), `x86_64-linux` | Inline `Kqueue`, inline `Epoll`, `IoUring` + `LocalIoUring`, inline `Poll` | `CurrentThread`, `LocalSet`, `MultiThread`, `ThreadPerCore`, `LocalIoUring`, `SimCluster` | 7 `#![total]` kernels, 21/21 verdicts, 22 negative mutations | 13/13 base crates verified |
+| `rattle-async` `0.8.0` | `arm64-macos`, `aarch64-linux` (0 LSE), `x86_64-linux` | Inline `Kqueue`, inline `Epoll`, `IoUring` + `LocalIoUring`, inline `Poll` | `CurrentThread`, `LocalSet`, `MultiThread`, `ThreadPerCore`, `LocalIoUring`, `SimCluster` | 7 `#![total]` kernels, 21/21 verdicts, 22 negative mutations | 13/13 base crates verified |
 | `coil` | Linux (`x86_64`) | `epoll` | Single-threaded | Partial | Listed |
 | `ratio` | Linux (`x86_64`) | `io_uring` / `epoll` | Experimental | Minimal | Not listed |
 | `rokio` | Linux | `epoll` | Early prototype | None published | Not listed |
@@ -17,7 +17,7 @@ Other Rattle runtimes do not publish standardized cross-platform `-O3` benchmark
 
 `rattle-async` follows `tokio`'s runtime ergonomics where they fit Rattle, while adapting to Rattle's ownership model and theorem prover.
 
-| Design choice | `rattle-async` `0.7.0` | `tokio` |
+| Design choice | `rattle-async` `0.8.0` | `tokio` |
 | :--- | :--- | :--- |
 | Pinning | Native Rattle `pin` fields (`&pin mut self`), zero `unsafe` pinning | `Pin<P>` with `unsafe` projection helpers (`pin-project-lite`) |
 | Wakers | 1-word `core::task::Task` on `Arc`, zero `Waker::from_raw` | `RawWaker` vtable (`unsafe`) |

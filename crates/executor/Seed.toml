@@ -1,9 +1,9 @@
 [seed]
 name = "rattle_async_executor"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2026"
 kind = "lib"
-description = "Pure-Rattle CurrentThreadRuntime and MultiThreadRuntime executors with 1-word core::task::Task wakers and spawn_blocking."
+description = "Single-thread, local-set, and multi-thread work-stealing executors with one-word Task wakers and a bounded blocking pool."
 license = "Apache-2.0"
 repository = "https://github.com/danieljohnmorris/rattle-async"
 keywords = ["async", "executor", "runtime", "waker"]
@@ -12,6 +12,6 @@ keywords = ["async", "executor", "runtime", "waker"]
 rattle = "0.1.0"
 
 [dependencies]
-rattle_async_core = "^0.6.0"
-rattle_async_sync = "^0.6.0"
-rattle_async_metrics = "^0.6.0"
+rattle_async_core = "^0.8.0"
+rattle_async_sync = "^0.8.0"
+rattle_async_metrics = "^0.8.0"

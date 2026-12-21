@@ -1,9 +1,9 @@
 [seed]
 name = "rattle_async_core"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2026"
 kind = "lib"
-description = "Zero-OS-dependency, AnTT-verified (0 axioms, 0 holes) async core for Rattle: 6-state lifecycle, FIFO ring & wheel math, zero-unsafe native-pin combinators, AsyncRead/AsyncWrite/Stream."
+description = "Runtime-agnostic async traits, pin combinators, and AnTT-verified task lifecycle, ring, and timer-wheel laws for Rattle."
 license = "Apache-2.0"
 repository = "https://github.com/danieljohnmorris/rattle-async"
 keywords = ["async", "core", "antt", "verified", "traits", "futures"]

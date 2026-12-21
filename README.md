@@ -1,102 +1,120 @@
-# rattle-async
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo.svg" alt="rattle-async" height="44">
+  </picture>
+</p>
 
-An async runtime for [Rattle](https://github.com/anthropics/rattle) with native OS reactors, deterministic network simulation, and machine-checked concurrency kernels.
+An asynchronous networking runtime for [Rattle](https://github.com/anthropics/rattle).
 
-At a high level, `rattle-async` provides:
-
-- Multi-threaded work-stealing, single-threaded inline parking, share-nothing thread-per-core, and Linux `io_uring` execution modes under one builder.
-- Native non-blocking TCP, UDP, async RFC 1035 DNS, timers, channels, and filesystem helpers with zero C code.
-- Built-in deterministic virtual-time (`SimRuntime`) and multi-host fault simulation (`SimCluster`) for testing partitions, drops, and crashes without wall-clock sleeps.
-- Seven `#![total]` AnTT-proved kernels (`0 axioms`, `0 holes`) invoked directly by runtime code.
+- **Fast**: inline OS reactors (`kqueue`, `epoll`, `io_uring`, `poll`) and lock-free worker deques avoid dedicated reactor threads and extra wake hops.
+- **Reliable**: uses Rattle's native `pin` fields, one-word `core::task::Task` wakers, and explicit `Handle` passing with zero C code and zero `unsafe` pinning.
+- **Deterministic**: includes `SimRuntime` and `SimCluster` to replay multi-host TCP topologies, packet drops, partitions, and crashes from a single seed.
 
 [![CI](https://github.com/danieljohnmorris/rattle-async/actions/workflows/ci.yml/badge.svg)](https://github.com/danieljohnmorris/rattle-async/actions/workflows/ci.yml)
-[![maraca.dev](https://img.shields.io/badge/maraca.dev-0.7.0-0f766e)](https://maraca.dev)
+[![maraca.dev](https://img.shields.io/badge/maraca.dev-0.8.0-1d4ed8)](https://maraca.dev)
 [![Docs](https://img.shields.io/badge/docs-rattle--async-1d4ed8)](https://danieljohnmorris.github.io/rattle-async/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-555)](LICENSE)
 
 [Website](https://danieljohnmorris.github.io/rattle-async/) |
-[Tutorial](https://danieljohnmorris.github.io/rattle-async/tutorial.html) |
-[From Tokio](https://danieljohnmorris.github.io/rattle-async/from-tokio.html) |
-[Formal Proofs](docs/proofs.md) |
-[Benchmarks](docs/benchmarks.md) |
-[Comparisons](docs/comparisons.md) |
-[Security Audit](docs/security-audit-deepseek.md)
+[Tutorial](https://danieljohnmorris.github.io/rattle-async/tutorial/index.html) |
+[API Reference](https://danieljohnmorris.github.io/rattle-async/api.html) |
+[Claims Table](docs/claims.md) |
+[Benchmarks](BENCHMARKING.md)
 
 ## Overview
 
-`rattle-async` brings Tokio-style async networking to Rattle while using Rattle's own language primitives: native `pin` fields (`&pin mut self`, zero `unsafe` pinning), one-word `core::task::Task` wakers (zero `Waker::from_raw`), and explicit `Handle` passing so user code avoids thread-local prover barriers.
+Rattle's standard library provides `Future`, `Poll`, and `Waker`, leaving scheduling and non-blocking I/O to libraries. `rattle-async` supplies those pieces:
 
-The repository is split into 13 base crates (`<= 1,000 LOC` each) that build with stock Rattle `0.1.0` and publish to `maraca.dev`, plus an optional Linux `rattle_async_uring` crate for native `io_uring` and lock-free ring-per-thread `LocalIoUring`. Library authors who only need async traits, combinators, and proved state-machine laws can depend directly on the zero-OS-dependency `rattle_async_core` crate.
+- Single-thread, multi-thread work-stealing, share-nothing thread-per-core, and Linux `io_uring` schedulers under one `RuntimeBuilder`.
+- Non-blocking TCP (IPv4 and IPv6), UDP, Unix domain sockets, async RFC 1035 DNS, monotonic timers, and channels.
+- Synchronous bridging (`SyncBridge`) and structured graceful shutdown (`GracefulShutdown`).
+- A standalone zero-OS-dependency core crate (`rattle_async_core`) for library authors who only need `AsyncRead`, `AsyncWrite`, `Stream`, combinators, and proved state-machine transitions.
 
-Targets supported: `arm64-macos` (inline `kqueue`), `aarch64-linux` (inline `epoll` / `io_uring`, static-PIE, zero ARMv8.1 LSE instructions), and `x86_64-linux` (static-PIE).
+Supported targets: `arm64-macos`, `aarch64-linux` (static-PIE, zero ARMv8.1 LSE opcodes), and `x86_64-linux` (static-PIE).
+
+## When not to use `rattle-async`
+
+Async I/O is worth its complexity when a program holds many concurrent network connections or timers open at once. Consider a simpler setup if your workload fits one of these cases:
+
+- **CPU-bound batch jobs**: spawn OS threads with `std::thread` directly, or offload heavy computation via `handle.spawn_blocking`.
+- **Sequential scripts and CLI tools**: blocking `std::fs` and `std::net` are simpler and easier to read. If you only need occasional async calls from sync code, wrap one runtime in `SyncBridge`.
+- **Reading large local files**: OS filesystems lack portable non-blocking readiness for regular files; plain threads or `spawn_blocking` work better unless you target Linux `io_uring`.
+- **Protocol crates that should stay runtime-agnostic**: depend on `rattle_async_core` alone so callers can pick any executor.
 
 ## Example
 
-Add `rattle_async` via [maraca.dev](https://maraca.dev) (or `rattle_async_core` for traits and combinators only):
+Add `rattle_async` from [maraca.dev](https://maraca.dev):
 
 ```sh
 maraca add rattle_async
 ```
 
-A basic TCP echo server using the multi-threaded runtime with inline reactor parking:
+A TCP echo server using the default multi-threaded runtime:
 
 ```rust
-use rattle_async::io::{read, write_all};
-use rattle_async::net::SocketAddrV4;
-use rattle_async::RuntimeBuilder;
+use rattle_async::run;
 
 #[partial]
 #[unconfined]
 fn main() -> u8 {
-    let Ok(rt) = RuntimeBuilder::new_multi_thread()
-        .worker_threads(4)
-        .max_blocking_threads(16)
-        .build() else { return 1; };
-
-    rt.block_on_with(|h| async move {
-        let Ok(listener) = h.tcp_bind(SocketAddrV4::localhost(8080)) else { return 1; };
-        while let Ok((mut stream, _peer)) = listener.accept().await {
-            let _ = h.spawn_named("echo", async move {
+    let res = run(|h| async move {
+        let listener = h.tcp_bind_addr("127.0.0.1:8080")?;
+        while let Ok((mut socket, _peer)) = listener.accept().await {
+            let _ = h.spawn(async move {
                 let mut buf = [0u8; 4096];
-                while let Ok(n) = read(&pin mut stream, &mut buf).await {
-                    if n == 0 || write_all(&pin mut stream, &buf[..n]).await.is_err() {
+                while let Ok(n) = socket.read(&mut buf).await {
+                    if n == 0 || socket.write_all(&buf[..n]).await.is_err() {
                         break;
                     }
                 }
             });
         }
-        0
-    })
+        Ok::<(), std::io::Error>(())
+    });
+    if res.is_ok() { 0 } else { 1 }
 }
 ```
 
-More examples (`tcp_echo`, `http_server`, `sim_deterministic`) live in [`examples/`](examples/).
+For a complete server with RESP2 framing, shared state, pub/sub channels, and graceful shutdown, see [`examples/mini_redis`](examples/mini_redis/src/main.rt) and the step-by-step [Mini-Redis tutorial](https://danieljohnmorris.github.io/rattle-async/tutorial/index.html). Additional examples (`tcp_echo`, `http_server`, `sim_deterministic`) live in [`examples/`](examples/).
 
 ## Execution modes
 
-All six modes share `RuntimeBuilder`:
+All six modes share `RuntimeBuilder` and the same task code:
 
-| Mode | Builder | Notes |
+| Mode | Entry point | Best suited for |
 | :--- | :--- | :--- |
-| `CurrentThread` | `RuntimeBuilder::new_current_thread().build_local()` | Single OS thread with inline `kqueue`/`epoll`/`poll` parking |
-| `LocalSet` | `LocalSet::new()` / `RuntimeBuilder::new_local()` | `!Send` local task sets standalone or alongside `MultiThread` |
-| `MultiThread` | `RuntimeBuilder::new_multi_thread().worker_threads(n).build()` | Lock-free Vyukov worker deques, LIFO slot, atomic `driver_lock` |
-| `ThreadPerCore` | `RuntimeBuilder::new_thread_per_core(n).run(\|id, h\| ...)` | Share-nothing per-core runtimes with `SO_REUSEPORT` |
-| `IoUring` | `rattle_async_uring::run_thread_per_core_uring(...)` | Lock-free ring-per-thread Linux `io_uring` (`OwnedBuf` DMA safety) |
-| `SimCluster` | `RuntimeBuilder::new_sim_cluster(seed).build_sim_cluster()` | Seeded virtual TCP network with latency, drops, partitions, crashes |
+| `CurrentThread` | `run_local(\|h\| ...)` | Single-threaded services and tests with inline reactor parking |
+| `LocalSet` | `LocalSet::new()` | `!Send` tasks running standalone or beside a multi-threaded pool |
+| `MultiThread` | `run(\|h\| ...)` | General-purpose network servers with work-stealing and LIFO scheduling |
+| `ThreadPerCore` | `RuntimeBuilder::new_thread_per_core(n).run(...)` | Share-nothing per-core servers with `SO_REUSEPORT` |
+| `IoUring` | `rattle_async_uring::run_thread_per_core_uring(...)` | Linux completion-based I/O with owned DMA buffers |
+| `SimCluster` | `RuntimeBuilder::new_sim_cluster(seed).build_sim_cluster()` | Seeded virtual-clock fault testing for distributed protocols |
 
-## Verification and security
+## Verified invariants
 
-Seven `#![total]` AnTT kernels prove task lifecycle transitions, sync primitives, `io_uring` DMA buffer ownership, slab/wheel scaling, channel wraparound, scheduler fairness/budget laws, and RFC 1035 DNS parsing (`21/21` target verdicts, `0 axioms`, `0 holes`, `22/22` negative invariant mutations rejected).
+Core scheduler, channel, `io_uring`, and DNS state transitions are proved at compile time in AnTT (`0 axioms`, `0 holes`), and the runtime crates call those proved functions directly:
 
-See [docs/proofs.md](docs/proofs.md) for the theorem list and reproduction commands, [docs/security-audit-deepseek.md](docs/security-audit-deepseek.md) for the AI-assisted red-team audit log, and [SECURITY.md](SECURITY.md) for the explicit verification boundary.
+| Invariant | Bug class prevented | Proof |
+| :--- | :--- | :--- |
+| 6-state task lifecycle & LIFO cap (`<= 3`) | Lost wakeups during poll, double-polling, FIFO worker starvation | [`verify_core.rt`](crates/core/tests/verify_core.rt), [`verify_runtime_laws.rt`](crates/core/tests/verify_runtime_laws.rt) |
+| 4-state `io_uring` cancellation/CQE ownership | Freeing an in-flight DMA buffer before the kernel returns its CQE | [`verify_uring.rt`](crates/uring/tests/verify_uring.rt) |
+| RFC 1035 pointer offset strictly decreasing (`<= 16` hops) | Infinite DNS decompression loops and malformed-packet panics | [`verify_dns.rt`](crates/dns/tests/verify_dns.rt) |
 
-For TLS 1.3 over `rattle-async`, see [rattle-tls](https://github.com/danieljohnmorris/rattle-tls).
+## Verification and documentation
+
+- [Claims Table](docs/claims.md): separates what is proved in AnTT from what is tested live and what stays in the trusted computing base.
+- [Formal Proofs](docs/proofs.md): theorem inventory, verification commands, and negative mutation suite.
+- [Benchmarks](BENCHMARKING.md): hardware, methodology, and reproducible dev and `-O3` measurements.
+- [Roadmap](ROADMAP.md): planned work and open compiler dependencies.
+- [Security Policy](SECURITY.md): verification boundary, audit status, and vulnerability reporting.
+
+For TLS 1.3 over `rattle-async` (or synchronous sockets), see [rattle-tls](https://github.com/danieljohnmorris/rattle-tls).
 
 ## Contributing
 
-Contributions, bug reports, and proof-gap issues are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for workspace checks (`scripts/ci_check.py`, `scripts/prove.py`) and coding conventions.
+Bug reports, pull requests, and proof-gap issues are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) before opening a PR.
 
 ## License
 
-This project is licensed under the [Apache-2.0 License](LICENSE).
+Licensed under the [Apache-2.0 License](LICENSE).
