@@ -5,9 +5,10 @@
 //! sync-to-async bridging (`SyncBridge`), and structured graceful shutdown (`GracefulShutdown`).
 
 use core::future::Future;
+use core::task::{Context, Poll};
 use rattle_async_core::combinators::{EitherOut, race};
 use rattle_async_executor::{PoolJoinHandle, RuntimeFlavor};
-use rattle_async_sync::{CancellationToken, TaskTracker};
+use rattle_async_sync::{CancellationToken, TaskTracker, TaskTrackerToken};
 use std::io;
 
 use crate::{Handle, LocalRuntime, LocalRuntimeHandle, Runtime};
@@ -75,6 +76,7 @@ impl SyncBridge {
     }
 
     #[partial]
+    #[unconfined]
     pub fn spawn<F>(&self, future: F) -> PoolJoinHandle<F::Output>
     where
         F: Future + Send + Drop + 'static,
@@ -88,6 +90,23 @@ impl SyncBridge {
     pub fn shutdown_timeout(self, timeout_ms: u64) -> bool {
         self.rt.shutdown_timeout(timeout_ms)
     }
+}
+
+#[derive(Drop)]
+struct TrackedFuture<Fut> {
+    pin fut: Fut,
+    _guard: TaskTrackerToken,
+}
+
+impl<Fut: Future + Drop> Future for TrackedFuture<Fut> {
+    type Output = Fut::Output;
+
+    #[partial]
+    fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<Fut::Output> {
+        Fut::poll(&pin mut self.fut, cx)
+    }
+
+    fn finish(pin self) {}
 }
 
 /// Structured graceful shutdown combining a `CancellationToken` and a `TaskTracker`.
@@ -112,6 +131,7 @@ impl GracefulShutdown {
 
     /// Spawn a tracked task receiving a cloned shutdown `CancellationToken`.
     #[partial]
+    #[unconfined]
     pub fn spawn<F, Fut>(&self, handle: &Handle, make: F) -> PoolJoinHandle<Fut::Output>
     where
         F: FnOnce(CancellationToken) -> Fut,
@@ -121,11 +141,7 @@ impl GracefulShutdown {
     {
         let guard = self.tracker.token();
         let fut = make(self.token.clone());
-        handle.spawn(async move {
-            let out = fut.await;
-            drop(guard);
-            out
-        })
+        handle.spawn(TrackedFuture { fut, _guard: guard })
     }
 
     /// Signal all tasks to stop and close the tracker so `wait()` resolves once active tasks exit.
