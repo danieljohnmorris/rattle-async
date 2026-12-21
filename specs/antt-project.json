@@ -1,0 +1,10 @@
+{
+  "name": "rattle_async_specs",
+  "src": ".",
+  "mounts": {
+    "Rattle.rattle_async.specs": ".",
+    "std": "../.rattle/antt/lib",
+    "native": "../.rattle/antt/lib/native"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}

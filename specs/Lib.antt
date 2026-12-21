@@ -1,0 +1,150 @@
+-- Copyright 2026 Daniel Morris
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Standalone AnTT specification and theorems for rattle-async core invariants.
+-- Checked directly in CI against the pinned official anthropics/rattle AnTT binary.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Path use refl, ◌≡◌
+
+-- ---------------------------------------------------------------------------
+-- 1. Task 6-state lifecycle state machine
+--    0 = Idle, 1 = Scheduled, 2 = Polling, 3 = Notified, 4 = Completed, 5 = Cancelled
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_terminal : ℕ → Bool
+is_terminal s = eqb s 4 || eqb s 5
+
+abbrev pub can_claim_poll : ℕ → Bool
+can_claim_poll s = eqb s 1
+
+abbrev pub on_schedule : ℕ → ℕ
+on_schedule s =
+  cond (eqb s 0) 1
+    (cond (eqb s 2) 3 s)
+
+abbrev pub on_claim : ℕ → ℕ
+on_claim s = cond (eqb s 1) 2 s
+
+abbrev pub on_poll_pending : ℕ → ℕ
+on_poll_pending s =
+  cond (eqb s 2) 0
+    (cond (eqb s 3) 1 s)
+
+abbrev pub on_complete : ℕ → ℕ
+on_complete s = cond (eqb s 2 || eqb s 3) 4 s
+
+-- Terminal states are absorbing under schedule, claim, and poll-pending.
+pub completed_absorbing_schedule : on_schedule 4 ≡ 4
+completed_absorbing_schedule = refl
+
+pub cancelled_absorbing_schedule : on_schedule 5 ≡ 5
+cancelled_absorbing_schedule = refl
+
+pub completed_absorbing_claim : on_claim 4 ≡ 4
+completed_absorbing_claim = refl
+
+pub cancelled_absorbing_claim : on_claim 5 ≡ 5
+cancelled_absorbing_claim = refl
+
+-- Single-poller exclusivity: only Scheduled (1) can transition into Polling (2).
+pub claim_requires_scheduled :
+    (s : ℕ) → can_claim_poll s ≡ false → on_claim s ≡ s
+claim_requires_scheduled _ h = grind h
+
+-- No lost wakeup: waking a Polling (2) task moves it to Notified (3),
+-- and completing a Notified poll re-schedules it (1) instead of parking it (0).
+pub wakeup_during_poll_not_lost : on_poll_pending (on_schedule 2) ≡ 1
+wakeup_during_poll_not_lost = refl
+
+-- ---------------------------------------------------------------------------
+-- 2. Bounded ring buffer count invariants
+-- ---------------------------------------------------------------------------
+
+abbrev pub ring_valid : ℕ → ℕ → Bool
+ring_valid len cap = leb len cap
+
+abbrev pub ring_push_len : ℕ → ℕ → ℕ
+ring_push_len len cap = cond (leb (len + 1) cap) (len + 1) len
+
+abbrev pub ring_pop_len : ℕ → ℕ
+ring_pop_len len = cond (leb 1 len) (len - 1) 0
+
+pub ring_push_preserves_bound :
+    (len cap : ℕ) → ring_valid len cap ≡ true → ring_valid (ring_push_len len cap) cap ≡ true
+ring_push_preserves_bound _ _ h = grind h
+
+pub ring_pop_preserves_bound :
+    (len cap : ℕ) → ring_valid len cap ≡ true → ring_valid (ring_pop_len len) cap ≡ true
+ring_pop_preserves_bound _ _ h = grind h
+
+pub ring_push_pop_exact :
+    (len cap : ℕ) → leb (len + 1) cap ≡ true → ring_pop_len (ring_push_len len cap) ≡ len
+ring_push_pop_exact _ _ h = grind h
+
+-- ---------------------------------------------------------------------------
+-- 3. Runtime scheduling laws: LIFO starvation cap, half-stealing, coop budget
+-- ---------------------------------------------------------------------------
+
+abbrev pub lifo_max_polls : ℕ
+lifo_max_polls = 3
+
+-- Returns the next consecutive LIFO count (resets to 0 once cap is reached).
+abbrev pub lifo_next_streak : ℕ → ℕ
+lifo_next_streak streak = cond (leb (streak + 1) lifo_max_polls) (streak + 1) 0
+
+pub lifo_streak_bounded :
+    (streak : ℕ) → leb (lifo_next_streak streak) lifo_max_polls ≡ true
+lifo_streak_bounded _ = grind
+
+-- Batch half-stealing: steal ceil(victim_len / 2) = (victim_len + 1) / 2 when victim_len >= 1.
+abbrev pub steal_count : ℕ → ℕ
+steal_count n = cond (leb 1 n) ((n + 1) / 2) 0
+
+abbrev pub victim_remaining : ℕ → ℕ
+victim_remaining n = n - steal_count n
+
+pub steal_half_conserves_tasks :
+    (n : ℕ) → victim_remaining n + steal_count n ≡ n
+steal_half_conserves_tasks _ = grind
+
+pub steal_half_nonempty_steals :
+    (n : ℕ) → leb 1 n ≡ true → leb 1 (steal_count n) ≡ true
+steal_half_nonempty_steals _ h = grind h
+
+-- Cooperative poll budget: must yield when budget reaches 0.
+abbrev pub coop_step : ℕ → ℕ
+coop_step rem = cond (leb 1 rem) (rem - 1) 0
+
+abbrev pub coop_must_yield : ℕ → Bool
+coop_must_yield rem = eqb rem 0
+
+pub coop_yields_at_exhaustion : coop_must_yield (coop_step 1) ≡ true
+coop_yields_at_exhaustion = refl
+
+-- Blocking pool permit bound: active count never exceeds max_threads.
+abbrev pub blocking_acquire : ℕ → ℕ → ℕ
+blocking_acquire active max_threads =
+  cond (leb (active + 1) max_threads) (active + 1) active
+
+pub blocking_pool_never_overflows :
+    (active max_threads : ℕ)
+    → leb active max_threads ≡ true
+    → leb (blocking_acquire active max_threads) max_threads ≡ true
+blocking_pool_never_overflows _ _ h = grind h
+
+-- ---------------------------------------------------------------------------
+-- 4. DNS RFC 1035 CNAME hop bound (<= 8 hops)
+-- ---------------------------------------------------------------------------
+
+abbrev pub max_cname_hops : ℕ
+max_cname_hops = 8
+
+abbrev pub cname_allowed : ℕ → Bool
+cname_allowed hops = leb hops max_cname_hops
+
+pub cname_exceeding_max_rejected :
+    (hops : ℕ) → leb 9 hops ≡ true → cname_allowed hops ≡ false
+cname_exceeding_max_rejected _ h = grind h
