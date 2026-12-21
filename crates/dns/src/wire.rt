@@ -112,7 +112,7 @@ pub fn encode_a_query(txid: u16, host: &str) -> Option<Vec<u8>> {
         i = i.saturating_add(1);
     }
     qname.push(0); // root label
-    if dns_qname_len_ok(qname.len() as u32) == 0 { return None; }
+    if qname.len() > 255 || dns_qname_len_ok((qname.len() & 0xffff_ffff) as u32) == 0 { return None; }
 
     let mut pkt: Vec<u8> = Vec::with_capacity(qname.len().saturating_add(16));
     pkt.push(((txid >> 8) & 0xff) as u8);
@@ -166,7 +166,8 @@ pub fn decode_dns_name(pkt: &[u8], start: usize) -> Option<(String, usize)> {
             if next > pkt.len() { return None; }
             if !out.is_empty() { out.push(b'.'); }
             out.extend_from_slice(&pkt[lstart..next]);
-            if dns_qname_len_ok(out.len().saturating_add(2) as u32) == 0 { return None; }
+            let qlen = out.len().saturating_add(2);
+            if qlen > 255 || dns_qname_len_ok((qlen & 0xffff_ffff) as u32) == 0 { return None; }
             pos = next;
         }
     }
