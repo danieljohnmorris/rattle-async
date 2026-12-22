@@ -10,3 +10,14 @@
 __pycache__/
 *.pyc
 .rattle/
+
+# Local planning and project management
+/GOAL.md
+/PLAN.md
+/PM_BOARD.md
+/docs/pm-board.html
+/docs/epics/
+/docs/ecosystem-roadmap.md
+/docs/*.pdf
+/.unlazy/
+/GATES.md
