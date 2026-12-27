@@ -16,7 +16,7 @@ pub struct LocalSet { rt: CurrentThreadRuntime }
 
 impl LocalSet {
     #[partial] pub fn new() -> LocalSet { LocalSet { rt: CurrentThreadRuntime::new() } }
-    pub fn handle(&self) -> LocalHandle { self.rt.handle() }
+    pub fn handle(&self) -> LocalHandle ensures { result ≡ self.now.rt.handle } { self.rt.handle() }
     #[partial]
     pub fn spawn_local<F>(&self, future: F) -> JoinHandle<F::Output>
     where F: Future + Drop + 'static, F::Output: Drop + 'static
@@ -33,12 +33,12 @@ pub struct JoinSet<T: Send + Drop + 'static> {
 }
 
 impl<T: Send + Drop + 'static> JoinSet<T> {
-    pub fn new() -> JoinSet<T> {
+    pub fn new() -> JoinSet<T> ensures { (result.active ≡ 0) × (length result.aborts ≡ 0) } {
         let (tx, rx) = unbounded_channel::<Result<T, JoinError>>();
         JoinSet { tx, rx, aborts: Vec::new(), active: 0 }
     }
-    pub fn len(&self) -> usize { self.active }
-    pub fn is_empty(&self) -> bool { self.active == 0 }
+    pub fn len(&self) -> usize ensures { result ≡ self.now.active } { self.active }
+    pub fn is_empty(&self) -> bool ensures { result ≡ eqb self.now.active 0 } { self.active == 0 }
     #[partial]
     pub fn spawn<F>(&mut self, handle: &Handle, future: F) -> PoolAbortHandle
     where F: Future<Output = T> + Send + Drop + 'static
@@ -51,12 +51,12 @@ impl<T: Send + Drop + 'static> JoinSet<T> {
         match ah { Some(a) => a, None => handle.dummy_abort_handle() }
     }
     #[partial]
-    pub fn abort_all(&mut self) {
+    pub fn abort_all(&mut self) ensures { (self.new.active ≡ 0) × (length self.new.aborts ≡ 0) × (self.new.tx ≡ self.old.tx) } {
         let mut i: usize = 0;
         while i < self.aborts.len() { self.aborts[i].abort(); i += 1; }
         self.aborts.clear(); self.active = 0;
     }
-    pub fn join_next(&mut self) -> JoinNextFuture<'_, T> { JoinNextFuture { set: self } }
+    pub fn join_next(&mut self) -> JoinNextFuture<'_, T> ensures { (result.set.old ≡ self.old) × (result.set.new ≡ self.new) } { JoinNextFuture { set: self } }
 }
 
 impl<T: Send + Drop + 'static> Drop for JoinSet<T> { #[partial] fn drop(&mut self) { self.abort_all(); } }

@@ -1,0 +1,66 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+use rattle_async_executor::{CurrentThreadRuntime, JoinSet, LocalSet, MultiThreadRuntime};
+use std::time::Instant;
+
+#[partial]
+#[unconfined]
+fn main() {
+    let n: u64 = 10_000;
+    let rt = CurrentThreadRuntime::new();
+    let h = rt.handle();
+    let t0 = Instant::now();
+    let mut acc: u64 = 0;
+    let mut i: u64 = 0;
+    while i < n {
+        let v = i ^ acc;
+        let jh = h.spawn(async move { v.wrapping_add(1) });
+        match rt.block_on(jh) {
+            Ok(got) => {
+                assert_eq!(got, v.wrapping_add(1));
+                acc = acc.wrapping_add(got);
+            }
+            Err(_) => panic!("local spawn cancelled"),
+        }
+        i += 1;
+    }
+    let ns1 = (t0.elapsed().as_nanos() as u64) / n;
+    println!("BENCH current_thread_spawn_join {}", if ns1 == 0 { 1 } else { ns1 });
+
+    let ls = LocalSet::new();
+    let t1 = Instant::now();
+    let mut j: u64 = 0;
+    while j < n {
+        let v = j ^ acc;
+        let got = ls.run_until(async move { v ^ 0x55aa });
+        assert_eq!(got, v ^ 0x55aa);
+        acc = acc.wrapping_add(got);
+        j += 1;
+    }
+    let ns2 = (t1.elapsed().as_nanos() as u64) / n;
+    println!("BENCH local_set_run_until {}", if ns2 == 0 { 1 } else { ns2 });
+
+    let mn: u64 = 1_000;
+    let mt = MultiThreadRuntime::new(2);
+    let mh = mt.handle();
+    let t2 = Instant::now();
+    let mut k: u64 = 0;
+    while k < mn {
+        let v = k ^ acc;
+        let mut js = JoinSet::<u64>::new();
+        let _ = js.spawn(&mh, async move { v.wrapping_mul(3) });
+        match mt.block_on(js.join_next()) {
+            Some(Ok(got)) => {
+                assert_eq!(got, v.wrapping_mul(3));
+                acc = acc.wrapping_add(got);
+            }
+            _ => panic!("multithread join_set failed"),
+        }
+        k += 1;
+    }
+    let ns3 = (t2.elapsed().as_nanos() as u64) / mn;
+    assert!(mt.shutdown_timeout(2000));
+    println!("BENCH multithread_join_set {}", if ns3 == 0 { 1 } else { ns3 });
+
+    if acc == 0xdead_beef_cafe_babe { println!("{}", acc); }
+}
