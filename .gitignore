@@ -1,5 +1,7 @@
 /build/
 /target/
+**/target/
+**/Seed.lock
 /bazel-*
 /.rattle/
 *.mir

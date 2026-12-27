@@ -64,7 +64,7 @@ pub fn ring_push(state: RingState) -> RingPush
             × (state.cap ≤ state.head + state.len → result.slot + state.cap ≡ state.head + state.len)
     }
     ensures when_full {
-        state.len ≡ state.cap → (result.ok ≡ 0) × (result.next.len ≡ state.len) × (result.next.head ≡ state.head)
+        state.len ≡ state.cap → (result.ok ≡ 0) × (result.slot ≡ state.head) × (result.next.len ≡ state.len) × (result.next.head ≡ state.head)
     }
 {
     let RingState { head, len, cap } = state;
@@ -109,7 +109,7 @@ pub fn ring_pop(state: RingState) -> RingPop
             × (state.head + 1 ≡ state.cap → result.next.head ≡ 0)
     }
     ensures when_empty {
-        state.len ≡ 0 → (result.ok ≡ 0) × (result.next.len ≡ 0) × (result.next.head ≡ state.head)
+        state.len ≡ 0 → (result.ok ≡ 0) × (result.slot ≡ state.head) × (result.next.len ≡ 0) × (result.next.head ≡ state.head)
     }
 {
     let RingState { head, len, cap } = state;

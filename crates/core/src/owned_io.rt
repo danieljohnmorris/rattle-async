@@ -15,20 +15,33 @@ pub struct OwnedBuf {
 }
 
 impl OwnedBuf {
-    pub fn zeroed(len: usize) -> OwnedBuf {
+    #[total]
+    pub fn zeroed(len: usize) -> OwnedBuf
+        ensures exact { (length result.data ≡ len) × ((i : ℕ) → i < len → specs.get_or result.data i 0 ≡ 0) }
+    {
         let mut data = Vec::new();
         data.resize(len, 0);
         OwnedBuf { data }
     }
 
-    pub fn from_slice(bytes: &[u8]) -> OwnedBuf {
+    #[total]
+    pub fn from_slice(bytes: &[u8]) -> OwnedBuf
+        ensures exact { result.data ≡ bytes.now }
+    {
         let mut data = Vec::new();
         data.extend_from_slice(bytes);
         OwnedBuf { data }
     }
 
-    pub fn len(&self) -> usize { self.data.len() }
-    pub fn as_slice(&self) -> &[u8] { self.data.as_slice() }
+    #[total]
+    pub fn len(&self) -> usize
+        ensures exact { result ≡ length self.now.data }
+    { self.data.len() }
+
+    #[total]
+    pub fn as_slice(&self) -> &[u8]
+        ensures exact { result.now ≡ self.now.data }
+    { self.data.as_slice() }
 }
 
 pub trait OwnedRead {
@@ -57,7 +70,10 @@ impl<'a, R: OwnedRead> Future for OwnedReadFuture<'a, R> {
     fn finish(pin self) {}
 }
 
-pub fn owned_read<'a, R: OwnedRead>(reader: &'a pin mut R, buf: OwnedBuf) -> OwnedReadFuture<'a, R> {
+#[total]
+pub fn owned_read<'a, R: OwnedRead>(reader: &'a pin mut R, buf: OwnedBuf) -> OwnedReadFuture<'a, R>
+    ensures exact { result.buf ≡ Some buf }
+{
     OwnedReadFuture { reader, buf: Some(buf) }
 }
 
@@ -77,6 +93,9 @@ impl<'a, W: OwnedWrite> Future for OwnedWriteFuture<'a, W> {
     fn finish(pin self) {}
 }
 
-pub fn owned_write<'a, W: OwnedWrite>(writer: &'a pin mut W, buf: OwnedBuf) -> OwnedWriteFuture<'a, W> {
+#[total]
+pub fn owned_write<'a, W: OwnedWrite>(writer: &'a pin mut W, buf: OwnedBuf) -> OwnedWriteFuture<'a, W>
+    ensures exact { result.buf ≡ Some buf }
+{
     OwnedWriteFuture { writer, buf: Some(buf) }
 }
