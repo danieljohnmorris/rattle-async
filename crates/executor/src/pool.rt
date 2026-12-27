@@ -346,7 +346,7 @@ impl PoolAbortHandle {
 pub struct PoolJoinHandle<T: Drop> { rx: OneshotReceiver<T>, abort: Option<PoolAbortHandle> }
 impl<T: Drop> PoolJoinHandle<T> {
     #[partial] pub fn abort(&self) { if let Some(ref a) = self.abort { a.abort(); } }
-    pub fn abort_handle(&self) -> Option<PoolAbortHandle> { self.abort.clone() }
+    pub fn abort_handle(&self) -> Option<PoolAbortHandle> ensures { result ≡ self.now.abort } { self.abort.clone() }
 }
 impl<T: Drop> Future for PoolJoinHandle<T> {
     type Output = Result<T, JoinError>;
@@ -475,7 +475,7 @@ impl MultiThreadRuntime {
         MultiThreadRuntime { queue, workers }
     }
 
-    pub fn handle(&self) -> Handle { Handle { queue: self.queue.clone() } }
+    pub fn handle(&self) -> Handle ensures { result.queue ≡ self.now.queue } { Handle { queue: self.queue.clone() } }
     pub fn metrics(&self) -> RuntimeMetrics { self.queue.metrics.clone() }
     pub fn blocking_threads_spawned(&self) -> u64 { self.queue.blocking_pool.spawned_threads() }
     #[partial] pub fn dump_tasks(&self) -> Vec<TaskInfo> { self.queue.registry.dump() }

@@ -26,7 +26,9 @@ pub enum JoinError { Cancelled }
 #[derive(Clone, Drop)]
 pub struct AbortHandle { wake: Arc<TaskWake> }
 impl AbortHandle {
-    pub fn from_wake(wake: Arc<TaskWake>) -> AbortHandle { AbortHandle { wake } }
+    pub fn from_wake(wake: Arc<TaskWake>) -> AbortHandle
+        ensures { result.wake ≡ wake }
+    { AbortHandle { wake } }
     #[partial] pub fn abort(&self) { self.wake.abort(); }
     pub fn is_aborted(&self) -> bool { self.wake.aborted.load(Ordering::Acquire) }
 }
@@ -34,9 +36,13 @@ impl AbortHandle {
 #[derive(Drop)]
 pub struct JoinHandle<T: Drop> { rx: OneshotReceiver<T>, abort: AbortHandle }
 impl<T: Drop> JoinHandle<T> {
-    pub fn from_parts(rx: OneshotReceiver<T>, abort: AbortHandle) -> JoinHandle<T> { JoinHandle { rx, abort } }
+    pub fn from_parts(rx: OneshotReceiver<T>, abort: AbortHandle) -> JoinHandle<T>
+        ensures { (result.rx ≡ rx) × (result.abort ≡ abort) }
+    { JoinHandle { rx, abort } }
     #[partial] pub fn abort(&self) { self.abort.abort(); }
-    pub fn abort_handle(&self) -> AbortHandle { self.abort.clone() }
+    pub fn abort_handle(&self) -> AbortHandle
+        ensures { result ≡ self.now.abort }
+    { self.abort.clone() }
 }
 impl<T: Drop> Future for JoinHandle<T> {
     type Output = Result<T, JoinError>;
@@ -76,7 +82,7 @@ impl LocalScheduler {
 pub struct LocalHandle { sched: Rc<RefCell<LocalScheduler>>, ready: Arc<ReadyQueue>, metrics: RuntimeMetrics }
 
 impl LocalHandle {
-    pub fn metrics(&self) -> RuntimeMetrics { self.metrics.clone() }
+    pub fn metrics(&self) -> RuntimeMetrics ensures { result ≡ self.now.metrics } { self.metrics.clone() }
     #[partial]
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where F: Future + Drop + 'static, F::Output: Drop + 'static
@@ -106,8 +112,8 @@ impl CurrentThreadRuntime {
         let sched = Rc::new(RefCell::new(LocalScheduler { slots: Vec::new(), free_ids: Vec::new(), ready: ready.clone(), metrics: metrics.clone() }));
         CurrentThreadRuntime { handle: LocalHandle { sched, ready, metrics } }
     }
-    pub fn handle(&self) -> LocalHandle { self.handle.clone() }
-    pub fn metrics(&self) -> RuntimeMetrics { self.handle.metrics.clone() }
+    pub fn handle(&self) -> LocalHandle ensures { result ≡ self.now.handle } { self.handle.clone() }
+    pub fn metrics(&self) -> RuntimeMetrics ensures { result ≡ self.now.handle.metrics } { self.handle.metrics.clone() }
     #[partial] pub fn set_park_waker(&self, w: Arc<dyn ParkWaker + Send + Sync + Drop>) { self.handle.ready.set_park_waker(w); }
 
     #[partial]
