@@ -24,4 +24,3 @@ rattle_async_reactor = { path = "crates/reactor", version = "0.7.0" }
 rattle_async_net = { path = "crates/net", version = "0.7.0" }
 rattle_async_dns = { path = "crates/dns", version = "0.7.0" }
 rattle_async_fs = { path = "crates/fs", version = "0.7.0" }
-rattle_async_uring = { path = "crates/uring", version = "0.7.0" }
