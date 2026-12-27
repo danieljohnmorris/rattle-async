@@ -120,6 +120,8 @@ pub fn write<'a, 'b, W: AsyncWrite>(writer: &'a pin mut W, bytes: &'b [u8]) -> W
 { WriteFuture { writer, bytes } }
 
 /// Write an entire byte slice asynchronously, looping on short writes and failing on `Ok(0)`.
+/// Note: partial boundary contract — guarantees immediate `Ok(())` on empty input while leaving
+/// non-empty I/O outcomes abstract over arbitrary `AsyncWrite` drivers.
 #[partial]
 pub async fn write_all<W: AsyncWrite>(writer: &pin mut W, bytes: &[u8]) -> io::Result<()>
     ensures exact { (length bytes.now ≡ 0 → result ≡ Ok tt) × (0 < length bytes.now → (result ≡ Ok tt) ⊎ ((e : _) × (result ≡ Err e))) }
@@ -136,6 +138,8 @@ pub async fn write_all<W: AsyncWrite>(writer: &pin mut W, bytes: &[u8]) -> io::R
 }
 
 /// Read exact bytes to fill `buffer`, returning `UnexpectedEof` on premature EOF.
+/// Note: partial boundary contract — guarantees immediate `Ok(())` on empty buffer and length
+/// preservation across abstract `AsyncRead` drivers.
 #[partial]
 pub async fn read_exact<R: AsyncRead>(reader: &pin mut R, buffer: &mut [u8]) -> io::Result<()>
     ensures exact { (length buffer.old ≡ 0 → (result ≡ Ok tt) × (buffer.new ≡ buffer.old)) × (length buffer.new ≡ length buffer.old) }
