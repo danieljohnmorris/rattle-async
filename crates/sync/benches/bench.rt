@@ -1,0 +1,82 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+use rattle_async_sync::{CancellationToken, Semaphore, mpsc_channel, oneshot, unbounded_channel};
+use std::time::Instant;
+
+#[partial]
+#[unconfined]
+fn main() {
+    let n: u64 = 100_000;
+    let (tx, mut rx) = mpsc_channel::<u64>(64);
+    let t0 = Instant::now();
+    let mut acc: u64 = 0;
+    let mut i: u64 = 0;
+    while i < n {
+        let v = i ^ acc;
+        if tx.try_send(v).is_err() { panic!("mpsc try_send failed"); }
+        match rx.try_recv() {
+            Some(got) => {
+                assert_eq!(got, v);
+                acc = acc.wrapping_add(got ^ 0x9e37_79b9);
+            }
+            None => panic!("mpsc try_recv failed"),
+        }
+        i += 1;
+    }
+    let ns1 = (t0.elapsed().as_nanos() as u64) / n;
+    println!("BENCH mpsc_bounded_roundtrip {}", if ns1 == 0 { 1 } else { ns1 });
+
+    let (utx, mut urx) = unbounded_channel::<u64>();
+    let t1 = Instant::now();
+    let mut j: u64 = 0;
+    while j < n {
+        let v = j ^ acc;
+        if utx.send(v).is_err() { panic!("unbounded send failed"); }
+        match urx.try_recv() {
+            Some(got) => {
+                assert_eq!(got, v);
+                acc = acc.wrapping_add(got);
+            }
+            None => panic!("unbounded try_recv failed"),
+        }
+        j += 1;
+    }
+    let ns2 = (t1.elapsed().as_nanos() as u64) / n;
+    println!("BENCH unbounded_mpsc_roundtrip {}", if ns2 == 0 { 1 } else { ns2 });
+
+    let sem = Semaphore::new(4);
+    let t2 = Instant::now();
+    let mut k: u64 = 0;
+    while k < n {
+        let Some(p) = sem.try_acquire() else { panic!("sem try_acquire failed"); };
+        acc = acc.wrapping_add(sem.available_permits() as u64);
+        drop(p);
+        k += 1;
+    }
+    let ns3 = (t2.elapsed().as_nanos() as u64) / n;
+    println!("BENCH semaphore_acquire_drop {}", if ns3 == 0 { 1 } else { ns3 });
+
+    let on: u64 = 20_000;
+    let t3 = Instant::now();
+    let mut m: u64 = 0;
+    while m < on {
+        let (otx, mut orx) = oneshot::<u64>();
+        let v = m ^ acc;
+        if otx.send(v).is_err() { panic!("oneshot send failed"); }
+        match orx.try_recv() {
+            Some(Ok(got)) => {
+                assert_eq!(got, v);
+                acc = acc.wrapping_add(got);
+            }
+            _ => panic!("oneshot try_recv failed"),
+        }
+        let root = CancellationToken::new();
+        let child = root.child_token();
+        root.cancel();
+        assert!(child.is_cancelled());
+        m += 1;
+    }
+    let ns4 = (t3.elapsed().as_nanos() as u64) / on;
+    println!("BENCH oneshot_and_cancel_tree {}", if ns4 == 0 { 1 } else { ns4 });
+    if acc == 0xdead_beef_cafe_babe { println!("{}", acc); }
+}
