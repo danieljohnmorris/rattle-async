@@ -1,0 +1,49 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+use rattle_async_core::{
+    STATE_IDLE, deadline_remaining, on_begin_poll, on_poll_pending, on_wake, ring_new, ring_pop,
+    ring_push, steal_half,
+};
+use std::time::Instant;
+
+#[partial]
+#[unconfined]
+fn main() {
+    let n: u64 = 1_000_000;
+    let t0 = Instant::now();
+    let mut acc: u64 = 0;
+    let mut i: u64 = 0;
+    while i < n {
+        let a = on_wake(STATE_IDLE);
+        let b = on_begin_poll(a.next);
+        let c = on_poll_pending(b.next);
+        acc = acc.wrapping_add(c.next as u64);
+        i += 1;
+    }
+    let ns1 = (t0.elapsed().as_nanos() as u64) / n;
+    println!("BENCH lifecycle_cycle {}", if ns1 == 0 { 1 } else { ns1 });
+
+    let t1 = Instant::now();
+    let mut st = ring_new(64);
+    let mut j: u64 = 0;
+    while j < n {
+        let p = ring_push(st);
+        let q = ring_pop(p.next);
+        st = q.next;
+        acc = acc.wrapping_add(p.slot as u64);
+        j += 1;
+    }
+    let ns2 = (t1.elapsed().as_nanos() as u64) / n;
+    println!("BENCH ring_push_pop {}", if ns2 == 0 { 1 } else { ns2 });
+
+    let t2 = Instant::now();
+    let mut k: u64 = 0;
+    while k < n {
+        acc = acc.wrapping_add(deadline_remaining(k, k + 50));
+        acc = acc.wrapping_add(steal_half(32, 4, 64).stolen as u64);
+        k += 1;
+    }
+    let ns3 = (t2.elapsed().as_nanos() as u64) / n;
+    println!("BENCH wheel_and_steal {}", if ns3 == 0 { 1 } else { ns3 });
+    if acc == 0 { println!(""); }
+}

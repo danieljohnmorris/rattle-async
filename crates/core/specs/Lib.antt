@@ -3,6 +3,7 @@
 
 from Prim.Native.Nat use ℕ
 from RattleGenerated.Prelude use ⊤
+pub from native.List use get_or, replicate
 
 abbrev pub ValidState : ℕ → Type 0
 ValidState _ = ⊤

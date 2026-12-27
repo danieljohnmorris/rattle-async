@@ -65,8 +65,15 @@ pub const INTEREST_WRITE: Interest = Interest { bits: 2 };
 pub const INTEREST_BOTH: Interest = Interest { bits: 3 };
 
 impl Interest {
-    pub fn is_readable(self) -> bool { (self.bits & 1) != 0 }
-    pub fn is_writable(self) -> bool { (self.bits & 2) != 0 }
+    #[total]
+    pub fn is_readable(self) -> bool
+        ensures exact { (result ≡ true) ↔ (bit_and self.bits 1 ≢ 0) }
+    { (self.bits & 1) != 0 }
+
+    #[total]
+    pub fn is_writable(self) -> bool
+        ensures exact { (result ≡ true) ↔ (bit_and self.bits 2 ≢ 0) }
+    { (self.bits & 2) != 0 }
 }
 
 pub trait AsyncRead {
@@ -94,7 +101,10 @@ impl<'a, 'b, R: AsyncRead> Future for ReadFuture<'a, 'b, R> {
     #[partial] fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> { R::poll_read(&pin mut *self.reader, cx, self.buffer) }
     fn finish(pin self) {}
 }
-pub fn read<'a, 'b, R: AsyncRead>(reader: &'a pin mut R, buffer: &'b mut [u8]) -> ReadFuture<'a, 'b, R> { ReadFuture { reader, buffer } }
+#[total]
+pub fn read<'a, 'b, R: AsyncRead>(reader: &'a pin mut R, buffer: &'b mut [u8]) -> ReadFuture<'a, 'b, R>
+    ensures exact { (result.buffer.old ≡ buffer.old) × (result.buffer.new ≡ buffer.new) }
+{ ReadFuture { reader, buffer } }
 
 /// Future returned by `write()` on any `AsyncWrite`.
 pub struct WriteFuture<'a, 'b, W> { writer: &'a pin mut W, bytes: &'b [u8] }
@@ -104,11 +114,16 @@ impl<'a, 'b, W: AsyncWrite> Future for WriteFuture<'a, 'b, W> {
     #[partial] fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> { W::poll_write(&pin mut *self.writer, cx, self.bytes) }
     fn finish(pin self) {}
 }
-pub fn write<'a, 'b, W: AsyncWrite>(writer: &'a pin mut W, bytes: &'b [u8]) -> WriteFuture<'a, 'b, W> { WriteFuture { writer, bytes } }
+#[total]
+pub fn write<'a, 'b, W: AsyncWrite>(writer: &'a pin mut W, bytes: &'b [u8]) -> WriteFuture<'a, 'b, W>
+    ensures exact { result.bytes.now ≡ bytes.now }
+{ WriteFuture { writer, bytes } }
 
 /// Write an entire byte slice asynchronously, looping on short writes and failing on `Ok(0)`.
 #[partial]
-pub async fn write_all<W: AsyncWrite>(writer: &pin mut W, bytes: &[u8]) -> io::Result<()> {
+pub async fn write_all<W: AsyncWrite>(writer: &pin mut W, bytes: &[u8]) -> io::Result<()>
+    ensures exact { (length bytes.now ≡ 0 → result ≡ Ok tt) × (0 < length bytes.now → (result ≡ Ok tt) ⊎ ((e : _) × (result ≡ Err e))) }
+{
     let mut offset: usize = 0;
     while offset < bytes.len() {
         let rem = bytes.len() - offset;
@@ -122,7 +137,9 @@ pub async fn write_all<W: AsyncWrite>(writer: &pin mut W, bytes: &[u8]) -> io::R
 
 /// Read exact bytes to fill `buffer`, returning `UnexpectedEof` on premature EOF.
 #[partial]
-pub async fn read_exact<R: AsyncRead>(reader: &pin mut R, buffer: &mut [u8]) -> io::Result<()> {
+pub async fn read_exact<R: AsyncRead>(reader: &pin mut R, buffer: &mut [u8]) -> io::Result<()>
+    ensures exact { (length buffer.old ≡ 0 → (result ≡ Ok tt) × (buffer.new ≡ buffer.old)) × (length buffer.new ≡ length buffer.old) }
+{
     let mut offset: usize = 0;
     while offset < buffer.len() {
         let rem = buffer.len() - offset;
@@ -142,7 +159,10 @@ impl<'a, S: Stream> Future for NextFuture<'a, S> {
     #[partial] fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<Option<S::Item>> { S::poll_next(&pin mut *self.stream, cx) }
     fn finish(pin self) {}
 }
-pub fn next<'a, S: Stream>(stream: &'a pin mut S) -> NextFuture<'a, S> { NextFuture { stream } }
+#[total]
+pub fn next<'a, S: Stream>(stream: &'a pin mut S) -> NextFuture<'a, S>
+    ensures exact { (result.stream.old ≡ stream.old) × (result.stream.new ≡ stream.new) }
+{ NextFuture { stream } }
 
 /// In-memory `AsyncRead` over a byte slice — zero syscalls, ideal for protocol tests & `SimRuntime`.
 #[derive(Drop)]

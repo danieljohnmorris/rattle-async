@@ -11,12 +11,28 @@ use core::task::{Context, Poll};
 pub enum Stage<F, T> { Waiting(pin F), Finished(Option<T>), Abandoned }
 
 impl<F: Future<Output = T> + Drop, T: Drop> Stage<F, T> {
-    pub fn new(future: F) -> Stage<F, T> { Stage::Waiting(future) }
-    pub fn is_waiting(&self) -> bool { matches!(self, Stage::Waiting(..)) }
-    pub fn is_finished(&self) -> bool { matches!(self, Stage::Finished(..)) }
+    #[total]
+    pub fn new(future: F) -> Stage<F, T>
+        ensures exact { result ≡ Rattle.rattle_async_core.types.Waiting future }
+    { Stage::Waiting(future) }
+
+    #[total]
+    pub fn is_waiting(&self) -> bool
+        ensures exact { (result ≡ true) ↔ ((f : _) × (self.now ≡ Rattle.rattle_async_core.types.Waiting f)) }
+    { matches!(self, Stage::Waiting(..)) }
+
+    #[total]
+    pub fn is_finished(&self) -> bool
+        ensures exact { (result ≡ true) ↔ ((o : _) × (self.now ≡ Rattle.rattle_async_core.types.Finished o)) }
+    { matches!(self, Stage::Finished(..)) }
 
     #[partial]
-    pub fn poll_stage(&pin mut self, context: &mut Context<'_>) -> bool {
+    pub fn poll_stage(&pin mut self, context: &mut Context<'_>) -> bool
+        ensures exact {
+            (result ≡ false → ((f : _) × (self.old ≡ Rattle.rattle_async_core.types.Waiting f)) × ((g : _) × (self.new ≡ Rattle.rattle_async_core.types.Waiting g)))
+            × (result ≡ true → ¬ ((g : _) × (self.new ≡ Rattle.rattle_async_core.types.Waiting g)))
+        }
+    {
         if let Stage::Waiting(future) = self {
             let Poll::Ready(output) = F::poll(future, context) else { return false; };
             *self = Stage::Finished(Some(output));
@@ -24,18 +40,33 @@ impl<F: Future<Output = T> + Drop, T: Drop> Stage<F, T> {
         true
     }
 
-    pub fn take_output(&pin mut self) -> Option<T> {
+    #[total]
+    pub fn take_output(&pin mut self) -> Option<T>
+        ensures exact {
+            ((o : _) → self.old ≡ Rattle.rattle_async_core.types.Finished o → (result ≡ o) × (self.new ≡ Rattle.rattle_async_core.types.Finished None))
+            × ((¬ ((o : _) × (self.old ≡ Rattle.rattle_async_core.types.Finished o))) → (result ≡ None) × (self.new ≡ self.old))
+        }
+    {
         match *self { Stage::Finished(ref mut out) => out.take(), _ => None }
     }
 
-    pub fn abandon(&pin mut self) { if self.is_waiting() { *self = Stage::Abandoned; } }
+    #[total]
+    pub fn abandon(&pin mut self)
+        ensures exact {
+            (((f : _) × (self.old ≡ Rattle.rattle_async_core.types.Waiting f)) → self.new ≡ Rattle.rattle_async_core.types.Abandoned)
+            × ((¬ ((f : _) × (self.old ≡ Rattle.rattle_async_core.types.Waiting f))) → self.new ≡ self.old)
+        }
+    { if self.is_waiting() { *self = Stage::Abandoned; } }
 }
 
 /// Yields control back to the executor once (`Pending`), then completes (`Ready(())`).
 #[derive(Drop)]
 pub struct YieldNow { yielded: bool }
 
-pub fn yield_now() -> YieldNow { YieldNow { yielded: false } }
+#[total]
+pub fn yield_now() -> YieldNow
+    ensures exact { result.yielded ≡ false }
+{ YieldNow { yielded: false } }
 
 impl Future for YieldNow {
     type Output = ();
@@ -70,8 +101,11 @@ pub enum EitherOut<A, B> { First(A), Second(B) }
 #[derive(Drop)]
 pub struct Join<A, B, OA, OB> { pin first: Stage<A, OA>, pin second: Stage<B, OB> }
 
+#[total]
 pub fn join<A: Future + Drop, B: Future + Drop>(first: A, second: B) -> Join<A, B, A::Output, B::Output>
-where A::Output: Drop, B::Output: Drop {
+where A::Output: Drop, B::Output: Drop
+    ensures exact { (result.first ≡ Rattle.rattle_async_core.types.Waiting first) × (result.second ≡ Rattle.rattle_async_core.types.Waiting second) }
+{
     Join { first: Stage::new(first), second: Stage::new(second) }
 }
 
@@ -96,7 +130,10 @@ where A::Output: Drop, B::Output: Drop {
 #[derive(Drop)]
 pub struct Race<A, B> { pin first: A, pin second: B, bias_second: bool }
 
-pub fn race<A: Future + Drop, B: Future + Drop>(first: A, second: B) -> Race<A, B> {
+#[total]
+pub fn race<A: Future + Drop, B: Future + Drop>(first: A, second: B) -> Race<A, B>
+    ensures exact { (result.first ≡ first) × (result.second ≡ second) × (result.bias_second ≡ false) }
+{
     Race { first, second, bias_second: false }
 }
 
@@ -122,10 +159,16 @@ impl<A: Future + Drop, B: Future + Drop> Future for Race<A, B> {
 #[derive(Drop)]
 pub enum Fuse<F> { Active(pin F), Done }
 
-pub fn fuse<F: Future + Drop>(future: F) -> Fuse<F> { Fuse::Active(future) }
+#[total]
+pub fn fuse<F: Future + Drop>(future: F) -> Fuse<F>
+    ensures exact { result ≡ Rattle.rattle_async_core.types.Active future }
+{ Fuse::Active(future) }
 
 impl<F: Future + Drop> Fuse<F> {
-    pub fn is_terminated(&self) -> bool { matches!(self, Fuse::Done) }
+    #[total]
+    pub fn is_terminated(&self) -> bool
+        ensures exact { (result ≡ true) ↔ (self.now ≡ Rattle.rattle_async_core.types.Done) }
+    { matches!(self, Fuse::Done) }
 }
 
 impl<F: Future + Drop> Future for Fuse<F> {

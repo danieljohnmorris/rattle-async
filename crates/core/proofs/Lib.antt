@@ -5,3 +5,32 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Prim.Native.Nat use ℕ
+from std.Path use ◌∙◌, subst, ap, sym
+from RattleGenerated.Prelude use List, [], ◌++◌, ◌≡◌, ◌<◌, ◌-◌, ◌⊎◌, inl, inr, length, take
+from native.List use get_or, get_or-replicate, length-replicate, replicate
+from Rattle.core.specs.Traits.Clone use all_equal, same, or_itself, Equal
+from Rattle.rattle_async_core.crate.needs use
+    owned_io-impl-OwnedBuf-zeroed-returns-clause-exact-goal,
+    owned_io-impl-OwnedBuf-from_slice-returns-clause-exact-goal
+
+or_itself-eq : {a b : ℕ} → or_itself (Equal {A = ℕ}) a b → b ≡ a
+or_itself-eq (inl e) = e
+or_itself-eq (inr e) = e
+
+pub owned_io-impl-OwnedBuf-zeroed-returns-clause-exact {𝓁} : owned_io-impl-OwnedBuf-zeroed-returns-clause-exact-goal {𝓁}
+owned_io-impl-OwnedBuf-zeroed-returns-clause-exact known =
+    let (clones, ac, eq) = known.resize.ensures.value in
+    let eq_raw : known.borrow-resize.new ≡ take known.args.len known.new-data.result ++ replicate (known.args.len - length known.new-data.result) 0 =
+        eq ∙ ap (λ xs. take known.args.len known.new-data.result ++ xs) (all_equal (λ _ _ h. or_itself-eq h) _ clones ac) in
+    let eq2 : known.borrow-resize.new ≡ replicate known.args.len 0 =
+        grind (eq_raw, known.new-data.ensures.value) in
+    (subst (λ l. length l ≡ known.args.len) (sym eq2) (length-replicate known.args.len 0),
+     λ i hi. subst (λ l. get_or l i 0 ≡ 0) (sym eq2) (get_or-replicate 0 0 known.args.len hi))
+
+pub owned_io-impl-OwnedBuf-from_slice-returns-clause-exact {𝓁} : owned_io-impl-OwnedBuf-from_slice-returns-clause-exact-goal {𝓁}
+owned_io-impl-OwnedBuf-from_slice-returns-clause-exact known =
+    let (clones, ac, eq) = known.extend_from_slice.ensures.value in
+    let eq_raw : known.borrow-extend_from_slice.new ≡ known.new-data.result ++ known.args.bytes.now =
+        eq ∙ ap (λ xs. known.new-data.result ++ xs) (all_equal same _ clones ac) in
+    grind (eq_raw, known.new-data.ensures.value)

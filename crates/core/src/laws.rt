@@ -17,10 +17,14 @@ pub const URING_OP_CANCELLED: u8 = 3;
 pub struct LifoDecision { pub next_streak: u32, pub use_lifo: u8 }
 
 /// Proved LIFO slot selection with strict FIFO starvation cap (`<= 3` consecutive LIFO polls).
+#[total]
 pub fn lifo_step(has_lifo: u8, streak: u32, fifo_nonempty: u8) -> LifoDecision
-    requires valid { (has_lifo ≤ 1) × (streak ≤ 3) × (fifo_nonempty ≤ 1) }
-    ensures closed { (result.next_streak ≤ 3) × (result.use_lifo ≤ 1) }
-    ensures never_starves { (streak ≡ 3) × (fifo_nonempty ≡ 1) → (result.use_lifo ≡ 0) × (result.next_streak ≡ 0) }
+    ensures exact {
+        (result.next_streak ≤ 3) × (result.use_lifo ≤ 1)
+        × ((has_lifo ≡ 1 × streak < 3) → (result.use_lifo ≡ 1) × (result.next_streak ≡ streak + 1))
+        × ((has_lifo ≡ 1 × 3 ≤ streak × fifo_nonempty ≡ 0) → (result.use_lifo ≡ 1) × (result.next_streak ≡ 3))
+        × (((¬ (has_lifo ≡ 1)) ⊎ (3 ≤ streak × (¬ (fifo_nonempty ≡ 0)))) → (result.use_lifo ≡ 0) × (result.next_streak ≡ 0))
+    }
 {
     if has_lifo == 1 && (streak < MAX_LIFO_POLLS || fifo_nonempty == 0) {
         let next_streak = if streak < MAX_LIFO_POLLS { streak + 1 } else { MAX_LIFO_POLLS };
@@ -34,12 +38,15 @@ pub fn lifo_step(has_lifo: u8, streak: u32, fifo_nonempty: u8) -> LifoDecision
 pub struct StealBatch { pub victim_after: u32, pub thief_after: u32, pub stolen: u32 }
 
 /// Proved half-steal batch conservation (`victim_after + stolen == victim_len`, `thief_after <= cap`).
+#[total]
 pub fn steal_half(victim_len: u32, thief_len: u32, cap: u32) -> StealBatch
     requires valid { (cap > 0) × (cap ≤ 1024) × (victim_len ≤ cap) × (thief_len ≤ cap) }
     ensures conservation {
         (result.victim_after + result.stolen ≡ victim_len)
-            × (result.thief_after ≡ thief_len + result.stolen)
-            × (result.thief_after ≤ cap)
+        × (result.thief_after ≡ thief_len + result.stolen)
+        × (result.thief_after ≤ cap)
+        × ((victim_len ≡ 0 ⊎ cap ≤ thief_len) → result.stolen ≡ 0)
+        × ((0 < victim_len × thief_len < cap) → (((victim_len + 1) / 2 ≤ cap - thief_len → result.stolen ≡ (victim_len + 1) / 2) × (cap - thief_len < (victim_len + 1) / 2 → result.stolen ≡ cap - thief_len)))
     }
 {
     if victim_len == 0 || thief_len >= cap {
@@ -56,10 +63,12 @@ pub fn steal_half(victim_len: u32, thief_len: u32, cap: u32) -> StealBatch
 pub struct CoopStep { pub remaining: u32, pub must_yield: u8 }
 
 /// Proved cooperative poll budget step (`remaining == 0 -> must_yield == 1`).
+#[total]
 pub fn coop_consume(remaining: u32) -> CoopStep
-    requires valid { remaining ≤ 128 }
-    ensures closed { (result.remaining ≤ 128) × (result.must_yield ≤ 1) }
-    ensures yields_at_zero { (remaining ≡ 0) → (result.must_yield ≡ 1) × (result.remaining ≡ 0) }
+    ensures exact {
+        (remaining ≡ 0 → (result.must_yield ≡ 1) × (result.remaining ≡ 0))
+        × (0 < remaining → (result.must_yield ≡ 0) × (result.remaining + 1 ≡ remaining))
+    }
 {
     if remaining == 0 { CoopStep { remaining: 0, must_yield: 1 } }
     else { CoopStep { remaining: remaining - 1, must_yield: 0 } }
@@ -70,9 +79,19 @@ pub fn coop_consume(remaining: u32) -> CoopStep
 pub struct BroadcastDecision { pub next_cursor: u64, pub lagged: u64, pub status: u8 }
 
 /// Proved broadcast ring lag & cursor advancement.
+#[total]
 pub fn broadcast_lag(cursor: u64, tail: u64, cap: u64) -> BroadcastDecision
-    ensures status_bounded { result.status ≤ 2 }
-    ensures empty_stays { cursor ≡ tail → (result.status ≡ 0) × (result.next_cursor ≡ cursor) × (result.lagged ≡ 0) }
+    ensures exact {
+        (cursor ≡ tail → (result.status ≡ 0) × (result.next_cursor ≡ cursor) × (result.lagged ≡ 0))
+        × ((¬ (cursor ≡ tail)) × (cap < ((tail + 18446744073709551616 - cursor) % 18446744073709551616)) →
+            (result.status ≡ 2)
+            × (result.next_cursor ≡ (tail + 18446744073709551616 - cap) % 18446744073709551616)
+            × (result.lagged ≡ (((tail + 18446744073709551616 - cap) % 18446744073709551616) + 18446744073709551616 - cursor) % 18446744073709551616))
+        × ((¬ (cursor ≡ tail)) × (((tail + 18446744073709551616 - cursor) % 18446744073709551616) ≤ cap) →
+            (result.status ≡ 1)
+            × (result.next_cursor ≡ (cursor + 1) % 18446744073709551616)
+            × (result.lagged ≡ 0))
+    }
 {
     if cursor == tail { return BroadcastDecision { next_cursor: cursor, lagged: 0, status: 0 }; }
     let diff = tail.wrapping_sub(cursor);
@@ -86,6 +105,7 @@ pub fn broadcast_lag(cursor: u64, tail: u64, cap: u64) -> BroadcastDecision
 }
 
 /// Proved generational slab ABA check.
+#[total]
 pub fn slab_slot_valid(occupied: bool, slot_epoch: u32, key_epoch: u32) -> bool
     ensures exact { (result ≡ true) ↔ ((occupied ≡ true) × (slot_epoch ≡ key_epoch)) }
 {
@@ -97,10 +117,13 @@ pub fn slab_slot_valid(occupied: bool, slot_epoch: u32, key_epoch: u32) -> bool
 pub struct UringOpStep { pub next: u8, pub action: u8 }
 
 /// Proved drop transition: cancelling an in-flight op (`1`) NEVER frees DMA buffer before CQE (`action == 0`).
+#[total]
 pub fn uring_op_on_drop(state: u8) -> UringOpStep
-    requires valid { state ≤ 3 }
-    ensures no_uaf { (state ≡ 1) → (result.next ≡ 3) × (result.action ≡ 0) }
-    ensures frees_done { (state ≡ 2) → (result.next ≡ 0) × (result.action ≡ 2) }
+    ensures exact {
+        (state ≡ 1 → (result.next ≡ 3) × (result.action ≡ 0))
+        × (state ≡ 2 → (result.next ≡ 0) × (result.action ≡ 2))
+        × (((¬ (state ≡ 1)) × (¬ (state ≡ 2))) → (result.next ≡ state) × (result.action ≡ 0))
+    }
 {
     if state == 1 { UringOpStep { next: 3, action: 0 } }
     else if state == 2 { UringOpStep { next: 0, action: 2 } }
@@ -108,10 +131,13 @@ pub fn uring_op_on_drop(state: u8) -> UringOpStep
 }
 
 /// Proved CQE transition: delivers active op (`1 -> 2`) and defers free of cancelled op (`3 -> 0`).
+#[total]
 pub fn uring_op_on_cqe(state: u8) -> UringOpStep
-    requires valid { state ≤ 3 }
-    ensures delivers { (state ≡ 1) → (result.next ≡ 2) × (result.action ≡ 1) }
-    ensures deferred_free { (state ≡ 3) → (result.next ≡ 0) × (result.action ≡ 2) }
+    ensures exact {
+        (state ≡ 1 → (result.next ≡ 2) × (result.action ≡ 1))
+        × (state ≡ 3 → (result.next ≡ 0) × (result.action ≡ 2))
+        × (((¬ (state ≡ 1)) × (¬ (state ≡ 3))) → (result.next ≡ state) × (result.action ≡ 0))
+    }
 {
     if state == 1 { UringOpStep { next: 2, action: 1 } }
     else if state == 3 { UringOpStep { next: 0, action: 2 } }
