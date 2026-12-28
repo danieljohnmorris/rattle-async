@@ -396,7 +396,7 @@ fn test_task_registry_dump_and_format() {
     assert_eq!(items[0].state, 4);
     assert_eq!(items[0].polls, 1);
     let text = reg.format_dump();
-    assert!(text.len() > 20);
+    assert_eq!(text.as_str(), "task#7 [worker] state=Completed polls=1 created_ms=100\n");
     reg.remove(7);
     assert_eq!(reg.dump().len(), 0);
 }
@@ -406,14 +406,32 @@ fn test_task_registry_dump_and_format() {
 fn test_worker_ring_fifo_and_lifo() {
     let ring = WorkerRing::<u64>::new();
     assert!(!ring.has_any());
-    assert_eq!(ring.try_push(10), Ok(()));
-    assert_eq!(ring.try_push(20), Ok(()));
-    assert_eq!(ring.approx_len(), 2);
-    assert_eq!(ring.put_lifo(99), None);
+    let mut i: u64 = 0;
+    while i < 256 {
+        assert_eq!(ring.try_push(i), Ok(()));
+        i += 1;
+    }
+    assert_eq!(ring.approx_len(), 256);
+    assert_eq!(ring.try_push(999), Err(999));
+    assert_eq!(ring.put_lifo(777), None);
     assert!(ring.has_lifo());
-    assert_eq!(ring.take_lifo(), Some(99));
-    assert_eq!(ring.try_pop(), Some(10));
-    assert_eq!(ring.try_pop(), Some(20));
+    assert_eq!(ring.take_lifo(), Some(777));
+    let mut j: u64 = 0;
+    while j < 256 {
+        assert_eq!(ring.try_pop(), Some(j));
+        j += 1;
+    }
+    assert_eq!(ring.try_pop(), None);
+    let mut k: u64 = 0;
+    while k < 16 {
+        assert_eq!(ring.try_push(1000 + k), Ok(()));
+        k += 1;
+    }
+    let mut m: u64 = 0;
+    while m < 16 {
+        assert_eq!(ring.try_pop(), Some(1000 + m));
+        m += 1;
+    }
     assert_eq!(ring.try_pop(), None);
 }
 
