@@ -1,0 +1,32 @@
+-- Copyright 2026 Daniel Morris
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List, [], ◌∷◌, cond, eqb
+
+abbrev pub state_name : ℕ → List ℕ
+state_name s =
+    cond (eqb s 0) (73 ∷ 100 ∷ 108 ∷ 101 ∷ [])
+    (cond (eqb s 1) (83 ∷ 99 ∷ 104 ∷ 101 ∷ 100 ∷ 117 ∷ 108 ∷ 101 ∷ 100 ∷ [])
+    (cond (eqb s 2) (80 ∷ 111 ∷ 108 ∷ 108 ∷ 105 ∷ 110 ∷ 103 ∷ [])
+    (cond (eqb s 3) (78 ∷ 111 ∷ 116 ∷ 105 ∷ 102 ∷ 105 ∷ 101 ∷ 100 ∷ [])
+    (cond (eqb s 4) (67 ∷ 111 ∷ 109 ∷ 112 ∷ 108 ∷ 101 ∷ 116 ∷ 101 ∷ 100 ∷ [])
+    (cond (eqb s 5) (67 ∷ 97 ∷ 110 ∷ 99 ∷ 101 ∷ 108 ∷ 108 ∷ 101 ∷ 100 ∷ [])
+                    (85 ∷ 110 ∷ 107 ∷ 110 ∷ 111 ∷ 119 ∷ 110 ∷ []))))))
+
+abbrev pub s_current_thread : List ℕ
+s_current_thread = 67 ∷ 117 ∷ 114 ∷ 114 ∷ 101 ∷ 110 ∷ 116 ∷ 84 ∷ 104 ∷ 114 ∷ 101 ∷ 97 ∷ 100 ∷ []
+
+abbrev pub s_local : List ℕ
+s_local = 76 ∷ 111 ∷ 99 ∷ 97 ∷ 108 ∷ []
+
+abbrev pub s_multi_thread : List ℕ
+s_multi_thread = 77 ∷ 117 ∷ 108 ∷ 116 ∷ 105 ∷ 84 ∷ 104 ∷ 114 ∷ 101 ∷ 97 ∷ 100 ∷ []
+
+abbrev pub s_thread_per_core : List ℕ
+s_thread_per_core = 84 ∷ 104 ∷ 114 ∷ 101 ∷ 97 ∷ 100 ∷ 80 ∷ 101 ∷ 114 ∷ 67 ∷ 111 ∷ 114 ∷ 101 ∷ []
+
+abbrev pub s_io_uring : List ℕ
+s_io_uring = 73 ∷ 111 ∷ 85 ∷ 114 ∷ 105 ∷ 110 ∷ 103 ∷ []
+
+abbrev pub s_sim_cluster : List ℕ
+s_sim_cluster = 83 ∷ 105 ∷ 109 ∷ 67 ∷ 108 ∷ 117 ∷ 115 ∷ 116 ∷ 101 ∷ 114 ∷ []

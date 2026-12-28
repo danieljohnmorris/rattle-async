@@ -21,19 +21,42 @@ pub const COOP_BUDGET_DEFAULT: u32 = COOP_BUDGET_LIMIT;
 pub struct CoopBudget { remaining: u32, initial: u32 }
 
 impl CoopBudget {
-    pub fn new(limit: u32) -> CoopBudget {
+    #[total]
+    pub fn new(limit: u32) -> CoopBudget
+        ensures {
+            (result.remaining ≡ cond (eqb limit 0) 1 (cond (ltb 128 limit) 128 limit))
+            × (result.initial ≡ result.remaining)
+        }
+    {
         let cap = if limit == 0 { 1 } else if limit > COOP_BUDGET_LIMIT { COOP_BUDGET_LIMIT } else { limit };
         CoopBudget { remaining: cap, initial: cap }
     }
-    pub fn default_budget() -> CoopBudget { CoopBudget::new(COOP_BUDGET_DEFAULT) }
-    pub fn remaining(&self) -> u32 { self.remaining }
-    pub fn consume(&mut self) -> bool {
+    #[total]
+    pub fn default_budget() -> CoopBudget
+        ensures { (result.remaining ≡ 128) × (result.initial ≡ 128) }
+    { CoopBudget::new(COOP_BUDGET_DEFAULT) }
+    #[total]
+    pub fn remaining(&self) -> u32
+        ensures { result ≡ self.now.remaining }
+    { self.remaining }
+    #[total]
+    pub fn consume(&mut self) -> bool
+        ensures {
+            (self.new.initial ≡ self.old.initial)
+            × (let cur = cond (ltb 128 self.old.remaining) 128 self.old.remaining in
+               (result ≡ cond (eqb cur 0) false true)
+               × (self.new.remaining ≡ cond (eqb cur 0) 0 (cur - 1)))
+        }
+    {
         let cur = if self.remaining > COOP_BUDGET_LIMIT { COOP_BUDGET_LIMIT } else { self.remaining };
         let step = coop_consume(cur);
         self.remaining = step.remaining;
         step.must_yield == 0
     }
-    pub fn reset(&mut self) { self.remaining = self.initial; }
+    #[total]
+    pub fn reset(&mut self)
+        ensures { (self.new.remaining ≡ self.old.initial) × (self.new.initial ≡ self.old.initial) }
+    { self.remaining = self.initial; }
 }
 
 /// Opt out of cooperative yield throttling for latency-critical futures (`tokio::task::unconstrained`).
@@ -47,7 +70,10 @@ impl<F: Future + Drop> Future for Unconstrained<F> {
     fn finish(pin self) {}
 }
 
-pub fn unconstrained<F: Future + Drop>(future: F) -> Unconstrained<F> { Unconstrained { inner: future } }
+#[total]
+pub fn unconstrained<F: Future + Drop>(future: F) -> Unconstrained<F>
+    ensures { result.inner ≡ future }
+{ Unconstrained { inner: future } }
 
 /// Execute a synchronous blocking closure inline (`tokio::task::block_in_place`).
 #[partial]
@@ -71,7 +97,19 @@ pub enum RuntimeFlavor {
 }
 
 impl RuntimeFlavor {
-    pub fn name(&self) -> &'static str {
+    #[total]
+    pub fn name(&self) -> &'static str
+        ensures {
+            result.now ≡ elim self.now [
+                Rattle.rattle_async_metrics.types.CurrentThread ↦ specs.s_current_thread
+              | Rattle.rattle_async_metrics.types.Local ↦ specs.s_local
+              | Rattle.rattle_async_metrics.types.MultiThread ↦ specs.s_multi_thread
+              | Rattle.rattle_async_metrics.types.ThreadPerCore ↦ specs.s_thread_per_core
+              | Rattle.rattle_async_metrics.types.IoUring ↦ specs.s_io_uring
+              | Rattle.rattle_async_metrics.types.SimCluster ↦ specs.s_sim_cluster
+            ]
+        }
+    {
         match *self {
             RuntimeFlavor::CurrentThread => "CurrentThread",
             RuntimeFlavor::Local => "Local",
@@ -96,7 +134,18 @@ pub struct RuntimeConfig {
 }
 
 impl RuntimeConfig {
-    pub fn defaults(worker_threads: usize) -> RuntimeConfig {
+    #[total]
+    pub fn defaults(worker_threads: usize) -> RuntimeConfig
+        ensures {
+            (result.worker_threads ≡ cond (eqb worker_threads 0) 1 (cond (ltb 256 worker_threads) 256 worker_threads))
+            × (result.max_blocking_threads ≡ 512)
+            × (result.event_interval ≡ 61)
+            × (result.global_queue_interval ≡ 31)
+            × (result.lifo_slot ≡ true)
+            × (result.enable_metrics ≡ true)
+            × (result.seed ≡ 42)
+        }
+    {
         let w = if worker_threads == 0 { 1 } else if worker_threads > 256 { 256 } else { worker_threads };
         RuntimeConfig {
             worker_threads: w,

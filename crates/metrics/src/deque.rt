@@ -51,7 +51,9 @@ impl<T: Drop> WorkerRing<T> {
     pub fn has_any(&self) -> bool { self.has_lifo.load(Ordering::Acquire) || self.approx_len() > 0 }
 
     #[partial]
-    pub fn try_push(&self, item: T) -> Result<(), T> {
+    pub fn try_push(&self, item: T) -> Result<(), T>
+        ensures { (result ≡ Ok tt) ⊎ (result ≡ Err item) }
+    {
         loop {
             let pos = self.tail.load(Ordering::Relaxed);
             let idx = pos & WORKER_RING_MASK;

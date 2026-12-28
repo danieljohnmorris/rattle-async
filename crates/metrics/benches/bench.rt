@@ -1,0 +1,71 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+use rattle_async_metrics::{CoopBudget, RuntimeConfig, RuntimeMetrics, TaskRegistry, WorkerRing};
+use std::time::Instant;
+
+#[partial]
+#[unconfined]
+fn main() {
+    let n: u64 = 200_000;
+    let mut budget = CoopBudget::default_budget();
+    let t0 = Instant::now();
+    let mut acc: u64 = 0;
+    let mut i: u64 = 0;
+    while i < n {
+        if !budget.consume() { budget.reset(); }
+        let cfg = RuntimeConfig::defaults(((i ^ acc) & 15) as usize);
+        acc = acc.wrapping_add((budget.remaining() as u64) ^ (cfg.worker_threads as u64));
+        i += 1;
+    }
+    let ns1 = (t0.elapsed().as_nanos() as u64) / n;
+    println!("BENCH coop_budget_and_config {}", if ns1 == 0 { 1 } else { ns1 });
+
+    let m = RuntimeMetrics::new(4);
+    let t1 = Instant::now();
+    let mut j: u64 = 0;
+    while j < n {
+        m.inc_polls();
+        m.record_poll_us((j ^ acc) & 16383);
+        acc = acc.wrapping_add(m.polls_total());
+        j += 1;
+    }
+    let snap = m.snapshot();
+    assert_eq!(snap.polls_total, n);
+    let ns2 = (t1.elapsed().as_nanos() as u64) / n;
+    println!("BENCH runtime_metrics_hot_path {}", if ns2 == 0 { 1 } else { ns2 });
+
+    let ring = WorkerRing::<u64>::new();
+    let rn: u64 = 100_000;
+    let t2 = Instant::now();
+    let mut k: u64 = 0;
+    while k < rn {
+        let v = k ^ acc;
+        if ring.try_push(v).is_err() { panic!("ring try_push failed"); }
+        match ring.try_pop() {
+            Some(got) => {
+                assert_eq!(got, v);
+                acc = acc.wrapping_add(got);
+            }
+            None => panic!("ring try_pop failed"),
+        }
+        k += 1;
+    }
+    let ns3 = (t2.elapsed().as_nanos() as u64) / rn;
+    println!("BENCH worker_ring_push_pop {}", if ns3 == 0 { 1 } else { ns3 });
+
+    let reg = TaskRegistry::new();
+    reg.register_at(1, String::from("bench"), 1, 0);
+    let tn: u64 = 5_000;
+    let t3 = Instant::now();
+    let mut t: u64 = 0;
+    while t < tn {
+        reg.record_poll(1, ((t ^ acc) % 6) as u8);
+        let dump = reg.format_dump();
+        assert!(dump.len() > 20);
+        acc = acc.wrapping_add(dump.len() as u64);
+        t += 1;
+    }
+    let ns4 = (t3.elapsed().as_nanos() as u64) / tn;
+    println!("BENCH task_registry_format_dump {}", if ns4 == 0 { 1 } else { ns4 });
+    if acc == 0xdead_beef_cafe_babe { println!("{}", acc); }
+}
