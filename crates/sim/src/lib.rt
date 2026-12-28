@@ -322,7 +322,6 @@ impl SimRuntime {
         F: FnOnce(SimHandle) -> Fut,
         Fut: Future + Drop,
         requires { (h : _) → F-FnOnce.pre make h }
-        panics_only_if { ⊤ }
     {
         let mut future = make(self.handle());
         let root_id = self.handle.inner.borrow().ready.alloc_id();
@@ -453,4 +452,44 @@ impl SimRuntime {
             }
         }
     }
+}
+
+#[test]
+fn test_sim_runtime_initial_state() {
+    let sim = SimRuntime::new(42);
+    assert_eq!(sim.now_ms(), 0);
+    assert_eq!(sim.poll_steps(), 0);
+}
+
+#[test]
+fn test_sim_runtime_zero_seed_deterministic() {
+    let s1 = SimRuntime::new(0);
+    let s2 = SimRuntime::new(0);
+    assert_eq!(s1.now_ms(), s2.now_ms());
+    assert_eq!(s1.poll_steps(), s2.poll_steps());
+}
+
+#[test]
+fn test_sim_block_on_immediate_value() {
+    let sim = SimRuntime::new(7);
+    let v = sim.block_on_with(|_h| async { 123u64 });
+    assert_eq!(v, 123u64);
+    assert_eq!(sim.now_ms(), 0);
+    assert!(sim.poll_steps() >= 1);
+}
+
+#[test]
+fn test_sim_sleep_advances_virtual_clock() {
+    let sim = SimRuntime::new(99);
+    let t = sim.block_on_with(|h| async move {
+        h.sleep_ms(500).await;
+        h.now_ms()
+    });
+    assert_eq!(t, 500);
+    assert_eq!(sim.now_ms(), 500);
+}
+
+#[test]
+fn test_sim_elapsed_eq() {
+    assert_eq!(SimElapsed, SimElapsed);
 }

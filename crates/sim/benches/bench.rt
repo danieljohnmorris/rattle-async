@@ -1,0 +1,26 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+use rattle_async_sim::SimRuntime;
+use std::time::Instant;
+
+#[partial]
+#[unconfined]
+fn main() {
+    let n: u64 = 10_000;
+    let mut acc: u64 = 0;
+    let t0 = Instant::now();
+    let mut i: u64 = 0;
+    while i < n {
+        let sim = SimRuntime::new(i.wrapping_add(1));
+        let v = sim.block_on_with(|h| async move {
+            h.sleep_ms(10).await;
+            h.now_ms()
+        });
+        assert_eq!(v, 10);
+        acc = acc.wrapping_add(v);
+        i += 1;
+    }
+    let ns = (t0.elapsed().as_nanos() as u64) / n;
+    println!("BENCH sim_sleep_10ms_virtual {}", if ns == 0 { 1 } else { ns });
+    if acc == 0xdead_beef_cafe_babe { println!("{}", acc); }
+}

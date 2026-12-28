@@ -48,7 +48,10 @@ impl<R: AsyncRead + Drop> BufReader<R> {
         }
     }
 
-    pub fn consume(&mut self, amt: usize) {
+    #[total]
+    pub fn consume(&mut self, amt: usize)
+        ensures exact { self.new.pos ≡ specs.consume_pos self.old.pos self.old.cap amt }
+    {
         let avail = if self.cap >= self.pos { self.cap - self.pos } else { 0 };
         let take = if amt < avail { amt } else { avail };
         self.pos += take;
@@ -184,7 +187,10 @@ impl<W: AsyncWrite + Drop> BufWriter<W> {
     }
 
     pub fn new(inner: W) -> BufWriter<W> { BufWriter::with_capacity(8192, inner) }
-    pub fn buffer(&self) -> &[u8] { self.buf.as_slice() }
+    #[total]
+    pub fn buffer(&self) -> &[u8]
+        ensures exact { result.now ≡ self.now.buf }
+    { self.buf.as_slice() }
 
     #[partial]
     #[unconfined]
@@ -416,7 +422,10 @@ pub struct LengthDelimitedCodec {
 }
 
 impl LengthDelimitedCodec {
-    pub fn new(max_frame_len: usize) -> LengthDelimitedCodec {
+    #[total]
+    pub fn new(max_frame_len: usize) -> LengthDelimitedCodec
+        ensures exact { result.max_frame_len ≡ max_frame_len }
+    {
         LengthDelimitedCodec { max_frame_len }
     }
 
@@ -446,4 +455,57 @@ impl LengthDelimitedCodec {
         *src = rem;
         Ok(Some(frame))
     }
+}
+
+#[test]
+fn test_length_delimited_roundtrip() {
+    let codec = LengthDelimitedCodec::new(64);
+    let mut wire = Vec::new();
+    codec.encode(b"hello", &mut wire).unwrap();
+    assert_eq!(wire.len(), 9);
+    let frame = codec.decode(&mut wire).unwrap().unwrap();
+    assert_eq!(frame, b"hello".to_vec());
+    assert!(wire.is_empty());
+}
+
+#[test]
+fn test_length_delimited_partial_frame() {
+    let codec = LengthDelimitedCodec::new(64);
+    let mut wire = Vec::new();
+    codec.encode(b"abcdef", &mut wire).unwrap();
+    assert!(wire.len() >= 6);
+    let mut part = wire[..6].to_vec();
+    assert!(codec.decode(&mut part).unwrap().is_none());
+    part.extend_from_slice(&wire[6..]);
+    assert_eq!(codec.decode(&mut part).unwrap().unwrap(), b"abcdef".to_vec());
+}
+
+#[test]
+fn test_length_delimited_rejects_oversize() {
+    let codec = LengthDelimitedCodec::new(4);
+    let mut wire = Vec::new();
+    assert!(codec.encode(b"12345", &mut wire).is_err());
+    let mut bad = vec![0, 0, 0, 5, 1, 2, 3, 4, 5];
+    assert!(codec.decode(&mut bad).is_err());
+}
+
+#[test]
+fn test_length_delimited_empty_and_short() {
+    let codec = LengthDelimitedCodec::new(16);
+    let mut empty = Vec::new();
+    assert!(codec.decode(&mut empty).unwrap().is_none());
+    codec.encode(b"", &mut empty).unwrap();
+    assert_eq!(empty.len(), 4);
+    assert_eq!(codec.decode(&mut empty).unwrap().unwrap().len(), 0);
+}
+
+#[test]
+fn test_length_delimited_multiple_frames() {
+    let codec = LengthDelimitedCodec::new(32);
+    let mut wire = Vec::new();
+    codec.encode(b"one", &mut wire).unwrap();
+    codec.encode(b"two!", &mut wire).unwrap();
+    assert_eq!(codec.decode(&mut wire).unwrap().unwrap(), b"one".to_vec());
+    assert_eq!(codec.decode(&mut wire).unwrap().unwrap(), b"two!".to_vec());
+    assert!(codec.decode(&mut wire).unwrap().is_none());
 }

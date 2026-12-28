@@ -48,10 +48,15 @@ impl Future for Sleep {
 }
 
 #[partial] #[unconfined]
-pub fn sleep_ms(reactor: ReactorHandle, duration_ms: u64) -> Sleep {
+pub fn sleep_ms(reactor: ReactorHandle, duration_ms: u64) -> Sleep
+    ensures exact { result.token ≡ 0 }
+{
     Sleep { reactor, deadline: Deadline::after_ms(duration_ms), token: 0 }
 }
-pub fn sleep_until(reactor: ReactorHandle, deadline: Deadline) -> Sleep {
+#[total]
+pub fn sleep_until(reactor: ReactorHandle, deadline: Deadline) -> Sleep
+    ensures exact { (result.deadline ≡ deadline) × (result.token ≡ 0) }
+{
     Sleep { reactor, deadline, token: 0 }
 }
 
@@ -75,7 +80,9 @@ impl<F: Future + Drop> Future for Timeout<F> {
 }
 
 #[partial] #[unconfined]
-pub fn timeout_ms<F: Future + Drop>(reactor: ReactorHandle, duration_ms: u64, future: F) -> Timeout<F> {
+pub fn timeout_ms<F: Future + Drop>(reactor: ReactorHandle, duration_ms: u64, future: F) -> Timeout<F>
+    ensures exact { (result.done ≡ false) × (result.sleep.token ≡ 0) }
+{
     Timeout { future, sleep: sleep_ms(reactor, duration_ms), done: false }
 }
 
@@ -92,8 +99,18 @@ impl Interval {
         let p = if period_ms == 0 { 1 } else { period_ms };
         Interval { reactor, period_ms: p, next_ms: monotonic_now_ms().saturating_add(p), behavior: MissedTickBehavior::Burst }
     }
-    pub fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) { self.behavior = behavior; }
-    pub fn period_ms(&self) -> u64 { self.period_ms }
+    #[total]
+    pub fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior)
+        ensures exact {
+            (self.new.behavior ≡ behavior)
+            × (self.new.period_ms ≡ self.old.period_ms)
+            × (self.new.next_ms ≡ self.old.next_ms)
+        }
+    { self.behavior = behavior; }
+    #[total]
+    pub fn period_ms(&self) -> u64
+        ensures exact { result ≡ self.now.period_ms }
+    { self.period_ms }
     #[partial] #[unconfined]
     pub async fn tick(&mut self) -> u64 {
         let target = self.next_ms;

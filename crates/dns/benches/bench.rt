@@ -1,0 +1,57 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+use rattle_async_dns::{
+    decode_a_response, dns_cname_hop_ok, dns_label_len_ok, dns_ptr_step, dns_qname_len_ok,
+    dns_rdlen_bounds_ok, dns_txid_match, encode_a_query, parse_host_port, parse_ipv4_literal,
+};
+use std::time::Instant;
+
+#[partial]
+#[unconfined]
+fn main() {
+    let n: u64 = 100_000;
+    let mut acc: u64 = 0;
+    let t0 = Instant::now();
+    let mut i: u64 = 0;
+    while i < n {
+        let step = dns_ptr_step(((i ^ acc) & 63) as u16, 64, ((i & 15) as u8));
+        acc = acc.wrapping_add(
+            (step.ok as u64)
+                ^ (dns_cname_hop_ok((i & 7) as u8) as u64)
+                ^ (dns_label_len_ok(((i & 31) + 1) as u8) as u64)
+                ^ (dns_qname_len_ok(((i & 127) + 1) as u32) as u64)
+                ^ (dns_rdlen_bounds_ok(12, 4, 32) as u64)
+                ^ (dns_txid_match(0x1234, 0x1234, 1) as u64),
+        );
+        i += 1;
+    }
+    let ns1 = (t0.elapsed().as_nanos() as u64) / n;
+    println!("BENCH dns_laws_check {}", if ns1 == 0 { 1 } else { ns1 });
+
+    let qn: u64 = 5_000;
+    let t1 = Instant::now();
+    let mut j: u64 = 0;
+    while j < qn {
+        let txid = ((j ^ acc) & 0xffff) as u16;
+        let q = match encode_a_query(txid, "example.com") {
+            Some(v) => v,
+            None => panic!("encode_a_query failed"),
+        };
+        assert!(q.len() >= 17);
+        let Some((h, p)) = parse_host_port("1.2.3.4:5353") else { panic!("parse_host_port failed"); };
+        assert_eq!(p, 5353);
+        let Some(ip) = parse_ipv4_literal(h) else { panic!("parse_ipv4_literal failed"); };
+        assert_eq!(ip, [1, 2, 3, 4]);
+        let mut resp = q.clone();
+        resp[2] = 0x81; resp[3] = 0x80; resp[7] = 1;
+        resp.extend_from_slice(&[0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 60, 0, 4, 93, 184, 216, 34]);
+        let Some(addrs) = decode_a_response(resp.as_slice(), txid) else { panic!("decode_a_response failed"); };
+        assert_eq!(addrs.len(), 1);
+        assert_eq!(addrs[0], [93, 184, 216, 34]);
+        acc = acc.wrapping_add(addrs[0][0] as u64);
+        j += 1;
+    }
+    let ns2 = (t1.elapsed().as_nanos() as u64) / qn;
+    println!("BENCH dns_query_response_roundtrip {}", if ns2 == 0 { 1 } else { ns2 });
+    if acc == 0xdead_beef_cafe_babe { println!("{}", acc); }
+}
