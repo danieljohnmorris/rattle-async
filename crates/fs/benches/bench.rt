@@ -1,0 +1,35 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+use rattle_async_fs::{encode_dns_query_a, parse_dns_response_a, parse_ipv4_str};
+use std::time::Instant;
+
+#[partial]
+#[unconfined]
+fn main() {
+    let n: u64 = 10_000;
+    let mut acc: u64 = 0;
+    let t0 = Instant::now();
+    let mut i: u64 = 0;
+    while i < n {
+        let txid = ((i ^ acc) & 0xffff) as u16;
+        let q = encode_dns_query_a(txid, "example.com");
+        assert!(q.len() >= 12);
+        let mut resp = q.clone();
+        resp[2] = 0x81; resp[3] = 0x80; resp[7] = 1;
+        resp.extend_from_slice(&[0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 60, 0, 4, 93, 184, 216, 34]);
+        let ip = match parse_dns_response_a(resp.as_slice(), txid) {
+            Some(v) => v,
+            None => panic!("parse_dns_response_a failed"),
+        };
+        assert_eq!(ip, [93, 184, 216, 34]);
+        let lit = match parse_ipv4_str("10.20.30.40") {
+            Some(v) => v,
+            None => panic!("parse_ipv4_str failed"),
+        };
+        acc = acc.wrapping_add(ip[0] as u64 ^ lit[3] as u64);
+        i += 1;
+    }
+    let ns = (t0.elapsed().as_nanos() as u64) / n;
+    println!("BENCH fs_dns_roundtrip {}", if ns == 0 { 1 } else { ns });
+    if acc == 0xdead_beef_cafe_babe { println!("{}", acc); }
+}

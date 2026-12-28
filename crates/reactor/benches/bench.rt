@@ -1,0 +1,48 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+use rattle_async_reactor::{monotonic_now_ms, Slab};
+use std::time::Instant;
+
+#[partial]
+#[unconfined]
+fn main() {
+    let mut slab: Slab<u64> = Slab::new();
+    let n: u64 = 50_000;
+    let mut acc: u64 = 0;
+    let t0 = Instant::now();
+    let mut i: u64 = 0;
+    while i < n {
+        let v = i ^ acc;
+        let k = slab.insert(v);
+        match slab.get(k) {
+            Some(got) => {
+                assert_eq!(*got, v);
+                acc = acc.wrapping_add(*got);
+            }
+            None => panic!("slab get failed"),
+        }
+        match slab.remove(k) {
+            Some(rem) => assert_eq!(rem, v),
+            None => panic!("slab remove failed"),
+        }
+        i += 1;
+    }
+    assert!(slab.is_empty());
+    let ns1 = (t0.elapsed().as_nanos() as u64) / n;
+    println!("BENCH slab_insert_get_remove {}", if ns1 == 0 { 1 } else { ns1 });
+
+    let cn: u64 = 20_000;
+    let t1 = Instant::now();
+    let mut prev = monotonic_now_ms();
+    let mut j: u64 = 0;
+    while j < cn {
+        let cur = monotonic_now_ms();
+        assert!(cur >= prev);
+        prev = cur;
+        acc = acc.wrapping_add(cur);
+        j += 1;
+    }
+    let ns2 = (t1.elapsed().as_nanos() as u64) / cn;
+    println!("BENCH monotonic_now_ms {}", if ns2 == 0 { 1 } else { ns2 });
+    if acc == 0xdead_beef_cafe_babe { println!("{}", acc); }
+}

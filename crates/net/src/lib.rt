@@ -45,7 +45,7 @@ fn test_deadline_past_is_expired() {
 #[test]
 fn test_owned_mem_io_new() {
     let io = OwnedMemIo::new(b"hello");
-    assert_eq!(io.written(), b"");
+    assert_eq!(io.written.as_slice(), b"");
 }
 
 #[test]

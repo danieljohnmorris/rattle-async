@@ -33,14 +33,14 @@ fn main() {
     let mut j: u64 = 0;
     while j < qn {
         let txid = ((j ^ acc) & 0xffff) as u16;
-        let q = match encode_a_query("example.com", txid) {
+        let q = match encode_a_query(txid, "example.com") {
             Some(v) => v,
             None => panic!("encode_a_query failed"),
         };
         assert!(q.len() >= 17);
         let Some((h, p)) = parse_host_port("1.2.3.4:5353") else { panic!("parse_host_port failed"); };
         assert_eq!(p, 5353);
-        let Some(ip) = parse_ipv4_literal(h.as_str()) else { panic!("parse_ipv4_literal failed"); };
+        let Some(ip) = parse_ipv4_literal(h) else { panic!("parse_ipv4_literal failed"); };
         assert_eq!(ip, [1, 2, 3, 4]);
         let mut resp = q.clone();
         resp[2] = 0x81; resp[3] = 0x80; resp[7] = 1;

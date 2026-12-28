@@ -429,3 +429,48 @@ impl Runtime {
         self.executor.block_on(fut)
     }
 }
+
+#[test]
+fn test_umbrella_sim_runtime_clock() {
+    let sim = SimRuntime::new(42);
+    let t = sim.block_on_with(|h| async move {
+        h.sleep_ms(25).await;
+        h.now_ms()
+    });
+    assert_eq!(t, 25);
+}
+
+#[test]
+fn test_umbrella_sim_cluster_partition() {
+    let c = SimCluster::new(11);
+    let h = c.handle();
+    h.add_host("n1");
+    h.add_host("n2");
+    assert!(!h.is_partitioned("n1", "n2"));
+    h.partition("n1", "n2");
+    assert!(h.is_partitioned("n1", "n2"));
+    h.heal("n1", "n2");
+    assert!(!h.is_partitioned("n1", "n2"));
+}
+
+#[test]
+fn test_umbrella_slab_roundtrip() {
+    let mut s: Slab<u64> = Slab::new();
+    let k = s.insert(99);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s.remove(k), Some(99));
+    assert!(s.is_empty());
+}
+
+#[test]
+fn test_umbrella_dns_parse_ipv4() {
+    assert_eq!(dns::parse_ipv4_literal("1.1.1.1"), Some([1, 1, 1, 1]));
+    assert_eq!(dns::parse_ipv4_literal("999.0.0.1"), None);
+}
+
+#[test]
+fn test_umbrella_builder_defaults() {
+    let b = RuntimeBuilder::new_multi_thread();
+    let _ = b;
+    assert_eq!(COOP_BUDGET_DEFAULT, 128);
+}

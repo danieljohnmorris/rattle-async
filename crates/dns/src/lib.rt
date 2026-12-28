@@ -46,7 +46,8 @@ fn test_dns_laws_bounds_and_cycles() {
 
 #[test]
 fn test_dns_encode_and_decode_a_response() {
-    let q = encode_a_query("example.com", 0xabcd).unwrap();
+    let q = encode_a_query(0xabcd, "example.com").unwrap();
+    assert!(q.len() >= 12);
     assert_eq!(q[0], 0xab);
     assert_eq!(q[1], 0xcd);
     let mut resp = q.clone();
@@ -71,10 +72,10 @@ fn test_dns_parse_ipv4_and_host_port() {
 
 #[test]
 fn test_dns_parse_hosts_and_resolv_conf() {
-    let hosts = b"127.0.0.1 localhost mybox\n# comment\n10.0.0.5 api.internal\n";
+    let hosts = "127.0.0.1 localhost mybox\n# comment\n10.0.0.5 api.internal\n";
     assert_eq!(parse_hosts_lookup(hosts, "api.internal").unwrap(), [10, 0, 0, 5]);
     assert!(parse_hosts_lookup(hosts, "missing.internal").is_none());
-    let rc = b"# macos\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n";
+    let rc = "# macos\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n";
     let ns = parse_resolv_conf(rc);
     assert_eq!(ns.len(), 2);
     assert_eq!(ns[0], [1, 1, 1, 1]);
@@ -83,7 +84,7 @@ fn test_dns_parse_hosts_and_resolv_conf() {
 
 #[test]
 fn test_dns_rejects_pointer_cycle_and_oversize_label() {
-    assert!(encode_a_query("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com", 1).is_none());
+    assert!(encode_a_query(1, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com").is_none());
     let mut pkt = vec![0x00, 0x01, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 0];
     pkt.extend_from_slice(&[0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01]);
     assert!(decode_dns_name(pkt.as_slice(), 12).is_none());

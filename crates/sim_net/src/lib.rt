@@ -697,3 +697,63 @@ impl SimCluster {
         })
     }
 }
+
+#[test]
+fn test_sim_cluster_initial_state() {
+    let c = SimCluster::new(42);
+    assert_eq!(c.now_ms(), 0);
+    assert_eq!(c.poll_steps(), 0);
+    let st = c.stats();
+    assert_eq!(st.packets_sent, 0);
+    assert_eq!(st.partitions_active, 0);
+}
+
+#[test]
+fn test_sim_cluster_add_host_and_partition() {
+    let c = SimCluster::new(7);
+    let h = c.handle();
+    h.add_host("alpha");
+    h.add_host("beta");
+    assert!(!h.is_partitioned("alpha", "beta"));
+    h.partition("alpha", "beta");
+    assert!(h.is_partitioned("alpha", "beta"));
+    assert_eq!(h.stats().partitions_active, 1);
+}
+
+#[test]
+fn test_sim_cluster_heal_clears_partition() {
+    let c = SimCluster::new(11);
+    let h = c.handle();
+    h.add_host("a");
+    h.add_host("b");
+    h.partition("a", "b");
+    assert!(h.is_partitioned("a", "b"));
+    h.heal("a", "b");
+    assert!(!h.is_partitioned("a", "b"));
+    assert_eq!(h.stats().partitions_active, 0);
+}
+
+#[test]
+fn test_sim_cluster_deterministic_trace_hash() {
+    let c1 = SimCluster::new(99);
+    let h1 = c1.handle();
+    h1.add_host("x");
+    h1.add_host("y");
+    h1.partition("x", "y");
+    let c2 = SimCluster::new(99);
+    let h2 = c2.handle();
+    h2.add_host("x");
+    h2.add_host("y");
+    h2.partition("x", "y");
+    assert_eq!(h1.stats().trace_hash, h2.stats().trace_hash);
+}
+
+#[test]
+fn test_sim_cluster_crash_and_restart_host() {
+    let c = SimCluster::new(5);
+    let h = c.handle();
+    h.add_host("srv");
+    h.crash_host("srv");
+    h.restart_host("srv");
+    assert!(h.stats().trace_events >= 2);
+}

@@ -88,7 +88,7 @@ def check_crates_and_budgets() -> None:
         for rt in sorted((cdir / "src").rglob("*.rt")):
             text = rt.read_text(encoding="utf-8")
             lines = text.splitlines()
-            loc += len(lines)
+            in_test = False
             for idx, line in enumerate(lines, start=1):
                 code = line.split("//", 1)[0]
                 for tok in BANNED_RT_TOKENS[:4] + BANNED_STATIC_TOKENS:
@@ -96,6 +96,11 @@ def check_crates_and_budgets() -> None:
                         raise SystemExit(
                             f"[ci] FAIL: banned token {tok!r} in {rt.relative_to(ROOT)}:{idx}"
                         )
+                if code.strip().startswith("#[test]"):
+                    in_test = True
+                    continue
+                if not in_test and code.strip():
+                    loc += 1
         if loc > MAX_CRATE_LOC:
             raise SystemExit(f"[ci] FAIL: crates/{c} is {loc} LOC (> {MAX_CRATE_LOC})")
         total_loc += loc

@@ -15,3 +15,44 @@ pub use services::{
     SignalHandle, ctrl_c, encode_dns_query_a, lookup_host_v4, parse_dns_response_a, parse_ipv4_str,
     probe_linux_signalfd, read_file, remove_file, write_file,
 };
+
+#[test]
+fn test_fs_parse_ipv4_valid() {
+    assert_eq!(parse_ipv4_str("127.0.0.1"), Some([127, 0, 0, 1]));
+    assert_eq!(parse_ipv4_str("93.184.216.34"), Some([93, 184, 216, 34]));
+}
+
+#[test]
+fn test_fs_parse_ipv4_invalid() {
+    assert_eq!(parse_ipv4_str("256.0.0.1"), None);
+    assert_eq!(parse_ipv4_str("1.2.3"), None);
+}
+
+#[test]
+fn test_fs_dns_query_encode_header() {
+    let q = encode_dns_query_a(0x1234, "example.com");
+    assert!(q.len() >= 12);
+    assert_eq!(q[0], 0x12);
+    assert_eq!(q[1], 0x34);
+}
+
+#[test]
+fn test_fs_dns_response_roundtrip() {
+    let q = encode_dns_query_a(0xabcd, "example.com");
+    let mut resp = q.clone();
+    assert!(resp.len() >= 12);
+    resp[2] = 0x81; resp[3] = 0x80; resp[7] = 1;
+    resp.extend_from_slice(&[0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 60, 0, 4, 93, 184, 216, 34]);
+    assert_eq!(parse_dns_response_a(resp.as_slice(), 0xabcd), Some([93, 184, 216, 34]));
+    assert_eq!(parse_dns_response_a(resp.as_slice(), 0x0001), None);
+}
+
+#[test]
+fn test_fs_encode_sockaddr_in6_port() {
+    let addr = SocketAddrV6::new([0u8; 16], 443);
+    let buf = encode_sockaddr_in6(addr, true);
+    assert_eq!(buf[2], 0x01);
+    assert_eq!(buf[3], 0xbb);
+    let dec = decode_sockaddr_in6(&buf);
+    assert_eq!(dec.port, 443);
+}
