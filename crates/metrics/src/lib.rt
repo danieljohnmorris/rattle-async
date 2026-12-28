@@ -18,7 +18,10 @@ pub use blocking::{
 pub use deque::{WORKER_RING_CAP, WorkerRing};
 
 /// Human-readable label for a proved 6-state `rattle_async_core::lifecycle` state code.
-pub fn lifecycle_state_name(state: u8) -> &'static str {
+#[total]
+pub fn lifecycle_state_name(state: u8) -> &'static str
+    ensures { result.now ≡ specs.state_name state }
+{
     if state == 0 { "Idle" }
     else if state == 1 { "Scheduled" }
     else if state == 2 { "Polling" }
@@ -322,4 +325,132 @@ fn push_u64(out: &mut String, mut n: u64) {
         len -= 1;
         if len < 20 { out.push(digits[len] as char); }
     }
+}
+
+#[test]
+fn test_coop_budget_and_config() {
+    let mut b = CoopBudget::new(2);
+    assert_eq!(b.remaining(), 2);
+    assert!(b.consume());
+    assert!(b.consume());
+    assert!(!b.consume());
+    b.reset();
+    assert_eq!(b.remaining(), 2);
+    assert_eq!(CoopBudget::new(0).remaining(), 1);
+    assert_eq!(CoopBudget::default_budget().remaining(), COOP_BUDGET_DEFAULT);
+    assert_eq!(RuntimeConfig::defaults(0).worker_threads, 1);
+    assert_eq!(RuntimeConfig::defaults(999).worker_threads, 256);
+    assert_eq!(RuntimeConfig::defaults(4).max_blocking_threads, 512);
+    assert_eq!(RuntimeFlavor::MultiThread.name(), "MultiThread");
+    assert_eq!(RuntimeFlavor::IoUring.name(), "IoUring");
+}
+
+#[test]
+#[partial]
+fn test_runtime_metrics_counters_and_histogram() {
+    let m = RuntimeMetrics::new(4);
+    assert_eq!(m.num_workers(), 4);
+    m.inc_spawned();
+    m.inc_spawned();
+    m.inc_completed();
+    m.inc_polls();
+    m.inc_steals(3);
+    m.inc_lifo_hits();
+    m.inc_blocking();
+    m.dec_blocking();
+    m.inc_reactor_wakeups();
+    m.inc_parks();
+    m.set_worker_depth(2, 7);
+    assert_eq!(m.worker_queue_depth(2), 7);
+    assert_eq!(m.worker_queue_depth(99), 0);
+    m.record_poll_us(50);
+    m.record_poll_us(500);
+    m.record_poll_us(5000);
+    m.record_poll_us(50000);
+    let snap = m.snapshot();
+    assert_eq!(snap.active_tasks, 1);
+    assert_eq!(snap.spawned_total, 2);
+    assert_eq!(snap.completed_total, 1);
+    assert_eq!(snap.steals_total, 3);
+    assert_eq!(snap.bucket_lt_100us, 1);
+    assert_eq!(snap.bucket_lt_1ms, 1);
+    assert_eq!(snap.bucket_lt_10ms, 1);
+    assert_eq!(snap.bucket_ge_10ms, 1);
+}
+
+#[test]
+#[partial]
+fn test_task_registry_dump_and_format() {
+    assert_eq!(lifecycle_state_name(0), "Idle");
+    assert_eq!(lifecycle_state_name(1), "Scheduled");
+    assert_eq!(lifecycle_state_name(2), "Polling");
+    assert_eq!(lifecycle_state_name(5), "Cancelled");
+    assert_eq!(lifecycle_state_name(99), "Unknown");
+    let reg = TaskRegistry::new();
+    reg.register_at(7, String::from("worker"), 1, 100);
+    reg.record_poll(7, 2);
+    reg.update_state(7, 4);
+    let items = reg.dump();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, 7);
+    assert_eq!(items[0].state, 4);
+    assert_eq!(items[0].polls, 1);
+    let text = reg.format_dump();
+    assert_eq!(text.as_str(), "task#7 [worker] state=Completed polls=1 created_ms=100\n");
+    reg.remove(7);
+    assert_eq!(reg.dump().len(), 0);
+}
+
+#[test]
+#[partial]
+fn test_worker_ring_fifo_and_lifo() {
+    let ring = WorkerRing::<u64>::new();
+    assert!(!ring.has_any());
+    let mut i: u64 = 0;
+    while i < 256 {
+        assert_eq!(ring.try_push(i), Ok(()));
+        i += 1;
+    }
+    assert_eq!(ring.approx_len(), 256);
+    assert_eq!(ring.try_push(999), Err(999));
+    assert_eq!(ring.put_lifo(777), None);
+    assert!(ring.has_lifo());
+    assert_eq!(ring.take_lifo(), Some(777));
+    let mut j: u64 = 0;
+    while j < 256 {
+        assert_eq!(ring.try_pop(), Some(j));
+        j += 1;
+    }
+    assert_eq!(ring.try_pop(), None);
+    let mut k: u64 = 0;
+    while k < 16 {
+        assert_eq!(ring.try_push(1000 + k), Ok(()));
+        k += 1;
+    }
+    let mut m: u64 = 0;
+    while m < 16 {
+        assert_eq!(ring.try_pop(), Some(1000 + m));
+        m += 1;
+    }
+    assert_eq!(ring.try_pop(), None);
+}
+
+#[test]
+#[partial]
+fn test_blocking_pool_and_block_in_place() {
+    let v = block_in_place(|| 21u32 * 2u32);
+    assert_eq!(v, 42);
+    let m = RuntimeMetrics::new(2);
+    let pool = BlockingPool::new(2, m);
+    let done = Arc::new(AtomicUsize::new(0));
+    let done_c = done.clone();
+    pool.submit_fn(move || { let _ = done_c.fetch_add(1, Ordering::SeqCst); });
+    let mut spins: usize = 0;
+    while done.load(Ordering::SeqCst) == 0 && spins < 5_000_000 {
+        std::thread::yield_now();
+        spins += 1;
+    }
+    assert_eq!(done.load(Ordering::SeqCst), 1);
+    assert!(pool.spawned_threads() >= 1);
+    pool.close();
 }
