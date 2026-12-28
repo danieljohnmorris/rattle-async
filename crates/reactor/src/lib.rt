@@ -247,3 +247,59 @@ impl Drop for Reactor {
         if let Some(h) = self.driver.take() { h.join(); }
     }
 }
+
+
+#[test]
+fn test_slab_insert_get_remove() {
+    let mut s = Slab::<u64>::new();
+    assert!(s.is_empty());
+    let k1 = s.insert(10);
+    let k2 = s.insert(20);
+    assert_eq!(s.len(), 2);
+    assert_eq!(*s.get(k1).unwrap(), 10);
+    assert_eq!(*s.get(k2).unwrap(), 20);
+    assert_eq!(s.remove(k1), Some(10));
+    assert_eq!(s.len(), 1);
+    assert!(s.get(k1).is_none());
+}
+
+#[test]
+fn test_slab_aba_epoch_protection() {
+    let mut s = Slab::<u64>::new();
+    let old_key = s.insert(1);
+    assert_eq!(s.remove(old_key), Some(1));
+    let new_key = s.insert(2);
+    assert_eq!(new_key.index, old_key.index);
+    assert_ne!(new_key.epoch, old_key.epoch);
+    assert!(s.get(old_key).is_none());
+    assert_eq!(*s.get(new_key).unwrap(), 2);
+}
+
+#[test]
+fn test_slab_get_mut_and_double_remove() {
+    let mut s = Slab::<u64>::new();
+    let k = s.insert(5);
+    *s.get_mut(k).unwrap() = 99;
+    assert_eq!(*s.get(k).unwrap(), 99);
+    assert_eq!(s.remove(k), Some(99));
+    assert!(s.remove(k).is_none());
+}
+
+#[test]
+fn test_backend_kind_names() {
+    assert_eq!(BackendKind::Poll.name(), "PollReactor");
+    assert_eq!(BackendKind::Epoll.name(), "EpollReactor");
+    assert_eq!(BackendKind::Kqueue.name(), "KqueueReactor");
+    assert_eq!(BackendKind::IoUring.name(), "IoUringReactor");
+}
+
+#[test]
+#[unconfined]
+fn test_monotonic_clock_nondecreasing() {
+    let t0 = monotonic_now_us();
+    let t1 = monotonic_now_us();
+    assert!(t1 >= t0);
+    let m0 = monotonic_now_ms();
+    let m1 = monotonic_now_ms();
+    assert!(m1 >= m0);
+}

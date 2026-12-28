@@ -49,4 +49,6 @@ pub fn monotonic_now_us() -> u64 {
 
 /// Monotonic elapsed milliseconds via `clock_gettime(CLOCK_MONOTONIC)`.
 #[partial] #[unconfined]
-pub fn monotonic_now_ms() -> u64 { monotonic_now_us() / 1000 }
+pub fn monotonic_now_ms() -> u64
+    ensures { result ≤ 18446744073709551 }
+{ monotonic_now_us() / 1000 }

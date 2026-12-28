@@ -1,0 +1,33 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+use rattle_async_io::LengthDelimitedCodec;
+use std::time::Instant;
+
+#[partial]
+#[unconfined]
+fn main() {
+    let codec = LengthDelimitedCodec::new(4096);
+    let n: u64 = 20_000;
+    let mut payload = [0x42u8; 64];
+    let mut acc: u8 = 0;
+    let t0 = Instant::now();
+    let mut i: u64 = 0;
+    while i < n {
+        payload[0] = (i as u8) ^ acc;
+        let mut wire: Vec<u8> = Vec::with_capacity(72);
+        if codec.encode(&payload, &mut wire).is_err() { panic!("encode failed"); }
+        match codec.decode(&mut wire) {
+            Ok(Some(frame)) => {
+                assert_eq!(frame.len(), 64);
+                assert_eq!(frame[0], payload[0]);
+                acc ^= frame[0];
+            }
+            _ => panic!("decode failed"),
+        }
+        assert!(wire.is_empty());
+        i += 1;
+    }
+    let ns = (t0.elapsed().as_nanos() as u64) / n;
+    println!("BENCH length_delimited_64b_roundtrip {}", if ns == 0 { 1 } else { ns });
+    if acc == 0xff { println!("{}", acc); }
+}

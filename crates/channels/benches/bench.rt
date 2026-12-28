@@ -1,0 +1,43 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+use rattle_async_channels::{broadcast_channel, watch_channel};
+use std::time::Instant;
+
+#[partial]
+#[unconfined]
+fn main() {
+    let (tx, mut rx) = broadcast_channel::<u64>(64);
+    let n: u64 = 50_000;
+    let mut acc: u64 = 0;
+    let t0 = Instant::now();
+    let mut i: u64 = 0;
+    while i < n {
+        let v = i ^ acc;
+        let _ = tx.send(v);
+        match rx.try_recv() {
+            Some(Ok(got)) => {
+                assert_eq!(got, v);
+                acc = acc.wrapping_add(got);
+            }
+            _ => panic!("broadcast try_recv failed"),
+        }
+        i += 1;
+    }
+    let ns1 = (t0.elapsed().as_nanos() as u64) / n;
+    println!("BENCH broadcast_send_try_recv {}", if ns1 == 0 { 1 } else { ns1 });
+
+    let (wtx, mut wrx) = watch_channel::<u64>(0);
+    let t1 = Instant::now();
+    let mut j: u64 = 0;
+    while j < n {
+        let v = j ^ acc;
+        let _ = wtx.send(v);
+        let got = wrx.borrow_and_update_cloned();
+        assert_eq!(got, v);
+        acc = acc.wrapping_add(got);
+        j += 1;
+    }
+    let ns2 = (t1.elapsed().as_nanos() as u64) / n;
+    println!("BENCH watch_send_borrow {}", if ns2 == 0 { 1 } else { ns2 });
+    if acc == 0xdead_beef_cafe_babe { println!("{}", acc); }
+}

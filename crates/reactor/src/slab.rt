@@ -15,9 +15,18 @@ struct Entry<T> { value: Option<T>, epoch: u32 }
 pub struct Slab<T> { entries: Vec<Entry<T>>, free: Vec<usize>, len: usize }
 
 impl<T: Drop> Slab<T> {
-    pub fn new() -> Slab<T> { Slab { entries: Vec::new(), free: Vec::new(), len: 0 } }
-    pub fn len(&self) -> usize { self.len }
-    pub fn is_empty(&self) -> bool { self.len == 0 }
+    #[total]
+    pub fn new() -> Slab<T>
+        ensures exact { (result.len ≡ 0) × (result.entries ≡ []) × (result.free ≡ []) }
+    { Slab { entries: Vec::new(), free: Vec::new(), len: 0 } }
+    #[total]
+    pub fn len(&self) -> usize
+        ensures exact { result ≡ self.now.len }
+    { self.len }
+    #[total]
+    pub fn is_empty(&self) -> bool
+        ensures exact { result ≡ eqb self.now.len 0 }
+    { self.len == 0 }
 
     #[partial]
     pub fn insert(&mut self, value: T) -> SlabKey {

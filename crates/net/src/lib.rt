@@ -17,3 +17,39 @@ pub use tcp::{
 };
 pub use time::{Deadline, Elapsed, Interval, MissedTickBehavior, Sleep, Timeout, interval_ms, sleep_ms, sleep_until, timeout_ms};
 pub use udp::{AsyncUdpSocket, UdpRecvFrom, UdpSendTo};
+
+
+#[test]
+fn test_socket_addr_v4_fields() {
+    let a = SocketAddrV4 { ip: [127, 0, 0, 1], port: 8080 };
+    assert_eq!(a.ip, [127, 0, 0, 1]);
+    assert_eq!(a.port, 8080);
+}
+
+#[test]
+#[unconfined]
+fn test_deadline_after_and_remaining() {
+    let d = Deadline::after_ms(60_000);
+    assert!(d.remaining_ms() > 0);
+    assert!(!d.is_expired());
+}
+
+#[test]
+#[unconfined]
+fn test_deadline_past_is_expired() {
+    let d = Deadline { at_ms: 0 };
+    assert_eq!(d.remaining_ms(), 0);
+    assert!(d.is_expired());
+}
+
+#[test]
+fn test_owned_mem_io_new() {
+    let io = OwnedMemIo::new(b"hello");
+    assert_eq!(io.written(), b"");
+}
+
+#[test]
+fn test_missed_tick_behavior_variants() {
+    assert_eq!(MissedTickBehavior::Burst, MissedTickBehavior::Burst);
+    assert_ne!(MissedTickBehavior::Delay, MissedTickBehavior::Skip);
+}

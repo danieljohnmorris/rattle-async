@@ -1,0 +1,13 @@
+-- Copyright 2026 Daniel Morris
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use Bool, true, false, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌*◌, cond, eqb, ltb
+
+abbrev pub clamp_cap : ℕ → ℕ
+clamp_cap c = cond (eqb c 0) 1 (cond (ltb 65536 c) 65536 c)
+
+abbrev pub consume_pos : ℕ → ℕ → ℕ → ℕ
+consume_pos pos cap amt =
+    let avail = cond (ltb cap pos) 0 (cap - pos) in
+    let take = cond (ltb amt avail) amt avail in
+    pos + take
