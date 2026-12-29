@@ -998,42 +998,42 @@
     "title": "rattle_async_core::new",
     "meta": "fn in crates/core/src/combinators.rt",
     "href": "api.html#rattle-async-core-new",
-    "text": "pub fn new(future: F) -> Stage<F, T> "
+    "text": "pub fn new(future: F) -> Stage<F, T> ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_core::is_waiting",
     "meta": "fn in crates/core/src/combinators.rt",
     "href": "api.html#rattle-async-core-is-waiting",
-    "text": "pub fn is_waiting(&self) -> bool "
+    "text": "pub fn is_waiting(&self) -> bool ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_core::is_finished",
     "meta": "fn in crates/core/src/combinators.rt",
     "href": "api.html#rattle-async-core-is-finished",
-    "text": "pub fn is_finished(&self) -> bool "
+    "text": "pub fn is_finished(&self) -> bool ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_core::poll_stage",
     "meta": "fn in crates/core/src/combinators.rt",
     "href": "api.html#rattle-async-core-poll-stage",
-    "text": "pub fn poll_stage(&pin mut self, context: &mut Context<'_>) -> bool "
+    "text": "pub fn poll_stage(&pin mut self, context: &mut Context<'_>) -> bool ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_core::take_output",
     "meta": "fn in crates/core/src/combinators.rt",
     "href": "api.html#rattle-async-core-take-output",
-    "text": "pub fn take_output(&pin mut self) -> Option<T> "
+    "text": "pub fn take_output(&pin mut self) -> Option<T> ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_core::abandon",
     "meta": "fn in crates/core/src/combinators.rt",
     "href": "api.html#rattle-async-core-abandon",
-    "text": "pub fn abandon(&pin mut self) "
+    "text": "pub fn abandon(&pin mut self) ensures exact "
   },
   {
     "kind": "api",
@@ -1047,7 +1047,7 @@
     "title": "rattle_async_core::yield_now",
     "meta": "fn in crates/core/src/combinators.rt",
     "href": "api.html#rattle-async-core-yield-now",
-    "text": "pub fn yield_now() -> YieldNow "
+    "text": "pub fn yield_now() -> YieldNow ensures exact "
   },
   {
     "kind": "api",
@@ -1075,7 +1075,7 @@
     "title": "rattle_async_core::join",
     "meta": "fn in crates/core/src/combinators.rt",
     "href": "api.html#rattle-async-core-join",
-    "text": "pub fn join<A: Future + Drop, B: Future + Drop>(first: A, second: B) -> Join<A, B, A::Output, B::Output> where A::Output: Drop, B::Output: Drop "
+    "text": "pub fn join<A: Future + Drop, B: Future + Drop>(first: A, second: B) -> Join<A, B, A::Output, B::Output> where A::Output: Drop, B::Output: Drop ensures exact "
   },
   {
     "kind": "api",
@@ -1089,7 +1089,7 @@
     "title": "rattle_async_core::race",
     "meta": "fn in crates/core/src/combinators.rt",
     "href": "api.html#rattle-async-core-race",
-    "text": "pub fn race<A: Future + Drop, B: Future + Drop>(first: A, second: B) -> Race<A, B> "
+    "text": "pub fn race<A: Future + Drop, B: Future + Drop>(first: A, second: B) -> Race<A, B> ensures exact "
   },
   {
     "kind": "api",
@@ -1103,14 +1103,14 @@
     "title": "rattle_async_core::fuse",
     "meta": "fn in crates/core/src/combinators.rt",
     "href": "api.html#rattle-async-core-fuse",
-    "text": "pub fn fuse<F: Future + Drop>(future: F) -> Fuse<F> "
+    "text": "pub fn fuse<F: Future + Drop>(future: F) -> Fuse<F> ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_core::Fuse::is_terminated",
     "meta": "fn in crates/core/src/combinators.rt",
     "href": "api.html#rattle-async-core-fuse-is-terminated",
-    "text": "pub fn is_terminated(&self) -> bool "
+    "text": "pub fn is_terminated(&self) -> bool ensures exact "
   },
   {
     "kind": "api",
@@ -1166,7 +1166,7 @@
     "title": "rattle_async_core::lifo_step",
     "meta": "fn in crates/core/src/laws.rt",
     "href": "api.html#rattle-async-core-lifo-step",
-    "text": "pub fn lifo_step(has_lifo: u8, streak: u32, fifo_nonempty: u8) -> LifoDecision requires valid Proved LIFO slot selection with strict FIFO starvation cap (`<= 3` consecutive LIFO polls)."
+    "text": "pub fn lifo_step(has_lifo: u8, streak: u32, fifo_nonempty: u8) -> LifoDecision ensures exact Proved LIFO slot selection with strict FIFO starvation cap (`<= 3` consecutive LIFO polls)."
   },
   {
     "kind": "api",
@@ -1194,7 +1194,7 @@
     "title": "rattle_async_core::coop_consume",
     "meta": "fn in crates/core/src/laws.rt",
     "href": "api.html#rattle-async-core-coop-consume",
-    "text": "pub fn coop_consume(remaining: u32) -> CoopStep requires valid Proved cooperative poll budget step (`remaining == 0 -> must_yield == 1`)."
+    "text": "pub fn coop_consume(remaining: u32) -> CoopStep ensures exact Proved cooperative poll budget step (`remaining == 0 -> must_yield == 1`)."
   },
   {
     "kind": "api",
@@ -1208,7 +1208,7 @@
     "title": "rattle_async_core::broadcast_lag",
     "meta": "fn in crates/core/src/laws.rt",
     "href": "api.html#rattle-async-core-broadcast-lag",
-    "text": "pub fn broadcast_lag(cursor: u64, tail: u64, cap: u64) -> BroadcastDecision ensures status_bounded Proved broadcast ring lag & cursor advancement."
+    "text": "pub fn broadcast_lag(cursor: u64, tail: u64, cap: u64) -> BroadcastDecision ensures exact Proved broadcast ring lag & cursor advancement."
   },
   {
     "kind": "api",
@@ -1229,14 +1229,14 @@
     "title": "rattle_async_core::uring_op_on_drop",
     "meta": "fn in crates/core/src/laws.rt",
     "href": "api.html#rattle-async-core-uring-op-on-drop",
-    "text": "pub fn uring_op_on_drop(state: u8) -> UringOpStep requires valid Proved drop transition: cancelling an in-flight op (`1`) NEVER frees DMA buffer before CQE (`action == 0`)."
+    "text": "pub fn uring_op_on_drop(state: u8) -> UringOpStep ensures exact Proved drop transition: cancelling an in-flight op (`1`) NEVER frees DMA buffer before CQE (`action == 0`)."
   },
   {
     "kind": "api",
     "title": "rattle_async_core::uring_op_on_cqe",
     "meta": "fn in crates/core/src/laws.rt",
     "href": "api.html#rattle-async-core-uring-op-on-cqe",
-    "text": "pub fn uring_op_on_cqe(state: u8) -> UringOpStep requires valid Proved CQE transition: delivers active op (`1 -> 2`) and defers free of cancelled op (`3 -> 0`)."
+    "text": "pub fn uring_op_on_cqe(state: u8) -> UringOpStep ensures exact Proved CQE transition: delivers active op (`1 -> 2`) and defers free of cancelled op (`3 -> 0`)."
   },
   {
     "kind": "api",
@@ -1285,42 +1285,42 @@
     "title": "rattle_async_core::Transition",
     "meta": "struct in crates/core/src/lifecycle.rt",
     "href": "api.html#rattle-async-core-transition",
-    "text": "pub struct Transition Outcome of a lifecycle transition: the new state and a 0/1 action flag."
+    "text": "pub struct Transition "
   },
   {
     "kind": "api",
     "title": "rattle_async_core::on_wake",
     "meta": "fn in crates/core/src/lifecycle.rt",
     "href": "api.html#rattle-async-core-on-wake",
-    "text": "pub fn on_wake(state: u8) -> Transition requires valid Apply a `Waker::wake` signal.  Guarantees: - `IDLE -> SCHEDULED` with `flag == 1` (caller must enqueue the task). - `POLLING -> NOTIFIED` with `flag == 0` (no lost wakeup; poller will re-queue on Pending). - `SCHEDULED`, `NOTIFIED`, `COMPLETED`, `CANCELLED` stay unchanged with `flag == 0`."
+    "text": "pub fn on_wake(state: u8) -> Transition requires valid Apply `Waker::wake`: `IDLE->SCHEDULED` (`flag=1`), `POLLING->NOTIFIED` (`flag=0`), else unchanged."
   },
   {
     "kind": "api",
     "title": "rattle_async_core::on_begin_poll",
     "meta": "fn in crates/core/src/lifecycle.rt",
     "href": "api.html#rattle-async-core-on-begin-poll",
-    "text": "pub fn on_begin_poll(state: u8) -> Transition requires valid Attempt to acquire exclusive polling ownership of a queued task.  Guarantees single-poller exclusivity: `flag == 1` (may poll) iff `state == SCHEDULED`, transitioning atomically to `POLLING`. Terminal states never enter `POLLING`."
+    "text": "pub fn on_begin_poll(state: u8) -> Transition requires valid Acquire exclusive polling ownership (`flag=1` iff `SCHEDULED -> POLLING`)."
   },
   {
     "kind": "api",
     "title": "rattle_async_core::on_poll_pending",
     "meta": "fn in crates/core/src/lifecycle.rt",
     "href": "api.html#rattle-async-core-on-poll-pending",
-    "text": "pub fn on_poll_pending(state: u8) -> Transition requires valid Complete a poll turn that returned `Poll::Pending`.  Guarantees no lost wakeups: - `POLLING -> IDLE` (`flag == 0`, no re-queue needed). - `NOTIFIED -> SCHEDULED` (`flag == 1`, caller MUST re-queue immediately). - `CANCELLED -> CANCELLED` (`flag == 0`, stays cancelled)."
+    "text": "pub fn on_poll_pending(state: u8) -> Transition requires valid Complete a `Poll::Pending` turn (`POLLING->IDLE`, `NOTIFIED->SCHEDULED` with `flag=1`)."
   },
   {
     "kind": "api",
     "title": "rattle_async_core::on_poll_ready",
     "meta": "fn in crates/core/src/lifecycle.rt",
     "href": "api.html#rattle-async-core-on-poll-ready",
-    "text": "pub fn on_poll_ready(state: u8) -> Transition requires valid Complete a poll turn that returned `Poll::Ready`.  Transitions `POLLING` or `NOTIFIED` into terminal `COMPLETED` with `flag == 1` (caller notifies any awaiting `JoinHandle`). Already-terminal states stay unchanged."
+    "text": "pub fn on_poll_ready(state: u8) -> Transition requires valid Complete a `Poll::Ready` turn (`POLLING|NOTIFIED -> COMPLETED` with `flag=1`)."
   },
   {
     "kind": "api",
     "title": "rattle_async_core::on_cancel",
     "meta": "fn in crates/core/src/lifecycle.rt",
     "href": "api.html#rattle-async-core-on-cancel",
-    "text": "pub fn on_cancel(state: u8) -> Transition requires valid Request cancellation (`JoinHandle::abort` or early drop).  Guarantees: - `COMPLETED` stays `COMPLETED` (`flag == 0`; completed outputs are never lost). - `CANCELLED` is idempotent (`flag == 0`). - `IDLE` transitions to `CANCELLED` with `flag == 1` (safe to drop immediately). - `SCHEDULED`, `POLLING`, `NOTIFIED` transition to `CANCELLED` with `flag == 0` (deferred drop by the owning worker / queue drain)."
+    "text": "pub fn on_cancel(state: u8) -> Transition requires valid Request cancellation (`COMPLETED` preserved, `IDLE->CANCELLED` immediate `flag=1`, active deferred `flag=0`)."
   },
   {
     "kind": "api",
@@ -1341,28 +1341,28 @@
     "title": "rattle_async_core::OwnedBuf::zeroed",
     "meta": "fn in crates/core/src/owned_io.rt",
     "href": "api.html#rattle-async-core-ownedbuf-zeroed",
-    "text": "pub fn zeroed(len: usize) -> OwnedBuf "
+    "text": "pub fn zeroed(len: usize) -> OwnedBuf ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_core::OwnedBuf::from_slice",
     "meta": "fn in crates/core/src/owned_io.rt",
     "href": "api.html#rattle-async-core-ownedbuf-from-slice",
-    "text": "pub fn from_slice(bytes: &[u8]) -> OwnedBuf "
+    "text": "pub fn from_slice(bytes: &[u8]) -> OwnedBuf ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_core::OwnedBuf::len",
     "meta": "fn in crates/core/src/owned_io.rt",
     "href": "api.html#rattle-async-core-ownedbuf-len",
-    "text": "pub fn len(&self) -> usize "
+    "text": "pub fn len(&self) -> usize ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_core::OwnedBuf::as_slice",
     "meta": "fn in crates/core/src/owned_io.rt",
     "href": "api.html#rattle-async-core-ownedbuf-as-slice",
-    "text": "pub fn as_slice(&self) -> &[u8] "
+    "text": "pub fn as_slice(&self) -> &[u8] ensures exact "
   },
   {
     "kind": "api",
@@ -1390,7 +1390,7 @@
     "title": "rattle_async_core::owned_read",
     "meta": "fn in crates/core/src/owned_io.rt",
     "href": "api.html#rattle-async-core-owned-read",
-    "text": "pub fn owned_read<'a, R: OwnedRead>(reader: &'a pin mut R, buf: OwnedBuf) -> OwnedReadFuture<'a, R> "
+    "text": "pub fn owned_read<'a, R: OwnedRead>(reader: &'a pin mut R, buf: OwnedBuf) -> OwnedReadFuture<'a, R> ensures exact "
   },
   {
     "kind": "api",
@@ -1404,7 +1404,7 @@
     "title": "rattle_async_core::owned_write",
     "meta": "fn in crates/core/src/owned_io.rt",
     "href": "api.html#rattle-async-core-owned-write",
-    "text": "pub fn owned_write<'a, W: OwnedWrite>(writer: &'a pin mut W, buf: OwnedBuf) -> OwnedWriteFuture<'a, W> "
+    "text": "pub fn owned_write<'a, W: OwnedWrite>(writer: &'a pin mut W, buf: OwnedBuf) -> OwnedWriteFuture<'a, W> ensures exact "
   },
   {
     "kind": "api",
@@ -1551,14 +1551,14 @@
     "title": "rattle_async_core::Interest::is_readable",
     "meta": "fn in crates/core/src/traits.rt",
     "href": "api.html#rattle-async-core-interest-is-readable",
-    "text": "pub fn is_readable(self) -> bool "
+    "text": "pub fn is_readable(self) -> bool ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_core::Interest::is_writable",
     "meta": "fn in crates/core/src/traits.rt",
     "href": "api.html#rattle-async-core-interest-is-writable",
-    "text": "pub fn is_writable(self) -> bool "
+    "text": "pub fn is_writable(self) -> bool ensures exact "
   },
   {
     "kind": "api",
@@ -1593,7 +1593,7 @@
     "title": "rattle_async_core::read",
     "meta": "fn in crates/core/src/traits.rt",
     "href": "api.html#rattle-async-core-read",
-    "text": "pub fn read<'a, 'b, R: AsyncRead>(reader: &'a pin mut R, buffer: &'b mut [u8]) -> ReadFuture<'a, 'b, R> "
+    "text": "pub fn read<'a, 'b, R: AsyncRead>(reader: &'a pin mut R, buffer: &'b mut [u8]) -> ReadFuture<'a, 'b, R> ensures exact "
   },
   {
     "kind": "api",
@@ -1607,21 +1607,21 @@
     "title": "rattle_async_core::write",
     "meta": "fn in crates/core/src/traits.rt",
     "href": "api.html#rattle-async-core-write",
-    "text": "pub fn write<'a, 'b, W: AsyncWrite>(writer: &'a pin mut W, bytes: &'b [u8]) -> WriteFuture<'a, 'b, W> "
+    "text": "pub fn write<'a, 'b, W: AsyncWrite>(writer: &'a pin mut W, bytes: &'b [u8]) -> WriteFuture<'a, 'b, W> ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_core::write_all",
     "meta": "fn in crates/core/src/traits.rt",
     "href": "api.html#rattle-async-core-write-all",
-    "text": "pub async fn write_all<W: AsyncWrite>(writer: &pin mut W, bytes: &[u8]) -> io::Result<()> Write an entire byte slice asynchronously, looping on short writes and failing on `Ok(0)`."
+    "text": "pub async fn write_all<W: AsyncWrite>(writer: &pin mut W, bytes: &[u8]) -> io::Result<()> ensures exact Write an entire byte slice asynchronously, looping on short writes and failing on `Ok(0)`. Note: partial boundary contract; guarantees immediate `Ok(())` on empty input while leaving non-empty I/O outcomes abstract over arbitrary `AsyncWrite` drivers."
   },
   {
     "kind": "api",
     "title": "rattle_async_core::read_exact",
     "meta": "fn in crates/core/src/traits.rt",
     "href": "api.html#rattle-async-core-read-exact",
-    "text": "pub async fn read_exact<R: AsyncRead>(reader: &pin mut R, buffer: &mut [u8]) -> io::Result<()> Read exact bytes to fill `buffer`, returning `UnexpectedEof` on premature EOF."
+    "text": "pub async fn read_exact<R: AsyncRead>(reader: &pin mut R, buffer: &mut [u8]) -> io::Result<()> ensures exact Read exact bytes to fill `buffer`, returning `UnexpectedEof` on premature EOF. Note: partial boundary contract; guarantees immediate `Ok(())` on empty buffer and length preservation across abstract `AsyncRead` drivers."
   },
   {
     "kind": "api",
@@ -1635,7 +1635,7 @@
     "title": "rattle_async_core::next",
     "meta": "fn in crates/core/src/traits.rt",
     "href": "api.html#rattle-async-core-next",
-    "text": "pub fn next<'a, S: Stream>(stream: &'a pin mut S) -> NextFuture<'a, S> "
+    "text": "pub fn next<'a, S: Stream>(stream: &'a pin mut S) -> NextFuture<'a, S> ensures exact "
   },
   {
     "kind": "api",
@@ -1670,14 +1670,14 @@
     "title": "rattle_async_core::deadline_remaining",
     "meta": "fn in crates/core/src/wheel.rt",
     "href": "api.html#rattle-async-core-deadline-remaining",
-    "text": "pub fn deadline_remaining(now_ms: u64, deadline_ms: u64) -> u64 ensures expired Remaining milliseconds until `deadline_ms` at monotonic instant `now_ms`. Saturates at `0` if the deadline has already elapsed."
+    "text": "pub fn deadline_remaining(now_ms: u64, deadline_ms: u64) -> u64 ensures exact Remaining milliseconds until `deadline_ms` at monotonic instant `now_ms`. Saturates at `0` if the deadline has already elapsed."
   },
   {
     "kind": "api",
     "title": "rattle_async_core::clamp_poll_timeout",
     "meta": "fn in crates/core/src/wheel.rt",
     "href": "api.html#rattle-async-core-clamp-poll-timeout",
-    "text": "pub fn clamp_poll_timeout(remaining_ms: u64) -> u32 ensures bounded Clamp a remaining millisecond duration to a signed-32-bit-safe POSIX timeout (`<= 0x7fff_ffff`)."
+    "text": "pub fn clamp_poll_timeout(remaining_ms: u64) -> u32 ensures exact Clamp a remaining millisecond duration to a signed-32-bit-safe POSIX timeout (`<= 0x7fff_ffff`)."
   },
   {
     "kind": "api",
@@ -1691,7 +1691,7 @@
     "title": "rattle_async_core::min_deadline",
     "meta": "fn in crates/core/src/wheel.rt",
     "href": "api.html#rattle-async-core-min-deadline",
-    "text": "pub fn min_deadline(a_has: u8, a_ms: u64, b_has: u8, b_ms: u64) -> u64 ensures both_some Compute the earlier of two optional deadlines (`0` encodes `None` / no deadline)."
+    "text": "pub fn min_deadline(a_has: u8, a_ms: u64, b_has: u8, b_ms: u64) -> u64 ensures exact Compute the earlier of two optional deadlines (`0` encodes `None` / no deadline)."
   },
   {
     "kind": "api",
@@ -1705,7 +1705,7 @@
     "title": "rattle_async_sync::UnboundedSender::send",
     "meta": "fn in crates/sync/src/extra.rt",
     "href": "api.html#rattle-async-sync-unboundedsender-send",
-    "text": "pub fn send(&self, value: T) -> Result<(), SendError<T>> "
+    "text": "pub fn send(&self, value: T) -> Result<(), SendError<T>> ensures "
   },
   {
     "kind": "api",
@@ -1726,7 +1726,7 @@
     "title": "rattle_async_sync::UnboundedReceiver::set_unconstrained",
     "meta": "fn in crates/sync/src/extra.rt",
     "href": "api.html#rattle-async-sync-unboundedreceiver-set-unconstrained",
-    "text": "pub fn set_unconstrained(&mut self, enabled: bool) "
+    "text": "pub fn set_unconstrained(&mut self, enabled: bool) ensures "
   },
   {
     "kind": "api",
@@ -1740,7 +1740,7 @@
     "title": "rattle_async_sync::UnboundedReceiver::recv",
     "meta": "fn in crates/sync/src/extra.rt",
     "href": "api.html#rattle-async-sync-unboundedreceiver-recv",
-    "text": "pub fn recv(&mut self) -> UnboundedRecvFuture<'_, T> "
+    "text": "pub fn recv(&mut self) -> UnboundedRecvFuture<'_, T> ensures "
   },
   {
     "kind": "api",
@@ -1754,7 +1754,7 @@
     "title": "rattle_async_sync::unbounded_channel",
     "meta": "fn in crates/sync/src/extra.rt",
     "href": "api.html#rattle-async-sync-unbounded-channel",
-    "text": "pub fn unbounded_channel<T: Drop>() -> (UnboundedSender<T>, UnboundedReceiver<T>) "
+    "text": "pub fn unbounded_channel<T: Drop>() -> (UnboundedSender<T>, UnboundedReceiver<T>) ensures "
   },
   {
     "kind": "api",
@@ -1796,7 +1796,7 @@
     "title": "rattle_async_sync::CancellationToken::cancelled",
     "meta": "fn in crates/sync/src/extra.rt",
     "href": "api.html#rattle-async-sync-cancellationtoken-cancelled",
-    "text": "pub fn cancelled(&self) -> CancelledFuture<'_> "
+    "text": "pub fn cancelled(&self) -> CancelledFuture<'_> ensures "
   },
   {
     "kind": "api",
@@ -1831,7 +1831,7 @@
     "title": "rattle_async_sync::TaskTracker::token",
     "meta": "fn in crates/sync/src/extra.rt",
     "href": "api.html#rattle-async-sync-tasktracker-token",
-    "text": "pub fn token(&self) -> TaskTrackerToken "
+    "text": "pub fn token(&self) -> TaskTrackerToken ensures "
   },
   {
     "kind": "api",
@@ -1852,7 +1852,7 @@
     "title": "rattle_async_sync::TaskTracker::wait",
     "meta": "fn in crates/sync/src/extra.rt",
     "href": "api.html#rattle-async-sync-tasktracker-wait",
-    "text": "pub fn wait(&self) -> TaskTrackerWaitFuture<'_> "
+    "text": "pub fn wait(&self) -> TaskTrackerWaitFuture<'_> ensures "
   },
   {
     "kind": "api",
@@ -1880,7 +1880,7 @@
     "title": "rattle_async_sync::OneshotSender::send",
     "meta": "fn in crates/sync/src/lib.rt",
     "href": "api.html#rattle-async-sync-oneshotsender-send",
-    "text": "pub fn send(mut self, value: T) -> Result<(), T> "
+    "text": "pub fn send(mut self, value: T) -> Result<(), T> ensures "
   },
   {
     "kind": "api",
@@ -1901,7 +1901,7 @@
     "title": "rattle_async_sync::oneshot",
     "meta": "fn in crates/sync/src/lib.rt",
     "href": "api.html#rattle-async-sync-oneshot",
-    "text": "pub fn oneshot<T: Drop>() -> (OneshotSender<T>, OneshotReceiver<T>) "
+    "text": "pub fn oneshot<T: Drop>() -> (OneshotSender<T>, OneshotReceiver<T>) ensures "
   },
   {
     "kind": "api",
@@ -1929,14 +1929,14 @@
     "title": "rattle_async_sync::MpscSender::try_send",
     "meta": "fn in crates/sync/src/lib.rt",
     "href": "api.html#rattle-async-sync-mpscsender-try-send",
-    "text": "pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> "
+    "text": "pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_sync::MpscSender::send",
     "meta": "fn in crates/sync/src/lib.rt",
     "href": "api.html#rattle-async-sync-mpscsender-send",
-    "text": "pub fn send(&self, value: T) -> MpscSendFuture<'_, T> "
+    "text": "pub fn send(&self, value: T) -> MpscSendFuture<'_, T> ensures "
   },
   {
     "kind": "api",
@@ -1964,14 +1964,14 @@
     "title": "rattle_async_sync::MpscReceiver::set_unconstrained",
     "meta": "fn in crates/sync/src/lib.rt",
     "href": "api.html#rattle-async-sync-mpscreceiver-set-unconstrained",
-    "text": "pub fn set_unconstrained(&mut self, yes: bool) "
+    "text": "pub fn set_unconstrained(&mut self, yes: bool) ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_sync::MpscReceiver::recv",
     "meta": "fn in crates/sync/src/lib.rt",
     "href": "api.html#rattle-async-sync-mpscreceiver-recv",
-    "text": "pub fn recv(&mut self) -> MpscRecvFuture<'_, T> "
+    "text": "pub fn recv(&mut self) -> MpscRecvFuture<'_, T> ensures "
   },
   {
     "kind": "api",
@@ -1985,7 +1985,7 @@
     "title": "rattle_async_sync::mpsc_channel",
     "meta": "fn in crates/sync/src/lib.rt",
     "href": "api.html#rattle-async-sync-mpsc-channel",
-    "text": "pub fn mpsc_channel<T: Drop>(capacity: u32) -> (MpscSender<T>, MpscReceiver<T>) "
+    "text": "pub fn mpsc_channel<T: Drop>(capacity: u32) -> (MpscSender<T>, MpscReceiver<T>) ensures "
   },
   {
     "kind": "api",
@@ -2020,7 +2020,7 @@
     "title": "rattle_async_sync::Notify::notified",
     "meta": "fn in crates/sync/src/lib.rt",
     "href": "api.html#rattle-async-sync-notify-notified",
-    "text": "pub fn notified(&self) -> Notified<'_> "
+    "text": "pub fn notified(&self) -> Notified<'_> ensures "
   },
   {
     "kind": "api",
@@ -2055,14 +2055,14 @@
     "title": "rattle_async_sync::Semaphore::try_acquire",
     "meta": "fn in crates/sync/src/lib.rt",
     "href": "api.html#rattle-async-sync-semaphore-try-acquire",
-    "text": "pub fn try_acquire(&self) -> Option<SemaphorePermit<'_>> "
+    "text": "pub fn try_acquire(&self) -> Option<SemaphorePermit<'_>> ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_sync::Semaphore::acquire",
     "meta": "fn in crates/sync/src/lib.rt",
     "href": "api.html#rattle-async-sync-semaphore-acquire",
-    "text": "pub fn acquire(&self) -> AcquireFuture<'_> "
+    "text": "pub fn acquire(&self) -> AcquireFuture<'_> ensures "
   },
   {
     "kind": "api",
@@ -2125,7 +2125,7 @@
     "title": "rattle_async_channels::BroadcastReceiver::set_unconstrained",
     "meta": "fn in crates/channels/src/lib.rt",
     "href": "api.html#rattle-async-channels-broadcastreceiver-set-unconstrained",
-    "text": "pub fn set_unconstrained(&mut self, enabled: bool) "
+    "text": "pub fn set_unconstrained(&mut self, enabled: bool) ensures exact "
   },
   {
     "kind": "api",
@@ -2153,7 +2153,7 @@
     "title": "rattle_async_channels::broadcast_channel",
     "meta": "fn in crates/channels/src/lib.rt",
     "href": "api.html#rattle-async-channels-broadcast-channel",
-    "text": "pub fn broadcast_channel<T: Clone + Drop>(capacity: usize) -> (BroadcastSender<T>, BroadcastReceiver<T>) "
+    "text": "pub fn broadcast_channel<T: Clone + Drop>(capacity: usize) -> (BroadcastSender<T>, BroadcastReceiver<T>) ensures exact "
   },
   {
     "kind": "api",
@@ -2237,7 +2237,7 @@
     "title": "rattle_async_channels::watch_channel",
     "meta": "fn in crates/channels/src/lib.rt",
     "href": "api.html#rattle-async-channels-watch-channel",
-    "text": "pub fn watch_channel<T: Clone + Drop>(init: T) -> (WatchSender<T>, WatchReceiver<T>) "
+    "text": "pub fn watch_channel<T: Clone + Drop>(init: T) -> (WatchSender<T>, WatchReceiver<T>) ensures exact "
   },
   {
     "kind": "api",
@@ -2426,35 +2426,35 @@
     "title": "rattle_async_metrics::CoopBudget::new",
     "meta": "fn in crates/metrics/src/blocking.rt",
     "href": "api.html#rattle-async-metrics-coopbudget-new",
-    "text": "pub fn new(limit: u32) -> CoopBudget "
+    "text": "pub fn new(limit: u32) -> CoopBudget ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_metrics::CoopBudget::default_budget",
     "meta": "fn in crates/metrics/src/blocking.rt",
     "href": "api.html#rattle-async-metrics-coopbudget-default-budget",
-    "text": "pub fn default_budget() -> CoopBudget "
+    "text": "pub fn default_budget() -> CoopBudget ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_metrics::CoopBudget::remaining",
     "meta": "fn in crates/metrics/src/blocking.rt",
     "href": "api.html#rattle-async-metrics-coopbudget-remaining",
-    "text": "pub fn remaining(&self) -> u32 "
+    "text": "pub fn remaining(&self) -> u32 ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_metrics::CoopBudget::consume",
     "meta": "fn in crates/metrics/src/blocking.rt",
     "href": "api.html#rattle-async-metrics-coopbudget-consume",
-    "text": "pub fn consume(&mut self) -> bool "
+    "text": "pub fn consume(&mut self) -> bool ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_metrics::CoopBudget::reset",
     "meta": "fn in crates/metrics/src/blocking.rt",
     "href": "api.html#rattle-async-metrics-coopbudget-reset",
-    "text": "pub fn reset(&mut self) "
+    "text": "pub fn reset(&mut self) ensures "
   },
   {
     "kind": "api",
@@ -2468,7 +2468,7 @@
     "title": "rattle_async_metrics::unconstrained",
     "meta": "fn in crates/metrics/src/blocking.rt",
     "href": "api.html#rattle-async-metrics-unconstrained",
-    "text": "pub fn unconstrained<F: Future + Drop>(future: F) -> Unconstrained<F> "
+    "text": "pub fn unconstrained<F: Future + Drop>(future: F) -> Unconstrained<F> ensures "
   },
   {
     "kind": "api",
@@ -2489,7 +2489,7 @@
     "title": "rattle_async_metrics::RuntimeFlavor::name",
     "meta": "fn in crates/metrics/src/blocking.rt",
     "href": "api.html#rattle-async-metrics-runtimeflavor-name",
-    "text": "pub fn name(&self) -> &'static str "
+    "text": "pub fn name(&self) -> &'static str ensures "
   },
   {
     "kind": "api",
@@ -2503,7 +2503,7 @@
     "title": "rattle_async_metrics::RuntimeConfig::defaults",
     "meta": "fn in crates/metrics/src/blocking.rt",
     "href": "api.html#rattle-async-metrics-runtimeconfig-defaults",
-    "text": "pub fn defaults(worker_threads: usize) -> RuntimeConfig "
+    "text": "pub fn defaults(worker_threads: usize) -> RuntimeConfig ensures "
   },
   {
     "kind": "api",
@@ -2601,7 +2601,7 @@
     "title": "rattle_async_metrics::WorkerRing::try_push",
     "meta": "fn in crates/metrics/src/deque.rt",
     "href": "api.html#rattle-async-metrics-workerring-try-push",
-    "text": "pub fn try_push(&self, item: T) -> Result<(), T> "
+    "text": "pub fn try_push(&self, item: T) -> Result<(), T> ensures "
   },
   {
     "kind": "api",
@@ -2629,7 +2629,7 @@
     "title": "rattle_async_metrics::lifecycle_state_name",
     "meta": "fn in crates/metrics/src/lib.rt",
     "href": "api.html#rattle-async-metrics-lifecycle-state-name",
-    "text": "pub fn lifecycle_state_name(state: u8) -> &'static str Human-readable label for a proved 6-state `rattle_async_core::lifecycle` state code."
+    "text": "pub fn lifecycle_state_name(state: u8) -> &'static str ensures Human-readable label for a proved 6-state `rattle_async_core::lifecycle` state code."
   },
   {
     "kind": "api",
@@ -2909,7 +2909,7 @@
     "title": "rattle_async_executor::LocalSet::handle",
     "meta": "fn in crates/executor/src/join_set.rt",
     "href": "api.html#rattle-async-executor-localset-handle",
-    "text": "pub fn handle(&self) -> LocalHandle "
+    "text": "pub fn handle(&self) -> LocalHandle ensures "
   },
   {
     "kind": "api",
@@ -2937,21 +2937,21 @@
     "title": "rattle_async_executor::JoinSet::new",
     "meta": "fn in crates/executor/src/join_set.rt",
     "href": "api.html#rattle-async-executor-joinset-new",
-    "text": "pub fn new() -> JoinSet<T> "
+    "text": "pub fn new() -> JoinSet<T> ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_executor::JoinSet::len",
     "meta": "fn in crates/executor/src/join_set.rt",
     "href": "api.html#rattle-async-executor-joinset-len",
-    "text": "pub fn len(&self) -> usize "
+    "text": "pub fn len(&self) -> usize ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_executor::JoinSet::is_empty",
     "meta": "fn in crates/executor/src/join_set.rt",
     "href": "api.html#rattle-async-executor-joinset-is-empty",
-    "text": "pub fn is_empty(&self) -> bool "
+    "text": "pub fn is_empty(&self) -> bool ensures "
   },
   {
     "kind": "api",
@@ -2965,14 +2965,14 @@
     "title": "rattle_async_executor::JoinSet::abort_all",
     "meta": "fn in crates/executor/src/join_set.rt",
     "href": "api.html#rattle-async-executor-joinset-abort-all",
-    "text": "pub fn abort_all(&mut self) "
+    "text": "pub fn abort_all(&mut self) ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_executor::JoinSet::join_next",
     "meta": "fn in crates/executor/src/join_set.rt",
     "href": "api.html#rattle-async-executor-joinset-join-next",
-    "text": "pub fn join_next(&mut self) -> JoinNextFuture<'_, T> "
+    "text": "pub fn join_next(&mut self) -> JoinNextFuture<'_, T> ensures "
   },
   {
     "kind": "api",
@@ -3000,7 +3000,7 @@
     "title": "rattle_async_executor::AbortHandle::from_wake",
     "meta": "fn in crates/executor/src/local.rt",
     "href": "api.html#rattle-async-executor-aborthandle-from-wake",
-    "text": "pub fn from_wake(wake: Arc<TaskWake>) -> AbortHandle "
+    "text": "pub fn from_wake(wake: Arc<TaskWake>) -> AbortHandle ensures "
   },
   {
     "kind": "api",
@@ -3028,7 +3028,7 @@
     "title": "rattle_async_executor::JoinHandle::from_parts",
     "meta": "fn in crates/executor/src/local.rt",
     "href": "api.html#rattle-async-executor-joinhandle-from-parts",
-    "text": "pub fn from_parts(rx: OneshotReceiver<T>, abort: AbortHandle) -> JoinHandle<T> "
+    "text": "pub fn from_parts(rx: OneshotReceiver<T>, abort: AbortHandle) -> JoinHandle<T> ensures "
   },
   {
     "kind": "api",
@@ -3042,7 +3042,7 @@
     "title": "rattle_async_executor::JoinHandle::abort_handle",
     "meta": "fn in crates/executor/src/local.rt",
     "href": "api.html#rattle-async-executor-joinhandle-abort-handle",
-    "text": "pub fn abort_handle(&self) -> AbortHandle "
+    "text": "pub fn abort_handle(&self) -> AbortHandle ensures "
   },
   {
     "kind": "api",
@@ -3056,7 +3056,7 @@
     "title": "rattle_async_executor::LocalHandle::metrics",
     "meta": "fn in crates/executor/src/local.rt",
     "href": "api.html#rattle-async-executor-localhandle-metrics",
-    "text": "pub fn metrics(&self) -> RuntimeMetrics "
+    "text": "pub fn metrics(&self) -> RuntimeMetrics ensures "
   },
   {
     "kind": "api",
@@ -3091,14 +3091,14 @@
     "title": "rattle_async_executor::CurrentThreadRuntime::handle",
     "meta": "fn in crates/executor/src/local.rt",
     "href": "api.html#rattle-async-executor-currentthreadruntime-handle",
-    "text": "pub fn handle(&self) -> LocalHandle "
+    "text": "pub fn handle(&self) -> LocalHandle ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_executor::CurrentThreadRuntime::metrics",
     "meta": "fn in crates/executor/src/local.rt",
     "href": "api.html#rattle-async-executor-currentthreadruntime-metrics",
-    "text": "pub fn metrics(&self) -> RuntimeMetrics "
+    "text": "pub fn metrics(&self) -> RuntimeMetrics ensures "
   },
   {
     "kind": "api",
@@ -3189,7 +3189,7 @@
     "title": "rattle_async_executor::PoolJoinHandle::abort_handle",
     "meta": "fn in crates/executor/src/pool.rt",
     "href": "api.html#rattle-async-executor-pooljoinhandle-abort-handle",
-    "text": "pub fn abort_handle(&self) -> Option<PoolAbortHandle> "
+    "text": "pub fn abort_handle(&self) -> Option<PoolAbortHandle> ensures "
   },
   {
     "kind": "api",
@@ -3294,7 +3294,7 @@
     "title": "rattle_async_executor::MultiThreadRuntime::handle",
     "meta": "fn in crates/executor/src/pool.rt",
     "href": "api.html#rattle-async-executor-multithreadruntime-handle",
-    "text": "pub fn handle(&self) -> Handle "
+    "text": "pub fn handle(&self) -> Handle ensures "
   },
   {
     "kind": "api",
@@ -3882,7 +3882,7 @@
     "title": "rattle_async_io::BufReader::consume",
     "meta": "fn in crates/io/src/lib.rt",
     "href": "api.html#rattle-async-io-bufreader-consume",
-    "text": "pub fn consume(&mut self, amt: usize) "
+    "text": "pub fn consume(&mut self, amt: usize) ensures exact "
   },
   {
     "kind": "api",
@@ -3931,7 +3931,7 @@
     "title": "rattle_async_io::BufWriter::buffer",
     "meta": "fn in crates/io/src/lib.rt",
     "href": "api.html#rattle-async-io-bufwriter-buffer",
-    "text": "pub fn buffer(&self) -> &[u8] "
+    "text": "pub fn buffer(&self) -> &[u8] ensures exact "
   },
   {
     "kind": "api",
@@ -3980,7 +3980,7 @@
     "title": "rattle_async_io::LengthDelimitedCodec::new",
     "meta": "fn in crates/io/src/lib.rt",
     "href": "api.html#rattle-async-io-lengthdelimitedcodec-new",
-    "text": "pub fn new(max_frame_len: usize) -> LengthDelimitedCodec "
+    "text": "pub fn new(max_frame_len: usize) -> LengthDelimitedCodec ensures exact "
   },
   {
     "kind": "api",
@@ -4022,7 +4022,7 @@
     "title": "rattle_async_reactor::monotonic_now_ms",
     "meta": "fn in crates/reactor/src/clock.rt",
     "href": "api.html#rattle-async-reactor-monotonic-now-ms",
-    "text": "pub fn monotonic_now_ms() -> u64 Monotonic elapsed milliseconds via `clock_gettime(CLOCK_MONOTONIC)`."
+    "text": "pub fn monotonic_now_ms() -> u64 ensures Monotonic elapsed milliseconds via `clock_gettime(CLOCK_MONOTONIC)`."
   },
   {
     "kind": "api",
@@ -4512,21 +4512,21 @@
     "title": "rattle_async_reactor::Slab::new",
     "meta": "fn in crates/reactor/src/slab.rt",
     "href": "api.html#rattle-async-reactor-slab-new",
-    "text": "pub fn new() -> Slab<T> "
+    "text": "pub fn new() -> Slab<T> ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_reactor::Slab::len",
     "meta": "fn in crates/reactor/src/slab.rt",
     "href": "api.html#rattle-async-reactor-slab-len",
-    "text": "pub fn len(&self) -> usize "
+    "text": "pub fn len(&self) -> usize ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_reactor::Slab::is_empty",
     "meta": "fn in crates/reactor/src/slab.rt",
     "href": "api.html#rattle-async-reactor-slab-is-empty",
-    "text": "pub fn is_empty(&self) -> bool "
+    "text": "pub fn is_empty(&self) -> bool ensures exact "
   },
   {
     "kind": "api",
@@ -5030,14 +5030,14 @@
     "title": "rattle_async_net::sleep_ms",
     "meta": "fn in crates/net/src/time.rt",
     "href": "api.html#rattle-async-net-sleep-ms",
-    "text": "pub fn sleep_ms(reactor: ReactorHandle, duration_ms: u64) -> Sleep "
+    "text": "pub fn sleep_ms(reactor: ReactorHandle, duration_ms: u64) -> Sleep ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_net::sleep_until",
     "meta": "fn in crates/net/src/time.rt",
     "href": "api.html#rattle-async-net-sleep-until",
-    "text": "pub fn sleep_until(reactor: ReactorHandle, deadline: Deadline) -> Sleep "
+    "text": "pub fn sleep_until(reactor: ReactorHandle, deadline: Deadline) -> Sleep ensures exact "
   },
   {
     "kind": "api",
@@ -5051,7 +5051,7 @@
     "title": "rattle_async_net::timeout_ms",
     "meta": "fn in crates/net/src/time.rt",
     "href": "api.html#rattle-async-net-timeout-ms",
-    "text": "pub fn timeout_ms<F: Future + Drop>(reactor: ReactorHandle, duration_ms: u64, future: F) -> Timeout<F> "
+    "text": "pub fn timeout_ms<F: Future + Drop>(reactor: ReactorHandle, duration_ms: u64, future: F) -> Timeout<F> ensures exact "
   },
   {
     "kind": "api",
@@ -5079,14 +5079,14 @@
     "title": "rattle_async_net::Interval::set_missed_tick_behavior",
     "meta": "fn in crates/net/src/time.rt",
     "href": "api.html#rattle-async-net-interval-set-missed-tick-behavior",
-    "text": "pub fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) "
+    "text": "pub fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async_net::Interval::period_ms",
     "meta": "fn in crates/net/src/time.rt",
     "href": "api.html#rattle-async-net-interval-period-ms",
-    "text": "pub fn period_ms(&self) -> u64 "
+    "text": "pub fn period_ms(&self) -> u64 ensures exact "
   },
   {
     "kind": "api",
