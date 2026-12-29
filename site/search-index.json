@@ -1737,6 +1737,20 @@
   },
   {
     "kind": "api",
+    "title": "rattle_async_sync::UnboundedReceiver::poll_recv",
+    "meta": "fn in crates/sync/src/extra.rt",
+    "href": "api.html#rattle-async-sync-unboundedreceiver-poll-recv",
+    "text": "pub fn poll_recv(&mut self, context: &mut Context<'_>) -> Poll<Option<T>> "
+  },
+  {
+    "kind": "api",
+    "title": "rattle_async_sync::UnboundedReceiver::clear_recv_waker",
+    "meta": "fn in crates/sync/src/extra.rt",
+    "href": "api.html#rattle-async-sync-unboundedreceiver-clear-recv-waker",
+    "text": "pub fn clear_recv_waker(&mut self) "
+  },
+  {
+    "kind": "api",
     "title": "rattle_async_sync::UnboundedReceiver::recv",
     "meta": "fn in crates/sync/src/extra.rt",
     "href": "api.html#rattle-async-sync-unboundedreceiver-recv",
@@ -2406,6 +2420,48 @@
     "meta": "struct in crates/channels/src/lib.rt",
     "href": "api.html#rattle-async-channels-barrierwaitfuture",
     "text": "pub struct BarrierWaitFuture<'a> "
+  },
+  {
+    "kind": "api",
+    "title": "rattle_async_channels::Waiters",
+    "meta": "struct in crates/channels/src/waiters.rt",
+    "href": "api.html#rattle-async-channels-waiters",
+    "text": "pub struct Waiters "
+  },
+  {
+    "kind": "api",
+    "title": "rattle_async_channels::Waiters::new",
+    "meta": "fn in crates/channels/src/waiters.rt",
+    "href": "api.html#rattle-async-channels-waiters-new",
+    "text": "pub fn new() -> Waiters "
+  },
+  {
+    "kind": "api",
+    "title": "rattle_async_channels::Waiters::register",
+    "meta": "fn in crates/channels/src/waiters.rt",
+    "href": "api.html#rattle-async-channels-waiters-register",
+    "text": "pub fn register(&mut self, id: &mut u64, waker: Waker) -> Option<Waker> Register once or replace the waker of a pending future. Drop the returned old waker after unlocking the owner; waker destruction may re-enter the runtime."
+  },
+  {
+    "kind": "api",
+    "title": "rattle_async_channels::Waiters::remove",
+    "meta": "fn in crates/channels/src/waiters.rt",
+    "href": "api.html#rattle-async-channels-waiters-remove",
+    "text": "pub fn remove(&mut self, id: u64) -> Option<Waker> "
+  },
+  {
+    "kind": "api",
+    "title": "rattle_async_channels::Waiters::pop_front",
+    "meta": "fn in crates/channels/src/waiters.rt",
+    "href": "api.html#rattle-async-channels-waiters-pop-front",
+    "text": "pub fn pop_front(&mut self) -> Option<Waker> "
+  },
+  {
+    "kind": "api",
+    "title": "rattle_async_channels::Waiters::drain",
+    "meta": "fn in crates/channels/src/waiters.rt",
+    "href": "api.html#rattle-async-channels-waiters-drain",
+    "text": "pub fn drain(&mut self) -> Waiters Drain registrations without recycling their identities (old futures may still drop)."
   },
   {
     "kind": "api",
