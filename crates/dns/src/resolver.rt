@@ -44,8 +44,10 @@ fn load_nameservers() -> Vec<[u8; 4]> {
             while i < parsed.len() { ns.push(parsed[i]); i = i.saturating_add(1); }
         }
     }
-    ns.push([1, 1, 1, 1]);
-    ns.push([8, 8, 8, 8]);
+    if ns.is_empty() {
+        ns.push([1, 1, 1, 1]);
+        ns.push([8, 8, 8, 8]);
+    }
     ns
 }
 

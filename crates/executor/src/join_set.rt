@@ -5,7 +5,7 @@
 
 use core::future::Future;
 use core::task::{Context, Poll};
-use rattle_async_sync::{UnboundedReceiver, UnboundedRecvFuture, UnboundedSender, unbounded_channel};
+use rattle_async_sync::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::local::{CurrentThreadRuntime, JoinError, JoinHandle, LocalHandle};
 use crate::pool::{Handle, PoolAbortHandle};
@@ -24,18 +24,25 @@ impl LocalSet {
     #[partial] pub fn run_until<F: Future + Drop>(&self, future: F) -> F::Output { self.rt.block_on(future) }
 }
 
+struct JoinGuard<T: Send + Drop + 'static> { tx: Option<UnboundedSender<(u64, Result<T, JoinError>)>>, id: u64 }
+impl<T: Send + Drop + 'static> Drop for JoinGuard<T> {
+    #[partial]
+    fn drop(&mut self) { if let Some(tx) = self.tx.take() { let _ = tx.send((self.id, Err(JoinError::Cancelled))); } }
+}
+
 /// Dynamic structured-concurrency task group (`tokio::task::JoinSet<T>`).
 pub struct JoinSet<T: Send + Drop + 'static> {
-    tx: UnboundedSender<Result<T, JoinError>>,
-    rx: UnboundedReceiver<Result<T, JoinError>>,
-    aborts: Vec<PoolAbortHandle>,
+    tx: UnboundedSender<(u64, Result<T, JoinError>)>,
+    rx: UnboundedReceiver<(u64, Result<T, JoinError>)>,
+    aborts: Vec<(u64, PoolAbortHandle)>,
+    next_id: u64,
     active: usize,
 }
 
 impl<T: Send + Drop + 'static> JoinSet<T> {
     pub fn new() -> JoinSet<T> ensures { (result.active ≡ 0) × (length result.aborts ≡ 0) } {
-        let (tx, rx) = unbounded_channel::<Result<T, JoinError>>();
-        JoinSet { tx, rx, aborts: Vec::new(), active: 0 }
+        let (tx, rx) = unbounded_channel::<(u64, Result<T, JoinError>)>();
+        JoinSet { tx, rx, aborts: Vec::new(), next_id: 1, active: 0 }
     }
     pub fn len(&self) -> usize ensures { result ≡ self.now.active } { self.active }
     pub fn is_empty(&self) -> bool ensures { result ≡ eqb self.now.active 0 } { self.active == 0 }
@@ -43,18 +50,21 @@ impl<T: Send + Drop + 'static> JoinSet<T> {
     pub fn spawn<F>(&mut self, handle: &Handle, future: F) -> PoolAbortHandle
     where F: Future<Output = T> + Send + Drop + 'static
     {
-        let tx = self.tx.clone();
-        let jh = handle.spawn(async move { let val = future.await; let _ = tx.send(Ok(val)); });
+        let id = self.next_id; self.next_id = self.next_id.wrapping_add(1);
+        let mut guard = JoinGuard { tx: Some(self.tx.clone()), id };
+        let jh = handle.spawn(async move { let val = future.await; if let Some(tx) = guard.tx.take() { let _ = tx.send((id, Ok(val))); } });
         let ah = jh.abort_handle();
-        if let Some(ref a) = ah { self.aborts.push(a.clone()); }
+        if let Some(ref a) = ah { self.aborts.push((id, a.clone())); }
         self.active = self.active.saturating_add(1);
         match ah { Some(a) => a, None => handle.dummy_abort_handle() }
     }
     #[partial]
-    pub fn abort_all(&mut self) ensures { (self.new.active ≡ 0) × (length self.new.aborts ≡ 0) × (self.new.tx ≡ self.old.tx) } {
+    pub fn abort_all(&mut self) ensures { (self.new.active ≡ 0) × (length self.new.aborts ≡ 0) } {
         let mut i: usize = 0;
-        while i < self.aborts.len() { self.aborts[i].abort(); i += 1; }
+        while i < self.aborts.len() { self.aborts[i].1.abort(); i += 1; }
         self.aborts.clear(); self.active = 0;
+        let (tx, rx) = unbounded_channel::<(u64, Result<T, JoinError>)>();
+        self.tx = tx; self.rx = rx;
     }
     pub fn join_next(&mut self) -> JoinNextFuture<'_, T> ensures { (result.set.old ≡ self.old) × (result.set.new ≡ self.new) } { JoinNextFuture { set: self } }
 }
@@ -62,16 +72,22 @@ impl<T: Send + Drop + 'static> JoinSet<T> {
 impl<T: Send + Drop + 'static> Drop for JoinSet<T> { #[partial] fn drop(&mut self) { self.abort_all(); } }
 
 pub struct JoinNextFuture<'a, T: Send + Drop + 'static> { set: &'a mut JoinSet<T> }
-impl<'a, T: Send + Drop + 'static> Drop for JoinNextFuture<'a, T> { fn drop(&mut self) {} }
+impl<'a, T: Send + Drop + 'static> Drop for JoinNextFuture<'a, T> {
+    #[partial] fn drop(&mut self) { self.set.rx.clear_recv_waker(); }
+}
 
 impl<'a, T: Send + Drop + 'static> Future for JoinNextFuture<'a, T> {
     type Output = Option<Result<T, JoinError>>;
     #[partial]
     fn poll(&pin mut self, cx: &mut Context<'_>) -> Poll<Option<Result<T, JoinError>>> {
         if self.set.active == 0 { return Poll::Ready(None); }
-        let mut fut = self.set.rx.recv();
-        match UnboundedRecvFuture::poll(&pin mut fut, cx) {
-            Poll::Ready(Some(res)) => { if self.set.active > 0 { self.set.active -= 1; } Poll::Ready(Some(res)) }
+        match self.set.rx.poll_recv(cx) {
+            Poll::Ready(Some((id, res))) => {
+                if self.set.active > 0 { self.set.active -= 1; }
+                let mut i: usize = 0;
+                while i < self.set.aborts.len() { if self.set.aborts[i].0 == id { let _ = self.set.aborts.swap_remove(i); break; } i += 1; }
+                Poll::Ready(Some(res))
+            }
             Poll::Ready(None) => { self.set.active = 0; Poll::Ready(None) }
             Poll::Pending => Poll::Pending,
         }

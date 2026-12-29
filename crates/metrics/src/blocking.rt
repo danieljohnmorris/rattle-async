@@ -258,7 +258,8 @@ impl BlockingPool {
             g.queue.push_back(job);
             if g.idle_threads > 0 {
                 self.shared.notify.notify_one();
-            } else if g.active_threads < g.max_threads {
+            }
+            if g.queue.len() > g.idle_threads && g.active_threads < g.max_threads {
                 g.active_threads += 1;
                 spawn_new = true;
             }

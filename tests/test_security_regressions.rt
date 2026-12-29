@@ -1,0 +1,87 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Security & concurrency regressions: AsyncMutex cancel handoff, Barrier cancel quorum,
+//! JoinSet pending wakeup / abort accounting / generation isolation.
+
+use core::future::Future;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use core::task::{Context, Poll, Task, Waker};
+use rattle_async::{JoinSet, MultiThreadRuntime};
+use rattle_async_channels::{AsyncMutex, Barrier};
+use rattle_async::sync::oneshot;
+use std::sync::Arc;
+
+#[derive(Drop)]
+struct WakeCount { wakes: Arc<AtomicUsize> }
+impl Task for WakeCount {
+    fn wake_by_ref(&self) { self.wakes.fetch_add(1, Ordering::SeqCst); }
+    fn waker(&self) -> Waker { Waker::new(WakeCount { wakes: self.wakes.clone() }) }
+    fn id(&self) -> usize { 1 }
+}
+
+#[partial]
+#[unconfined]
+fn main() {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let waker = Waker::new(WakeCount { wakes: wakes.clone() });
+    let mut cx = Context::from_waker(&waker);
+
+    // 1. AsyncMutex cancelled waiter handoff
+    let m = AsyncMutex::new(42u32);
+    let g = m.try_lock().unwrap();
+    let mut a = m.lock();
+    let mut b = m.lock();
+    assert!(matches!(Future::poll(&pin mut a, &mut cx), Poll::Pending));
+    assert!(matches!(Future::poll(&pin mut a, &mut cx), Poll::Pending));
+    assert!(matches!(Future::poll(&pin mut b, &mut cx), Poll::Pending));
+    drop(g);
+    let before = wakes.load(Ordering::SeqCst);
+    drop(a);
+    assert!(wakes.load(Ordering::SeqCst) > before);
+    let gb = match Future::poll(&pin mut b, &mut cx) { Poll::Ready(x) => x, _ => panic!("mutex handoff lost") };
+    assert!(gb.get() == Some(&42u32));
+    drop(gb);
+
+    // 2. Barrier cancelled participant must not count toward quorum
+    let bar = Barrier::new(3);
+    let mut p1 = bar.wait();
+    let mut p2 = bar.wait();
+    let mut p3 = bar.wait();
+    assert!(matches!(Future::poll(&pin mut p1, &mut cx), Poll::Pending));
+    drop(p1);
+    assert!(matches!(Future::poll(&pin mut p2, &mut cx), Poll::Pending));
+    assert!(matches!(Future::poll(&pin mut p3, &mut cx), Poll::Pending));
+    let mut p4 = bar.wait();
+    let r4 = match Future::poll(&pin mut p4, &mut cx) { Poll::Ready(r) => r, _ => panic!("barrier quorum broken") };
+    assert!(r4.is_leader);
+    assert!(matches!(Future::poll(&pin mut p2, &mut cx), Poll::Ready(r) if !r.is_leader));
+    assert!(matches!(Future::poll(&pin mut p3, &mut cx), Poll::Ready(r) if !r.is_leader));
+
+    // 3. JoinSet: pending join_next wakes, abort decrements active, abort_all isolates generations
+    let rt = MultiThreadRuntime::new(2);
+    let h = rt.handle();
+    rt.block_on(async {
+        let mut js = JoinSet::<u32>::new();
+        let (tx, rx) = oneshot::<u32>();
+        let _ = js.spawn(&h, async move { rx.await.unwrap_or(0) });
+        let _ = h.spawn(async move { let _ = tx.send(99); });
+        assert!(matches!(js.join_next().await, Some(Ok(99))));
+        assert!(js.is_empty());
+
+        let (_tx2, rx2) = oneshot::<u32>();
+        let ah = js.spawn(&h, async move { rx2.await.unwrap_or(0) });
+        ah.abort();
+        assert!(matches!(js.join_next().await, Some(Err(_))));
+        assert!(js.is_empty());
+
+        let _ = js.spawn(&h, async { 11u32 });
+        js.abort_all();
+        assert!(js.is_empty());
+        let _ = js.spawn(&h, async { 22u32 });
+        assert!(matches!(js.join_next().await, Some(Ok(22))));
+        assert!(js.is_empty());
+    });
+    drop(rt);
+    println!("PASS: rattle-async security & concurrency regressions");
+}

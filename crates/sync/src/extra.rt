@@ -98,6 +98,37 @@ impl<T: Drop> UnboundedReceiver<T> {
         v
     }
 
+    #[partial]
+    pub fn poll_recv(&mut self, context: &mut Context<'_>) -> Poll<Option<T>> {
+        if !self.unconstrained {
+            let cur = if self.coop_rem > COOP_BUDGET_LIMIT { COOP_BUDGET_LIMIT } else { self.coop_rem };
+            let step = coop_consume(cur);
+            if step.must_yield == 1 {
+                self.coop_rem = COOP_BUDGET_LIMIT;
+                context.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            self.coop_rem = step.remaining;
+        }
+        let wc = context.waker().clone();
+        let mut g = self.shared.state.lock();
+        if let Some(v) = g.queue.pop_front() { g.unlock(); drop(wc); return Poll::Ready(Some(v)); }
+        if g.senders == 0 { g.unlock(); drop(wc); return Poll::Ready(None); }
+        self.coop_rem = COOP_BUDGET_LIMIT;
+        let old = g.recv_waker.replace(wc);
+        g.unlock();
+        drop(old);
+        Poll::Pending
+    }
+
+    #[partial]
+    pub fn clear_recv_waker(&mut self) {
+        let mut g = self.shared.state.lock();
+        let old = g.recv_waker.take();
+        g.unlock();
+        drop(old);
+    }
+
     pub fn recv(&mut self) -> UnboundedRecvFuture<'_, T>
         ensures { (result.receiver.old ≡ self.old) × (result.receiver.new ≡ self.new) }
     { UnboundedRecvFuture { receiver: self } }
@@ -105,34 +136,15 @@ impl<T: Drop> UnboundedReceiver<T> {
 
 pub struct UnboundedRecvFuture<'a, T: Drop> { receiver: &'a mut UnboundedReceiver<T> }
 
-impl<'a, T: Drop> Drop for UnboundedRecvFuture<'a, T> { fn drop(&mut self) {} }
+impl<'a, T: Drop> Drop for UnboundedRecvFuture<'a, T> {
+    #[partial]
+    fn drop(&mut self) { self.receiver.clear_recv_waker(); }
+}
 
 impl<'a, T: Drop> Future for UnboundedRecvFuture<'a, T> {
     type Output = Option<T>;
-
     #[partial]
-    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Option<T>> {
-        if !self.receiver.unconstrained {
-            let cur = if self.receiver.coop_rem > COOP_BUDGET_LIMIT { COOP_BUDGET_LIMIT } else { self.receiver.coop_rem };
-            let step = coop_consume(cur);
-            if step.must_yield == 1 {
-                self.receiver.coop_rem = COOP_BUDGET_LIMIT;
-                context.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            self.receiver.coop_rem = step.remaining;
-        }
-        let wc = context.waker().clone();
-        let mut g = self.receiver.shared.state.lock();
-        if let Some(v) = g.queue.pop_front() { g.unlock(); drop(wc); return Poll::Ready(Some(v)); }
-        if g.senders == 0 { g.unlock(); drop(wc); return Poll::Ready(None); }
-        self.receiver.coop_rem = COOP_BUDGET_LIMIT;
-        let old = g.recv_waker.replace(wc);
-        g.unlock();
-        drop(old);
-        Poll::Pending
-    }
-
+    fn poll(&pin mut self, context: &mut Context<'_>) -> Poll<Option<T>> { self.receiver.poll_recv(context) }
     fn finish(pin self) {}
 }
 

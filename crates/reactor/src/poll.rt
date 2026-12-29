@@ -113,8 +113,8 @@ impl PollReactor {
         let rc = linux::poll(&mut poll_buf, poll_fds.len() as u32, timeout_ms);
         if rc > 0 {
             if (read_revents(&poll_buf, 0) & POLLIN) != 0 {
-                let mut d = [0u8; 64]; let _ = linux::read(self.wake_r, &mut d);
                 let mut g = self.state.lock(); g.wake_pending = false; g.unlock();
+                let mut d = [0u8; 64]; let _ = linux::read(self.wake_r, &mut d);
             }
             let mut g = self.state.lock();
             let mut idx: usize = 1;

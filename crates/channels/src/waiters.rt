@@ -1,0 +1,48 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! FIFO waiter registrations with stable identities and explicit cancellation.
+
+use core::task::Waker;
+
+#[derive(Drop)]
+pub struct Waiters { entries: Vec<(u64, Waker)>, next: u64 }
+
+impl Waiters {
+    pub fn new() -> Waiters { Waiters { entries: Vec::new(), next: 1 } }
+
+    /// Register once or replace the waker of a pending future. Drop the returned old
+    /// waker after unlocking the owner; waker destruction may re-enter the runtime.
+    pub fn register(&mut self, id: &mut u64, waker: Waker) -> Option<Waker> {
+        let mut i: usize = 0;
+        while i < self.entries.len() {
+            if self.entries[i].0 == *id {
+                return Some(core::mem::replace(&mut self.entries[i].1, waker));
+            }
+            i += 1;
+        }
+        *id = self.next;
+        self.next = self.next.wrapping_add(1);
+        if self.next == 0 { self.next = 1; }
+        self.entries.push((*id, waker));
+        None
+    }
+
+    pub fn remove(&mut self, id: u64) -> Option<Waker> {
+        let mut i: usize = 0;
+        while i < self.entries.len() {
+            if self.entries[i].0 == id { return Some(self.entries.remove(i).1); }
+            i += 1;
+        }
+        None
+    }
+
+    pub fn pop_front(&mut self) -> Option<Waker> {
+        if self.entries.is_empty() { None } else { Some(self.entries.remove(0).1) }
+    }
+
+    /// Drain registrations without recycling their identities (old futures may still drop).
+    pub fn drain(&mut self) -> Waiters {
+        Waiters { entries: core::mem::replace(&mut self.entries, Vec::new()), next: self.next }
+    }
+}
