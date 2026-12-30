@@ -1,16 +1,16 @@
 # Copyright 2026 Daniel Morris
 # SPDX-License-Identifier: Apache-2.0
 
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
 package(default_visibility = ["//visibility:public"])
 
-# Pure-Rattle executors (`CurrentThreadRuntime`, `MultiThreadRuntime`, 1-word `TaskWaker`).
-# rattle_library(
-#     name = "rattle_async_executor",
-#     srcs = glob(["src/**/*.rt"]),
-#     crate_root = "src/lib.rt",
-#     deps = [
-#         "//crates/core:rattle_async_core",
-#         "//crates/sync:rattle_async_sync",
-#         "//crates/metrics:rattle_async_metrics",
-#     ],
-# )
+rattle_library(
+    name = "rattle_async_executor",
+    deps = [
+        "//crates/core:rattle_async_core",
+        "//crates/metrics:rattle_async_metrics",
+        "//crates/sync:rattle_async_sync",
+        "@rattle//library/std",
+    ],
+)
