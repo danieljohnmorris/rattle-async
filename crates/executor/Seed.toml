@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_executor"
-version = "0.8.6"
+version = "0.8.8"
 edition = "2026"
 kind = "lib"
 description = "Single-thread, local-set, and multi-thread work-stealing executors with one-word Task wakers and a bounded blocking pool."

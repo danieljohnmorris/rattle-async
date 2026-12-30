@@ -285,12 +285,20 @@ pub struct SimRuntime {
     handle: SimHandle,
 }
 
+/// Normalize a simulator PRNG seed (`0` maps to the non-zero default seed).
+#[total]
+pub fn normalize_sim_seed(seed: u64) -> u64
+    ensures exact { result ≡ cond (eqb seed 0) 5883894633586365239 seed }
+{
+    if seed == 0 { 0x51a7_cafe_babe_1337 } else { seed }
+}
+
 impl SimRuntime {
     pub fn new(seed: u64) -> SimRuntime {
         let ready = ReadyQueue::new();
         let inner = Rc::new(RefCell::new(SimInner {
             now_ms: 0,
-            rng: if seed == 0 { 0x51a7_cafe_babe_1337 } else { seed },
+            rng: normalize_sim_seed(seed),
             next_timer_token: 0,
             poll_steps: 0,
             slots: Vec::new(),

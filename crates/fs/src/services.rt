@@ -215,7 +215,7 @@ pub fn probe_linux_signalfd() -> bool {
     let mask = [2u8, 0, 0, 0, 0, 0, 0, 0];
     let fd = linux::signalfd4(u32::MAX, &mask, 8, SFD_NONBLOCK_CLOEXEC);
     if fd >= 0 && fd <= 0x7fff_ffff {
-        let _ = unsafe { linux::close(fd as u32) };
+        rattle_async_net::sys::close_fd(fd as u32);
         true
     } else {
         false

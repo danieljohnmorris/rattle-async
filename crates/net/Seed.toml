@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_net"
-version = "0.8.6"
+version = "0.8.8"
 edition = "2026"
 kind = "lib"
 description = "Cross-platform async TCP, UDP, and monotonic timers for arm64-macos, aarch64-linux, and x86_64-linux."
@@ -14,3 +14,6 @@ rattle = "0.1.0"
 [dependencies]
 rattle_async_core = "^0.8.0"
 rattle_async_reactor = "^0.8.0"
+
+[policy]
+level = "proved"

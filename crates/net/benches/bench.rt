@@ -1,34 +1,24 @@
 // Copyright 2026 Daniel Morris
 // SPDX-License-Identifier: Apache-2.0
-use rattle_async_net::{Deadline, Interval, MissedTickBehavior, sleep_until};
-use rattle_async_reactor::Reactor;
+use rattle_async_net::{Deadline, OwnedMemIo, SocketAddrV4};
 use std::time::Instant;
 
 #[partial]
 #[unconfined]
 fn main() {
-    let reactor = match Reactor::new() {
-        Ok(r) => r,
-        Err(_) => panic!("reactor init failed"),
-    };
-    let handle = reactor.handle();
-    let mut iv = Interval::new(handle.clone(), 50);
     let tn: u64 = 50_000;
     let mut acc: u64 = 0;
     let t1 = Instant::now();
     let mut j: u64 = 0;
     while j < tn {
-        iv.set_missed_tick_behavior(if (j & 1) == 0 {
-            MissedTickBehavior::Skip
-        } else {
-            MissedTickBehavior::Delay
-        });
-        assert_eq!(iv.period_ms(), 50);
-        let _s = sleep_until(handle.clone(), Deadline { at_ms: j });
-        acc = acc.wrapping_add(iv.period_ms());
+        let a = SocketAddrV4 { ip: [127, 0, 0, 1], port: ((j % 60000) + 1024) as u16 };
+        let d = Deadline::after_ms(10_000);
+        let io = OwnedMemIo::new(b"ping");
+        assert!(!d.is_expired());
+        acc = acc.wrapping_add(a.port as u64 ^ d.remaining_ms() ^ io.written.len() as u64);
         j += 1;
     }
-    let ns2 = (t1.elapsed().as_nanos() as u64) / tn;
-    println!("BENCH net_timer_config {}", if ns2 == 0 { 1 } else { ns2 });
+    let ns = (t1.elapsed().as_nanos() as u64) / tn;
+    println!("BENCH net_deadline_and_addr {}", if ns == 0 { 1 } else { ns });
     if acc == 0xdead_beef_cafe_babe { println!("{}", acc); }
 }

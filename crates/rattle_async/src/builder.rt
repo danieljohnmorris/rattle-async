@@ -27,69 +27,89 @@ pub struct RuntimeBuilder {
 }
 
 impl RuntimeBuilder {
+    #[total]
     pub fn new_current_thread() -> RuntimeBuilder {
         RuntimeBuilder { flavor: RuntimeFlavor::CurrentThread, config: RuntimeConfig::defaults(1) }
     }
 
+    #[total]
     pub fn new_local() -> RuntimeBuilder {
         RuntimeBuilder { flavor: RuntimeFlavor::Local, config: RuntimeConfig::defaults(1) }
     }
 
+    #[total]
     pub fn new_multi_thread() -> RuntimeBuilder {
         RuntimeBuilder { flavor: RuntimeFlavor::MultiThread, config: RuntimeConfig::defaults(4) }
     }
 
+    #[total]
     pub fn new_thread_per_core(cores: usize) -> RuntimeBuilder {
         RuntimeBuilder { flavor: RuntimeFlavor::ThreadPerCore, config: RuntimeConfig::defaults(cores) }
     }
 
+    #[total]
     pub fn new_io_uring(workers: usize) -> RuntimeBuilder {
         RuntimeBuilder { flavor: RuntimeFlavor::IoUring, config: RuntimeConfig::defaults(workers) }
     }
 
+    #[total]
     pub fn new_sim_cluster(seed: u64) -> RuntimeBuilder {
         let mut cfg = RuntimeConfig::defaults(1);
         cfg.seed = seed;
         RuntimeBuilder { flavor: RuntimeFlavor::SimCluster, config: cfg }
     }
 
-    pub fn worker_threads(mut self, n: usize) -> RuntimeBuilder {
-        self.config.worker_threads = if n == 0 { 1 } else if n > 256 { 256 } else { n };
-        self
-    }
-
-    pub fn max_blocking_threads(mut self, n: usize) -> RuntimeBuilder {
-        self.config.max_blocking_threads = if n == 0 { 1 } else if n > 512 { 512 } else { n };
-        self
-    }
-
-    pub fn event_interval(mut self, n: u32) -> RuntimeBuilder {
-        self.config.event_interval = if n == 0 { 1 } else { n };
-        self
-    }
-
-    pub fn global_queue_interval(mut self, n: u32) -> RuntimeBuilder {
-        self.config.global_queue_interval = if n == 0 { 1 } else { n };
-        self
-    }
-
+    #[total]
     pub fn lifo_slot(mut self, enabled: bool) -> RuntimeBuilder {
         self.config.lifo_slot = enabled;
         self
     }
 
+    #[total]
     pub fn enable_metrics(mut self, enabled: bool) -> RuntimeBuilder {
         self.config.enable_metrics = enabled;
         self
     }
 
+    #[total]
     pub fn seed(mut self, seed: u64) -> RuntimeBuilder {
         self.config.seed = seed;
         self
     }
 
-    pub fn flavor(&self) -> RuntimeFlavor { self.flavor }
-    pub fn config(&self) -> RuntimeConfig { self.config }
+    #[total]
+    pub fn worker_threads(mut self, n: usize) -> RuntimeBuilder {
+        self.config.worker_threads = if n == 0 { 1 } else if n > 256 { 256 } else { n };
+        self
+    }
+
+    #[total]
+    pub fn max_blocking_threads(mut self, n: usize) -> RuntimeBuilder {
+        self.config.max_blocking_threads = if n == 0 { 1 } else if n > 512 { 512 } else { n };
+        self
+    }
+
+    #[total]
+    pub fn event_interval(mut self, n: u32) -> RuntimeBuilder {
+        self.config.event_interval = if n == 0 { 1 } else { n };
+        self
+    }
+
+    #[total]
+    pub fn global_queue_interval(mut self, n: u32) -> RuntimeBuilder {
+        self.config.global_queue_interval = if n == 0 { 1 } else { n };
+        self
+    }
+
+    #[total]
+    pub fn flavor(&self) -> RuntimeFlavor
+        ensures exact { result ≡ self.now.flavor }
+    { self.flavor }
+
+    #[total]
+    pub fn config(&self) -> RuntimeConfig
+        ensures exact { result ≡ self.now.config }
+    { self.config }
 
     /// Build a configured `MultiThread` (or `IoUring`-ready) `Runtime` with inline reactor parking.
     #[partial] #[unconfined]

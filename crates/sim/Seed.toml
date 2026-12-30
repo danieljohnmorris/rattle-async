@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_sim"
-version = "0.8.6"
+version = "0.8.8"
 edition = "2026"
 kind = "lib"
 description = "Deterministic virtual-clock async simulator (SimRuntime) with seeded scheduling and instant timer advancement."
@@ -15,3 +15,6 @@ rattle = "0.1.0"
 rattle_async_core = "^0.8.0"
 rattle_async_sync = "^0.8.0"
 rattle_async_executor = "^0.8.0"
+
+[policy]
+level = "proved"
