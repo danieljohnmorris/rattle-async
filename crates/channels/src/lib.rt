@@ -66,14 +66,17 @@ impl<T: Clone + Drop> BroadcastSender<T> {
     pub fn send(&self, value: T) -> usize {
         let mut g = self.shared.state.lock();
         let cap = g.cap;
-        let idx = if cap > 0 { (g.tail % (cap as u64)) as usize } else { 0 };
+        let idx = if cap > 0 {
+            let r = g.tail % (cap as u64);
+            if r < (cap as u64) { r as usize } else { 0 }
+        } else { 0 };
         let old = if idx < g.slots.len() { g.slots[idx].replace(value) } else { None };
         g.tail = g.tail.wrapping_add(1);
         let mut ws = g.waiters.drain();
         let mut woken: usize = 0;
         g.unlock();
         drop(old);
-        while let Some(w) = ws.pop_front() { woken += 1; w.wake(); }
+        while let Some(w) = ws.pop_front() { woken = woken.saturating_add(1); w.wake(); }
         woken
     }
 
@@ -114,7 +117,10 @@ impl<T: Clone + Drop> BroadcastReceiver<T> {
             g.unlock();
             return Some(Err(BroadcastRecvError::Lagged(dec.lagged)));
         }
-        let idx = if g.cap > 0 { (self.cursor % (g.cap as u64)) as usize } else { 0 };
+        let idx = if g.cap > 0 {
+            let r = self.cursor % (g.cap as u64);
+            if r < (g.cap as u64) { r as usize } else { 0 }
+        } else { 0 };
         let val = if idx < g.slots.len() { g.slots[idx].clone() } else { None };
         self.cursor = dec.next_cursor;
         g.unlock();

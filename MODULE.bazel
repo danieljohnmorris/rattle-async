@@ -3,10 +3,10 @@
 
 module(
     name = "rattle_async",
-    version = "0.8.9",
+    version = "0.8.10",
 )
 
-bazel_dep(name = "rattle", version = "0.0.0")
+bazel_dep(name = "rattle")
 
 # Point to your local checkout of anthropics/rattle (or xymoxy/rattle) `rattle/` directory.
 local_path_override(

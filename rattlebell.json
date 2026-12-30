@@ -1,6 +1,6 @@
 {
   "name": "rattle_async",
-  "version": "0.8.9",
+  "version": "0.8.10",
   "description": "Asynchronous networking runtime for Rattle with native OS reactors, deterministic simulation, and AnTT-verified concurrency kernels.",
   "license": "Apache-2.0",
   "repository": "https://github.com/danieljohnmorris/rattle-async",

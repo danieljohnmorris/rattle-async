@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_channels"
-version = "0.8.9"
+version = "0.8.10"
 edition = "2026"
 kind = "lib"
 description = "Async broadcast, watch, AsyncMutex, AsyncRwLock, and Barrier primitives for Rattle."

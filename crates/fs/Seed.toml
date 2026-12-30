@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_fs"
-version = "0.8.9"
+version = "0.8.10"
 edition = "2026"
 kind = "lib"
 description = "IPv6 TCP, Unix domain sockets, async filesystem helpers, and signal utilities for rattle-async."

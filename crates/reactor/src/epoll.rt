@@ -25,7 +25,6 @@ const EPOLLHUP: u32 = 0x0010;
 const EPOLLRDHUP: u32 = 0x2000;
 const EPOLLET: u32 = 0x8000_0000;
 const WAKE_TOKEN: u32 = 0x7fff_fffe;
-const PROBE_TOKEN: u32 = 0x5a5a_a5a5;
 const MAX_EVENTS: u32 = 48;
 const DIRECT_FD_LIMIT: usize = 65536;
 
@@ -64,10 +63,10 @@ pub struct EpollReactor {
     state: Mutex<EpollState>,
 }
 
-fn encode_ev(events: u32, token: u32) -> [u8; 16] {
+fn encode_ev(events: u32, token: u32) -> [u8; 12] {
     let e = events.to_le_bytes();
     let t = token.to_le_bytes();
-    [e[0], e[1], e[2], e[3], t[0], t[1], t[2], t[3], t[0], t[1], t[2], t[3], 0, 0, 0, 0]
+    [e[0], e[1], e[2], e[3], t[0], t[1], t[2], t[3], 0, 0, 0, 0]
 }
 
 fn new_entry(fd: u32, interest: Interest, waker: Waker) -> EpollEntry {
@@ -119,26 +118,16 @@ impl EpollReactor {
             return Err(io::Error::from(io::ErrorKind::Other));
         }
         let wake_efd = efd as u32;
-        let probe_ev = encode_ev(EPOLLIN | EPOLLET, PROBE_TOKEN);
-        if linux::epoll_ctl_add(epfd, EPOLL_CTL_ADD, wake_efd, Some(&probe_ev)) < 0 {
+        let wake_ev = encode_ev(EPOLLIN | EPOLLET, WAKE_TOKEN);
+        if linux::epoll_ctl_add(epfd, EPOLL_CTL_ADD, wake_efd, Some(&wake_ev)) < 0 {
             let _ = unsafe { linux::close(wake_efd) };
             let _ = unsafe { linux::close(epfd) };
             return Err(io::Error::from(io::ErrorKind::Other));
         }
-        let mut pbuf = [0u8; 16];
-        let mut stride: usize = 12;
-        let mut d_off: usize = 4;
-        if linux::epoll_wait(epfd, &mut pbuf, 1, 0) > 0 {
-            let at4 = u32::from_le_bytes([pbuf[4], pbuf[5], pbuf[6], pbuf[7]]);
-            let at8 = u32::from_le_bytes([pbuf[8], pbuf[9], pbuf[10], pbuf[11]]);
-            if at4 != PROBE_TOKEN && at8 == PROBE_TOKEN { stride = 16; d_off = 8; }
-        }
         let mut drain = [0u8; 8];
         let _ = linux::read(wake_efd, &mut drain);
-        let wake_ev = encode_ev(EPOLLIN | EPOLLET, WAKE_TOKEN);
-        let _ = linux::epoll_ctl_mod(epfd, EPOLL_CTL_MOD, wake_efd, Some(&wake_ev));
         Ok(EpollReactor {
-            epfd, wake: WakeKind::EventFd(wake_efd), event_stride: stride, data_offset: d_off,
+            epfd, wake: WakeKind::EventFd(wake_efd), event_stride: 12, data_offset: 4,
             state: Mutex::new(EpollState { slots: Vec::new(), overflow: Vec::new(), timers: TimerQueue::new() }),
         })
     }
@@ -207,7 +196,7 @@ impl EpollReactor {
                         found = true;
                         break;
                     }
-                    i += 1;
+                    i = i.saturating_add(1);
                 }
                 if !found { g.overflow.push(new_entry(fd, interest, waker)); need_add = true; }
             }
@@ -236,7 +225,7 @@ impl EpollReactor {
             let mut i: usize = 0;
             while i < g.overflow.len() {
                 if g.overflow[i].fd == fd { rem = Some(g.overflow.swap_remove(i)); break; }
-                i += 1;
+                i = i.saturating_add(1);
             }
         }
         g.unlock();
@@ -267,23 +256,19 @@ impl EpollReactor {
         let timeout_ms: u32;
         { let mut g = self.state.lock(); timeout_ms = g.timers.collect_due(now, max_wait_ms, &mut wakers); g.unlock(); }
         if !wakers.is_empty() { for w in wakers { w.wake(); } return; }
-        let stride = if self.event_stride == 16 { 16usize } else { 12usize };
-        let d_off = if self.data_offset == 8 { 8usize } else { 4usize };
-        let mut buf = [0u8; 768];
-        let cap_events = (buf.len() / stride) as u32;
-        let req_events = if MAX_EVENTS < cap_events { MAX_EVENTS } else { cap_events };
-        let n = linux::epoll_wait(self.epfd, &mut buf, req_events, timeout_ms);
+        let mut buf = [0u8; 576];
+        let n = linux::epoll_wait(self.epfd, &mut buf, MAX_EVENTS, timeout_ms);
         if n > 0 {
-            let max_c = req_events as usize;
+            let max_c = MAX_EVENTS as usize;
             let count = if (n as usize) > max_c { max_c } else { n as usize };
             let mut drain_wake = false;
             let mut g = self.state.lock();
             let mut k: usize = 0;
             while k < count {
-                let b = k * stride;
-                if b + d_off + 3 >= buf.len() { break; }
+                let b = k * 12;
+                if b + 7 >= buf.len() { break; }
                 let ev = u32::from_le_bytes([buf[b], buf[b + 1], buf[b + 2], buf[b + 3]]);
-                let tok = u32::from_le_bytes([buf[b + d_off], buf[b + d_off + 1], buf[b + d_off + 2], buf[b + d_off + 3]]);
+                let tok = u32::from_le_bytes([buf[b + 4], buf[b + 5], buf[b + 6], buf[b + 7]]);
                 if tok == WAKE_TOKEN {
                     drain_wake = true;
                 } else {
@@ -294,11 +279,11 @@ impl EpollReactor {
                         let mut e: usize = 0;
                         while e < g.overflow.len() {
                             if g.overflow[e].fd == tok { dispatch_entry(&mut g.overflow[e], ev, &mut wakers); break; }
-                            e += 1;
+                            e = e.saturating_add(1);
                         }
                     }
                 }
-                k += 1;
+                k = k.saturating_add(1);
             }
             g.unlock();
             if drain_wake {

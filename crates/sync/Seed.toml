@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_sync"
-version = "0.8.9"
+version = "0.8.10"
 edition = "2026"
 kind = "lib"
 description = "Async synchronization primitives (oneshot, bounded and unbounded mpsc, Notify, Semaphore, CancellationToken, TaskTracker) for Rattle."
