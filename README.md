@@ -12,7 +12,10 @@ An asynchronous networking runtime for [Rattle](https://github.com/anthropics/ra
 - **Deterministic**: includes `SimRuntime` and `SimCluster` to replay multi-host TCP topologies, packet drops, partitions, and crashes from a single seed.
 
 [![CI](https://github.com/danieljohnmorris/rattle-async/actions/workflows/ci.yml/badge.svg)](https://github.com/danieljohnmorris/rattle-async/actions/workflows/ci.yml)
-[![maraca.dev](https://img.shields.io/badge/maraca.dev-0.8.0-1d4ed8)](https://maraca.dev)
+[![rattle_async_core proof](https://maraca.dev/badge/rattle_async_core.svg)](https://maraca.dev/#/seeds/rattle_async_core)
+[![rattle_async_core score](https://maraca.dev/badge/rattle_async_core.svg?metric=score)](https://maraca.dev/#/seeds/rattle_async_core)
+[![rattle_async proof](https://maraca.dev/badge/rattle_async.svg)](https://maraca.dev/#/seeds/rattle_async)
+[![rattle_async score](https://maraca.dev/badge/rattle_async.svg?metric=score)](https://maraca.dev/#/seeds/rattle_async)
 [![Docs](https://img.shields.io/badge/docs-rattle--async-1d4ed8)](https://danieljohnmorris.github.io/rattle-async/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-555)](LICENSE)
 

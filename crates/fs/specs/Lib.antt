@@ -1,0 +1,22 @@
+-- Copyright 2026 Daniel Morris
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use Bool, List, [], ◌∷◌, Option, Some, None, true, false, length, ◌≡◌, ◌≤◌, ◌<◌, ◌+◌, ◌*◌, cond, eqb
+pub from native.List use get_elem?
+
+abbrev pub ipv6_loopback : List ℕ
+ipv6_loopback = 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ []
+
+abbrev pub opt_u8 : Option ℕ → ℕ
+opt_u8 None = 0
+opt_u8 (Some x) = x
+
+abbrev pub byte_at : List ℕ → ℕ → ℕ
+byte_at b o = opt_u8 (get_elem? b o)
+
+abbrev pub be16_at : List ℕ → ℕ → ℕ
+be16_at b o = byte_at b o * 256 + byte_at b (o + 1)
+
+abbrev pub sa_in6_family_ok : List ℕ → Bool → Bool
+sa_in6_family_ok sa is_linux =
+    cond is_linux (eqb (byte_at sa 0) 10) (cond (eqb (byte_at sa 0) 28) (eqb (byte_at sa 1) 30) false)

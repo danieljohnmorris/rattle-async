@@ -14,8 +14,11 @@ use std::os::linux;
 // 1. Pure-Rattle Async DNS (IPv4 literals, localhost, RFC-1035 UDP query/parse)
 // ============================================================================
 
-pub fn parse_ipv4_str(s: &str) -> Option<[u8; 4]> {
+pub fn parse_ipv4_str(s: &str) -> Option<[u8; 4]>
+    ensures { (length s.now < 7 → result ≡ None) × (15 < length s.now → result ≡ None) × elim result [ Some ip ↦ (length ip ≡ 4) × (7 ≤ length s.now) × (length s.now ≤ 15) | None ↦ ⊤ ] }
+{
     let b = s.as_bytes();
+    if b.len() < 7 || b.len() > 15 { return None; }
     let mut octets = [0u8; 4];
     let mut part: usize = 0;
     let mut val: u32 = 0;
@@ -44,10 +47,10 @@ pub fn parse_ipv4_str(s: &str) -> Option<[u8; 4]> {
 }
 
 /// Encode an RFC-1035 DNS A-record query packet (RD=1, QDCOUNT=1).
-pub fn encode_dns_query_a(id: u16, host: &str) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::with_capacity(64);
-    let idb = id.to_be_bytes();
-    out.extend_from_slice(&[idb[0], idb[1], 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+pub fn encode_dns_query_a(id: u16, host: &str) -> Vec<u8>
+    ensures { (17 ≤ length result) × (specs.be16_at result 0 ≡ id) × (specs.byte_at result 2 ≡ 1) }
+{
+    let mut body: Vec<u8> = Vec::with_capacity(64);
     let bytes = host.as_bytes();
     let mut start: usize = 0;
     let mut i: usize = 0;
@@ -56,8 +59,8 @@ pub fn encode_dns_query_a(id: u16, host: &str) -> Vec<u8> {
             if i >= start {
                 let len = i - start;
                 if len > 0 && len < 64 {
-                    out.push(len as u8);
-                    out.extend_from_slice(&bytes[start..i]);
+                    body.push(len as u8);
+                    body.extend_from_slice(&bytes[start..i]);
                 }
             }
             start = i + 1;
@@ -67,10 +70,13 @@ pub fn encode_dns_query_a(id: u16, host: &str) -> Vec<u8> {
     if bytes.len() > start {
         let len = bytes.len() - start;
         if len < 64 {
-            out.push(len as u8);
-            out.extend_from_slice(&bytes[start..bytes.len()]);
+            body.push(len as u8);
+            body.extend_from_slice(&bytes[start..bytes.len()]);
         }
     }
+    let mut out: Vec<u8> = Vec::with_capacity(body.len().saturating_add(17));
+    out.extend_from_slice(&[(id / 256) as u8, (id % 256) as u8, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(body.as_slice());
     out.extend_from_slice(&[0u8, 0x00, 0x01, 0x00, 0x01]); // QTYPE=A, QCLASS=IN
     out
 }
@@ -91,7 +97,9 @@ fn skip_dns_name(pkt: &[u8], mut off: usize) -> Option<usize> {
 }
 
 /// Parse the first IPv4 `A` answer record from an RFC-1035 DNS response packet.
-pub fn parse_dns_response_a(pkt: &[u8], expected_id: u16) -> Option<[u8; 4]> {
+pub fn parse_dns_response_a(pkt: &[u8], expected_id: u16) -> Option<[u8; 4]>
+    ensures { (length pkt.now < 12 → result ≡ None) × elim result [ Some ip ↦ (length ip ≡ 4) × (12 ≤ length pkt.now) × (specs.be16_at pkt.now 0 ≡ expected_id) | None ↦ ⊤ ] }
+{
     if pkt.len() < 12 { return None; }
     let id = u16::from_be_bytes([pkt[0], pkt[1]]);
     if id != expected_id { return None; }

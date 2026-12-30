@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async"
-version = "0.8.5"
+version = "0.8.6"
 edition = "2026"
 kind = "lib"
 description = "Asynchronous networking runtime for Rattle with multi-thread, single-thread, thread-per-core, and deterministic simulation modes."

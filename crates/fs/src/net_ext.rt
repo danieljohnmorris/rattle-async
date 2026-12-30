@@ -27,8 +27,12 @@ const EINTR: isize = -4;
 pub struct SocketAddrV6 { pub ip: [u8; 16], pub port: u16 }
 
 impl SocketAddrV6 {
-    pub fn new(ip: [u8; 16], port: u16) -> SocketAddrV6 { SocketAddrV6 { ip, port } }
-    pub fn localhost(port: u16) -> SocketAddrV6 {
+    pub fn new(ip: [u8; 16], port: u16) -> SocketAddrV6
+        ensures { (result.ip ≡ ip) × (result.port ≡ port) }
+    { SocketAddrV6 { ip, port } }
+    pub fn localhost(port: u16) -> SocketAddrV6
+        ensures { (result.ip ≡ specs.ipv6_loopback) × (result.port ≡ port) }
+    {
         SocketAddrV6 { ip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], port }
     }
 }
@@ -36,17 +40,21 @@ impl SocketAddrV6 {
 #[derive(Clone, Copy, Drop, PartialEq, Eq)]
 pub enum SocketAddr { V4(SocketAddrV4), V6(SocketAddrV6) }
 
-pub fn encode_sockaddr_in6(addr: SocketAddrV6, is_linux: bool) -> [u8; 28] {
+pub fn encode_sockaddr_in6(addr: SocketAddrV6, is_linux: bool) -> [u8; 28]
+    ensures { (length result ≡ 28) × (specs.sa_in6_family_ok result is_linux ≡ true) × (specs.be16_at result 2 ≡ addr.port) }
+{
     let p = addr.port.to_be_bytes();
     let mut sa = [0u8; 28];
-    if is_linux { sa[0] = 10; sa[1] = 0; } else { sa[0] = 28; sa[1] = 30; }
-    sa[2] = p[0]; sa[3] = p[1];
     let mut i: usize = 0;
     while i < 16 { sa[8 + i] = addr.ip[i]; i += 1; }
+    if is_linux { sa[0] = 10; sa[1] = 0; } else { sa[0] = 28; sa[1] = 30; }
+    sa[2] = p[0]; sa[3] = p[1];
     sa
 }
 
-pub fn decode_sockaddr_in6(buf: &[u8]) -> SocketAddrV6 {
+pub fn decode_sockaddr_in6(buf: &[u8]) -> SocketAddrV6
+    ensures { (length buf.now < 24 → result.port ≡ 0) × (24 ≤ length buf.now → result.port ≡ specs.be16_at buf.now 2) }
+{
     if buf.len() < 24 { return SocketAddrV6::localhost(0); }
     let port = u16::from_be_bytes([buf[2], buf[3]]);
     let mut ip = [0u8; 16];
@@ -55,7 +63,9 @@ pub fn decode_sockaddr_in6(buf: &[u8]) -> SocketAddrV6 {
     SocketAddrV6 { ip, port }
 }
 
-pub fn encode_sockaddr_un(path: &[u8], is_linux: bool) -> ([u8; 110], u32) {
+pub fn encode_sockaddr_un(path: &[u8], is_linux: bool) -> ([u8; 110], u32)
+    ensures { (length result.0 ≡ 110) × (3 ≤ result.1) × (result.1 ≤ 103) }
+{
     let mut sa = [0u8; 110];
     let max_len = if path.len() > 100 { 100 } else { path.len() };
     let total = 2 + max_len + 1;
