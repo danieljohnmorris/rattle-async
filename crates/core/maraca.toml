@@ -1,7 +1,7 @@
 # maraca.dev seed manifest for standalone `rattle_async_core` (zero-OS-dep shared ecosystem core)
 [seed]
 name = "rattle_async_core"
-version = "0.8.8"
+version = "0.8.9"
 edition = "2026"
 kind = "lib"
 license = "Apache-2.0"

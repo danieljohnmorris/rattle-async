@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_sim"
-version = "0.8.8"
+version = "0.8.9"
 edition = "2026"
 kind = "lib"
 description = "Deterministic virtual-clock async simulator (SimRuntime) with seeded scheduling and instant timer advancement."

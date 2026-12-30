@@ -1,6 +1,6 @@
 [package]
 name = "rattle_async"
-version = "0.8.8"
+version = "0.8.9"
 edition = "2026"
 license = "Apache-2.0"
 repository = "https://github.com/danieljohnmorris/rattle-async"
