@@ -190,6 +190,27 @@
   },
   {
     "kind": "api",
+    "title": "rattle_async::RuntimeBuilder::lifo_slot",
+    "meta": "fn in crates/rattle_async/src/builder.rt",
+    "href": "api.html#rattle-async-runtimebuilder-lifo-slot",
+    "text": "pub fn lifo_slot(mut self, enabled: bool) -> RuntimeBuilder "
+  },
+  {
+    "kind": "api",
+    "title": "rattle_async::RuntimeBuilder::enable_metrics",
+    "meta": "fn in crates/rattle_async/src/builder.rt",
+    "href": "api.html#rattle-async-runtimebuilder-enable-metrics",
+    "text": "pub fn enable_metrics(mut self, enabled: bool) -> RuntimeBuilder "
+  },
+  {
+    "kind": "api",
+    "title": "rattle_async::RuntimeBuilder::seed",
+    "meta": "fn in crates/rattle_async/src/builder.rt",
+    "href": "api.html#rattle-async-runtimebuilder-seed",
+    "text": "pub fn seed(mut self, seed: u64) -> RuntimeBuilder "
+  },
+  {
+    "kind": "api",
     "title": "rattle_async::RuntimeBuilder::worker_threads",
     "meta": "fn in crates/rattle_async/src/builder.rt",
     "href": "api.html#rattle-async-runtimebuilder-worker-threads",
@@ -218,38 +239,17 @@
   },
   {
     "kind": "api",
-    "title": "rattle_async::RuntimeBuilder::lifo_slot",
-    "meta": "fn in crates/rattle_async/src/builder.rt",
-    "href": "api.html#rattle-async-runtimebuilder-lifo-slot",
-    "text": "pub fn lifo_slot(mut self, enabled: bool) -> RuntimeBuilder "
-  },
-  {
-    "kind": "api",
-    "title": "rattle_async::RuntimeBuilder::enable_metrics",
-    "meta": "fn in crates/rattle_async/src/builder.rt",
-    "href": "api.html#rattle-async-runtimebuilder-enable-metrics",
-    "text": "pub fn enable_metrics(mut self, enabled: bool) -> RuntimeBuilder "
-  },
-  {
-    "kind": "api",
-    "title": "rattle_async::RuntimeBuilder::seed",
-    "meta": "fn in crates/rattle_async/src/builder.rt",
-    "href": "api.html#rattle-async-runtimebuilder-seed",
-    "text": "pub fn seed(mut self, seed: u64) -> RuntimeBuilder "
-  },
-  {
-    "kind": "api",
     "title": "rattle_async::RuntimeBuilder::flavor",
     "meta": "fn in crates/rattle_async/src/builder.rt",
     "href": "api.html#rattle-async-runtimebuilder-flavor",
-    "text": "pub fn flavor(&self) -> RuntimeFlavor "
+    "text": "pub fn flavor(&self) -> RuntimeFlavor ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async::RuntimeBuilder::config",
     "meta": "fn in crates/rattle_async/src/builder.rt",
     "href": "api.html#rattle-async-runtimebuilder-config",
-    "text": "pub fn config(&self) -> RuntimeConfig "
+    "text": "pub fn config(&self) -> RuntimeConfig ensures exact "
   },
   {
     "kind": "api",
@@ -3662,6 +3662,13 @@
   },
   {
     "kind": "api",
+    "title": "rattle_async_sim::normalize_sim_seed",
+    "meta": "fn in crates/sim/src/lib.rt",
+    "href": "api.html#rattle-async-sim-normalize-sim-seed",
+    "text": "pub fn normalize_sim_seed(seed: u64) -> u64 ensures exact Normalize a simulator PRNG seed (`0` maps to the non-zero default seed)."
+  },
+  {
+    "kind": "api",
     "title": "rattle_async_sim::SimRuntime::new",
     "meta": "fn in crates/sim/src/lib.rt",
     "href": "api.html#rattle-async-sim-simruntime-new",
@@ -3701,6 +3708,20 @@
     "meta": "struct in crates/sim_net/src/lib.rt",
     "href": "api.html#rattle-async-sim-net-simnetstats",
     "text": "pub struct SimNetStats Deterministic network telemetry & bit-for-bit replay fingerprint."
+  },
+  {
+    "kind": "api",
+    "title": "rattle_async_sim_net::SimNetStats::empty",
+    "meta": "fn in crates/sim_net/src/lib.rt",
+    "href": "api.html#rattle-async-sim-net-simnetstats-empty",
+    "text": "pub fn empty() -> SimNetStats ensures exact "
+  },
+  {
+    "kind": "api",
+    "title": "rattle_async_sim_net::normalize_cluster_seed",
+    "meta": "fn in crates/sim_net/src/lib.rt",
+    "href": "api.html#rattle-async-sim-net-normalize-cluster-seed",
+    "text": "pub fn normalize_cluster_seed(seed: u64) -> u64 ensures exact Normalize a cluster PRNG seed (`0` maps to the non-zero default seed)."
   },
   {
     "kind": "api",
@@ -5408,14 +5429,14 @@
     "title": "rattle_async_fs::SocketAddrV6::new",
     "meta": "fn in crates/fs/src/net_ext.rt",
     "href": "api.html#rattle-async-fs-socketaddrv6-new",
-    "text": "pub fn new(ip: [u8; 16], port: u16) -> SocketAddrV6 "
+    "text": "pub fn new(ip: [u8; 16], port: u16) -> SocketAddrV6 ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_fs::SocketAddrV6::localhost",
     "meta": "fn in crates/fs/src/net_ext.rt",
     "href": "api.html#rattle-async-fs-socketaddrv6-localhost",
-    "text": "pub fn localhost(port: u16) -> SocketAddrV6 "
+    "text": "pub fn localhost(port: u16) -> SocketAddrV6 ensures "
   },
   {
     "kind": "api",
@@ -5429,21 +5450,21 @@
     "title": "rattle_async_fs::encode_sockaddr_in6",
     "meta": "fn in crates/fs/src/net_ext.rt",
     "href": "api.html#rattle-async-fs-encode-sockaddr-in6",
-    "text": "pub fn encode_sockaddr_in6(addr: SocketAddrV6, is_linux: bool) -> [u8; 28] "
+    "text": "pub fn encode_sockaddr_in6(addr: SocketAddrV6, is_linux: bool) -> [u8; 28] ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_fs::decode_sockaddr_in6",
     "meta": "fn in crates/fs/src/net_ext.rt",
     "href": "api.html#rattle-async-fs-decode-sockaddr-in6",
-    "text": "pub fn decode_sockaddr_in6(buf: &[u8]) -> SocketAddrV6 "
+    "text": "pub fn decode_sockaddr_in6(buf: &[u8]) -> SocketAddrV6 ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_fs::encode_sockaddr_un",
     "meta": "fn in crates/fs/src/net_ext.rt",
     "href": "api.html#rattle-async-fs-encode-sockaddr-un",
-    "text": "pub fn encode_sockaddr_un(path: &[u8], is_linux: bool) -> ([u8; 110], u32) "
+    "text": "pub fn encode_sockaddr_un(path: &[u8], is_linux: bool) -> ([u8; 110], u32) ensures "
   },
   {
     "kind": "api",
@@ -5555,21 +5576,21 @@
     "title": "rattle_async_fs::parse_ipv4_str",
     "meta": "fn in crates/fs/src/services.rt",
     "href": "api.html#rattle-async-fs-parse-ipv4-str",
-    "text": "pub fn parse_ipv4_str(s: &str) -> Option<[u8; 4]> "
+    "text": "pub fn parse_ipv4_str(s: &str) -> Option<[u8; 4]> ensures "
   },
   {
     "kind": "api",
     "title": "rattle_async_fs::encode_dns_query_a",
     "meta": "fn in crates/fs/src/services.rt",
     "href": "api.html#rattle-async-fs-encode-dns-query-a",
-    "text": "pub fn encode_dns_query_a(id: u16, host: &str) -> Vec<u8> Encode an RFC-1035 DNS A-record query packet (RD=1, QDCOUNT=1)."
+    "text": "pub fn encode_dns_query_a(id: u16, host: &str) -> Vec<u8> ensures Encode an RFC-1035 DNS A-record query packet (RD=1, QDCOUNT=1)."
   },
   {
     "kind": "api",
     "title": "rattle_async_fs::parse_dns_response_a",
     "meta": "fn in crates/fs/src/services.rt",
     "href": "api.html#rattle-async-fs-parse-dns-response-a",
-    "text": "pub fn parse_dns_response_a(pkt: &[u8], expected_id: u16) -> Option<[u8; 4]> Parse the first IPv4 `A` answer record from an RFC-1035 DNS response packet."
+    "text": "pub fn parse_dns_response_a(pkt: &[u8], expected_id: u16) -> Option<[u8; 4]> ensures Parse the first IPv4 `A` answer record from an RFC-1035 DNS response packet."
   },
   {
     "kind": "api",
