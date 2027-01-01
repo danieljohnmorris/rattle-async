@@ -34,7 +34,7 @@ Rattle's standard library provides `Future`, `Poll`, and `Waker`, leaving schedu
 - Synchronous bridging (`SyncBridge`) and structured graceful shutdown (`GracefulShutdown`).
 - A standalone zero-OS-dependency core crate (`rattle_async_core`) for library authors who only need `AsyncRead`, `AsyncWrite`, `Stream`, combinators, and proved state-machine transitions.
 
-Supported targets: `arm64-macos`, `aarch64-linux` (static-PIE, zero ARMv8.1 LSE opcodes), and `x86_64-linux` (static-PIE).
+Supported targets: `arm64-macos` and `x86_64-linux` (static-PIE).
 
 ## When not to use `rattle-async`
 
