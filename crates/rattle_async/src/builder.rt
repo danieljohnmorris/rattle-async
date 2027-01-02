@@ -60,43 +60,57 @@ impl RuntimeBuilder {
     }
 
     #[total]
-    pub fn lifo_slot(mut self, enabled: bool) -> RuntimeBuilder {
+    pub fn lifo_slot(mut self, enabled: bool) -> RuntimeBuilder
+        ensures exact { (result.flavor ≡ self.flavor) × (result.config.lifo_slot ≡ enabled) }
+    {
         self.config.lifo_slot = enabled;
         self
     }
 
     #[total]
-    pub fn enable_metrics(mut self, enabled: bool) -> RuntimeBuilder {
+    pub fn enable_metrics(mut self, enabled: bool) -> RuntimeBuilder
+        ensures exact { (result.flavor ≡ self.flavor) × (result.config.enable_metrics ≡ enabled) }
+    {
         self.config.enable_metrics = enabled;
         self
     }
 
     #[total]
-    pub fn seed(mut self, seed: u64) -> RuntimeBuilder {
+    pub fn seed(mut self, seed: u64) -> RuntimeBuilder
+        ensures exact { (result.flavor ≡ self.flavor) × (result.config.seed ≡ seed) }
+    {
         self.config.seed = seed;
         self
     }
 
     #[total]
-    pub fn worker_threads(mut self, n: usize) -> RuntimeBuilder {
+    pub fn worker_threads(mut self, n: usize) -> RuntimeBuilder
+        ensures exact { (result.flavor ≡ self.flavor) × (result.config.worker_threads ≡ cond (eqb n 0) 1 (cond (ltb 256 n) 256 n)) }
+    {
         self.config.worker_threads = if n == 0 { 1 } else if n > 256 { 256 } else { n };
         self
     }
 
     #[total]
-    pub fn max_blocking_threads(mut self, n: usize) -> RuntimeBuilder {
+    pub fn max_blocking_threads(mut self, n: usize) -> RuntimeBuilder
+        ensures exact { (result.flavor ≡ self.flavor) × (result.config.max_blocking_threads ≡ cond (eqb n 0) 1 (cond (ltb 512 n) 512 n)) }
+    {
         self.config.max_blocking_threads = if n == 0 { 1 } else if n > 512 { 512 } else { n };
         self
     }
 
     #[total]
-    pub fn event_interval(mut self, n: u32) -> RuntimeBuilder {
+    pub fn event_interval(mut self, n: u32) -> RuntimeBuilder
+        ensures exact { (result.flavor ≡ self.flavor) × (result.config.event_interval ≡ cond (eqb n 0) 1 n) }
+    {
         self.config.event_interval = if n == 0 { 1 } else { n };
         self
     }
 
     #[total]
-    pub fn global_queue_interval(mut self, n: u32) -> RuntimeBuilder {
+    pub fn global_queue_interval(mut self, n: u32) -> RuntimeBuilder
+        ensures exact { (result.flavor ≡ self.flavor) × (result.config.global_queue_interval ≡ cond (eqb n 0) 1 n) }
+    {
         self.config.global_queue_interval = if n == 0 { 1 } else { n };
         self
     }

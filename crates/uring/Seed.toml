@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_async_uring"
-version = "0.8.10"
+version = "0.8.11"
 edition = "2026"
 kind = "lib"
 description = "Linux io_uring completion reactor and ring-per-thread LocalIoUring backend for rattle-async."
