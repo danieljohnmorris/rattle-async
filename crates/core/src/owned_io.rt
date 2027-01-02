@@ -17,7 +17,7 @@ pub struct OwnedBuf {
 impl OwnedBuf {
     #[total]
     pub fn zeroed(len: usize) -> OwnedBuf
-        ensures exact { (length result.data ≡ len) × ((i : ℕ) → i < len → specs.get_or result.data i 0 ≡ 0) }
+        ensures exact { result.data ≡ specs.replicate len 0 }
     {
         let mut data = Vec::new();
         data.resize(len, 0);

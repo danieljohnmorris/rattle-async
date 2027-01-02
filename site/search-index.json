@@ -193,49 +193,49 @@
     "title": "rattle_async::RuntimeBuilder::lifo_slot",
     "meta": "fn in crates/rattle_async/src/builder.rt",
     "href": "api.html#rattle-async-runtimebuilder-lifo-slot",
-    "text": "pub fn lifo_slot(mut self, enabled: bool) -> RuntimeBuilder "
+    "text": "pub fn lifo_slot(mut self, enabled: bool) -> RuntimeBuilder ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async::RuntimeBuilder::enable_metrics",
     "meta": "fn in crates/rattle_async/src/builder.rt",
     "href": "api.html#rattle-async-runtimebuilder-enable-metrics",
-    "text": "pub fn enable_metrics(mut self, enabled: bool) -> RuntimeBuilder "
+    "text": "pub fn enable_metrics(mut self, enabled: bool) -> RuntimeBuilder ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async::RuntimeBuilder::seed",
     "meta": "fn in crates/rattle_async/src/builder.rt",
     "href": "api.html#rattle-async-runtimebuilder-seed",
-    "text": "pub fn seed(mut self, seed: u64) -> RuntimeBuilder "
+    "text": "pub fn seed(mut self, seed: u64) -> RuntimeBuilder ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async::RuntimeBuilder::worker_threads",
     "meta": "fn in crates/rattle_async/src/builder.rt",
     "href": "api.html#rattle-async-runtimebuilder-worker-threads",
-    "text": "pub fn worker_threads(mut self, n: usize) -> RuntimeBuilder "
+    "text": "pub fn worker_threads(mut self, n: usize) -> RuntimeBuilder ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async::RuntimeBuilder::max_blocking_threads",
     "meta": "fn in crates/rattle_async/src/builder.rt",
     "href": "api.html#rattle-async-runtimebuilder-max-blocking-threads",
-    "text": "pub fn max_blocking_threads(mut self, n: usize) -> RuntimeBuilder "
+    "text": "pub fn max_blocking_threads(mut self, n: usize) -> RuntimeBuilder ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async::RuntimeBuilder::event_interval",
     "meta": "fn in crates/rattle_async/src/builder.rt",
     "href": "api.html#rattle-async-runtimebuilder-event-interval",
-    "text": "pub fn event_interval(mut self, n: u32) -> RuntimeBuilder "
+    "text": "pub fn event_interval(mut self, n: u32) -> RuntimeBuilder ensures exact "
   },
   {
     "kind": "api",
     "title": "rattle_async::RuntimeBuilder::global_queue_interval",
     "meta": "fn in crates/rattle_async/src/builder.rt",
     "href": "api.html#rattle-async-runtimebuilder-global-queue-interval",
-    "text": "pub fn global_queue_interval(mut self, n: u32) -> RuntimeBuilder "
+    "text": "pub fn global_queue_interval(mut self, n: u32) -> RuntimeBuilder ensures exact "
   },
   {
     "kind": "api",

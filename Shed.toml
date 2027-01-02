@@ -1,5 +1,5 @@
 [package]
 id = "danieljohnmorris/rattle-async"
-version = "0.8.10"
+version = "0.8.11"
 license = "Apache-2.0"
 bazel_target = "//crates/core:rattle_async_core"

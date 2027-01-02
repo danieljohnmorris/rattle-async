@@ -3,7 +3,7 @@
 
 module(
     name = "rattle_async",
-    version = "0.8.10",
+    version = "0.8.11",
 )
 
 bazel_dep(name = "rattle")

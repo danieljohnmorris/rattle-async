@@ -2,6 +2,13 @@
 
 All notable changes to `rattle-async` are documented in this file.
 
+## [0.8.11] - 2027-01-02
+
+### Changed
+- Tightened `OwnedBuf::zeroed` contract in `rattle_async_core` to exact `result.data ≡ specs.replicate len 0` (`44/44 full_spec`, `0` axioms, `0` proof holes).
+- Added exact functional `ensures exact` contracts across `RuntimeBuilder` configuration setters (`lifo_slot`, `enable_metrics`, `seed`, `worker_threads`, `max_blocking_threads`, `event_interval`, `global_queue_interval`) in `rattle_async`.
+- Synced workspace manifests and `MODULE.bazel` (keeping unversioned `bazel_dep(name = "rattle")`) to `0.8.11`.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added
