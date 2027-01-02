@@ -1392,11 +1392,11 @@ maraca add rattle_async""", lang="sh")}
     <thead><tr><th>Target</th><th>Default reactor</th><th>Output format</th></tr></thead>
     <tbody>
       <tr><td><code>arm64-macos</code></td><td>Inline <code>KqueueReactor</code></td><td>Signed Mach-O binary (zero C, zero <code>ld</code>)</td></tr>
-      <tr><td><code>aarch64-linux</code></td><td>Inline <code>EpollReactor</code> (optional <code>IoUring</code>)</td><td>Static-PIE ELF64, 0 ARMv8.1 LSE opcodes</td></tr>
       <tr><td><code>x86_64-linux</code></td><td>Inline <code>EpollReactor</code> (optional <code>IoUring</code>)</td><td>Static-PIE ELF64</td></tr>
     </tbody>
   </table>
 </div>
+<p><code>aarch64-linux</code> support is currently paused until upstream Rattle <code>std</code> exposes target-aware 16-byte ARM64 <code>epoll_event</code> layouts (current <code>std</code> epoll contracts hardcode the 12-byte x86-64 layout).</p>
 """,
         TUTORIAL_CHAPTERS,
     )
